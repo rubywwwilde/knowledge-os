@@ -3,7 +3,7 @@
 //
 // - The one source is the pipeline's own check, `memory-os config check --json --defer-env-keys`, as read at the pipeline's last start
 //   (`ModelsPageCheck`, Pipeline.ts). The server never parses the models file.
-// - The route reads what the server holds in memory, and the SHA-256 of `realpath(DATA_DIR)/models.toml`, read on each request with
+// - The route reads what the server holds in memory, and the SHA-256 of the checked file (normally `realpath(DATA_DIR)/models.toml`), read on each request with
 //   the pipeline's 1 MiB bound, to say whether the file has changed since that start. It writes nothing.
 // - Only the owner's devices reach it (`LocalOnly.layer`), as with `/processing`.
 // - Every answer says `Cache-Control: no-store` and carries `X-Operation-Id`.
@@ -13,12 +13,14 @@
 import { Effect, Layer } from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
 import { createHash, randomUUID } from "node:crypto"
-import { open, realpath } from "node:fs/promises"
-import { join } from "node:path"
+import { constants } from "node:fs"
+import { lstat, open, realpath } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import * as DataDir from "./DataDir.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import type { CheckedJob, CheckedRule, ModelsCheck } from "./ModelConfigCheck.ts"
 import { ModelsPageCheck, type ModelsPageState } from "./Pipeline.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 
 /** The most of the models file read to hash it: the pipeline's own bound. */
@@ -93,10 +95,11 @@ export function stagesOf(check: ModelsCheck): ModelsAnswer["stages"] {
 }
 
 /** What the file's bytes are now: their SHA-256, `missing` when there is no file, `unreadable` when it cannot be read or is over the bound. */
-async function digestOf(path: string): Promise<string | "missing" | "unreadable"> {
+async function digestOf(path: string, privatePolicy = false): Promise<string | "missing" | "unreadable"> {
   let handle
   try {
-    handle = await open(path, "r")
+    if (privatePolicy && (!(await lstat(dirname(path))).isDirectory() || !(await lstat(path)).isFile())) return "unreadable"
+    handle = await open(path, privatePolicy ? constants.O_RDONLY | constants.O_NOFOLLOW : "r")
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable"
   }
@@ -151,13 +154,14 @@ export const ModelsRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const dataDir = yield* DataDir.dataDir
   // `realpath(DATA_DIR)`, the path the pipeline's check was given; a directory that cannot be resolved is used as named.
   const real = yield* Effect.promise(() => realpath(dataDir).catch(() => dataDir))
-  const configPath = join(real, "models.toml")
+  const worker = (yield* CurrentWorkspace).checkInput?.worker
+  const configPath = worker?.config ?? join(real, "models.toml")
 
   yield* router.add("GET", "/configuration/models", Effect.suspend(() => {
     const operationId = randomUUID()
     return Effect.gen(function*() {
       const state = yield* check.latest
-      const answer = yield* Effect.promise(() => answerOf(operationId, state, () => digestOf(configPath)))
+      const answer = yield* Effect.promise(() => answerOf(operationId, state, () => digestOf(configPath, worker !== undefined)))
       const jobs = answer.stages.flatMap((stage) => stage.jobs)
       pipelineTrace("ModelsRoutes", "MODELS_PAGE_ANSWERED", {
         operation_id: operationId,

@@ -326,6 +326,13 @@ export const makeRead = (store: Store) => {
   // properties are placed by records on it.
   const isIndividual = (object: LakeObject) => hasTypeUnder(object, SystemTypeId.thing)
 
+  // Return the winning version event for this holder and content together.
+  // File facts intentionally omit the clock used for occurrence-sensitive reads.
+  const fileVersionAt = (id: string, contentId: string): string | undefined => {
+    const row = store.query(files.where({ id }).first())
+    return row?.contentId === contentId && row.versionAt !== "" ? row.versionAt : undefined
+  }
+
   // A file's current version and placement; undefined when the object isn't a file, or is one
   // that no file event has reached yet.
   const fileOf = (id: string): FileFacts | undefined => {
@@ -620,6 +627,7 @@ export const makeRead = (store: Store) => {
     recordedTypeOf,
     folders,
     allFiles,
+    fileVersionAt,
     fileOf,
     filesIn,
     filesAt,

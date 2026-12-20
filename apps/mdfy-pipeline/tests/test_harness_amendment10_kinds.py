@@ -263,10 +263,10 @@ def test_an_image_base_reaches_run_with_the_text_it_read_and_both_readings(tmp_p
     call, body, eligible, trace = reached(row, harness_roles, monkeypatch, tmp_path)
     assert call["body"] == split_note(markdown)[1] and call["options"]["reader"] == "docling"
     joined = "".join(eligible_text(body, eligible))
-    # The page job's transcription of the picture masks Docling's OCR of it (point 3); the labels and readings stay.
-    assert "HARBOUR OFFICE" in call["body"] and "HARBOUR OFFICE" not in joined
+    # The OCR-only line remains available. The separate description can quote the scan.
+    assert "HARBOUR OFFICE" in call["body"] and "HARBOUR OFFICE" in joined
     assert joined.count(READING) == 2
-    assert "Visual transcription (picture 1)" in joined and "Visual description (picture 1)" in joined
+    assert "Uncertain alignment" not in joined and "Visual description (picture 1)" not in joined
     assert not trace.of("HARNESS_NOT_RUN")
 
 
@@ -346,7 +346,7 @@ def test_an_image_source_of_20_mb_is_checked_with_the_readers_limit_and_describe
     assert 16 * 1024 * 1024 < len(data) <= MAX_SOURCE_BYTES
     row, markdown = image_base(tmp_path, monkeypatch, data)
     call, body, eligible, trace = reached(row, harness_roles, monkeypatch, tmp_path)
-    assert call["body"] == split_note(markdown)[1] and "Visual description (picture 1)" in "".join(eligible_text(body, eligible))
+    assert call["body"] == split_note(markdown)[1] and READING in "".join(eligible_text(body, eligible))
     assert trace.of("HARNESS_NOT_PUBLISHED")[0]["harness_reason"] == "spy"
 
 
@@ -404,7 +404,7 @@ def graph_note_module():
 DRAFTS = {   # the quotes lie in the eligible text of each base
     "text": ("The pilot boat is repaired", "the yard invoice was paid"),
     "docx": ("First paragraph.", "Second paragraph."),
-    "image": ("Visual transcription (picture 1)", "Visual description (picture 1)"),
+    "image": ("HARBOUR OFFICE", READING),
     "html": ("Harbour lanterns.", "Lit at dusk."),
     "csv": ("| 2 | Apples | 3 |", "| 3 | Pears | 5 |"),
     "pdf": ("Lamps on the quay.", "Reading of the picture."),

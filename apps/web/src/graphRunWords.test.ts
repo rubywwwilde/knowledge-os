@@ -1,11 +1,19 @@
 import { assert, describe, it } from "@effect/vitest"
-import { countLines, endedWords, harnessLines, lastLine, outcomeWords, phaseWords, routeLine, runningLine, unavailableWords } from "./graphRunWords.ts"
+import { triggerLine, countLines, endedWords, harnessLines, lastLine, outcomeWords, phaseWords, routeLine, runningLine, unavailableWords } from "./graphRunWords.ts"
 
 const finished = (over: Record<string, unknown> = {}) => ({
   operationId: "run-1", startedAt: "2027-02-01T10:00:00.000Z", finishedAt: "2027-02-01T10:01:00.000Z", outcome: "done", exitCode: 0, ...over
 }) as Parameters<typeof lastLine>[0]
 
 describe("the words of the graph run", () => {
+  it("identifies the source of process updates without labelling an apply or old server", () => {
+    assert.strictEqual(triggerLine(finished()), undefined)
+    assert.strictEqual(triggerLine(finished({ job: "apply" })), undefined)
+    assert.strictEqual(triggerLine(finished({ job: "process", trigger: "manual" })), "Last update: manual")
+    assert.strictEqual(triggerLine(finished({ job: "process", phase: "listing", trigger: "scheduled" })), "Current update: scheduled")
+    assert.include(endedWords("scheduled_local_required"), "direct local model")
+  })
+
   it("says every reason the button is not offered in words, and an unknown code as itself", () => {
     for (const code of [
       "module_missing", "graph_data_dir_not_absolute", "pipeline_disabled", "pipeline_not_ready", "model_not_configured", "off",
@@ -24,6 +32,38 @@ describe("the words of the graph run", () => {
     assert.strictEqual(lastLine(finished({ outcome: "refused", reason: "store_in_use", exitCode: 3 })), "Refused: another graph run is using the store")
     assert.include(lastLine(finished({ outcome: "failed", reason: "time_limit" })), "press again to go on where it stopped")
     assert.strictEqual(lastLine(finished()), "Done")
+  })
+
+  it("separates empty, unchanged and incomplete updates", () => {
+    const empty = finished({ counts: { notes: 0, unchanged: 0 } })
+    assert.include(countLines(empty), "0 notes considered")
+    assert.strictEqual(lastLine(empty), "No notes to update")
+    assert.strictEqual(lastLine(finished({ counts: { notes: 3, unchanged: 3 } })), "All notes already up to date")
+    assert.strictEqual(lastLine(finished({ counts: { notes: 3, unchanged: 3 }, outcome: "not_done" })), "Graph update incomplete")
+    assert.strictEqual(unavailableWords("pipeline_disabled"), "Graph extraction is disabled for this pipeline configuration.")
+    const mixed = finished({
+      outcome: "not_done", counts: { notes: 5, skipped: 3, deferred: 1, notDone: 1, done: 1, unchanged: 0, claimsRefused: 2 },
+      skippedReasons: { not_final: 1, no_note: 1, not_enriched: 1 }, notDoneReasons: { model_not_configured: 1 }
+    })
+    assert.deepStrictEqual(countLines(mixed), [
+      "5 notes considered", "1 note processed", "0 already up to date", "3 skipped", "Of the skipped notes, 1 awaits finalization",
+      "The graph received no note for 1 item", "1 final note lacks a description", "1 failed attempt (no model is set: 1)", "2 claims refused"
+    ])
+    const missing = finished({ counts: { skipped: 3 }, skippedReasons: { unknown: 3 } })
+    assert.include(countLines(missing), "The number of skipped notes awaiting finalization is unknown")
+    assert.include(countLines(missing), "Reason unknown for 3 skipped notes")
+  })
+
+  it("reports changed versions separately from notes awaiting finalization", () => {
+    const last = finished({
+      outcome: "not_done", counts: { notes: 3, skipped: 2, deferred: 1, notDone: 1 },
+      skippedReasons: { not_final: 1, version_changed: 1 }, notDoneReasons: { version_changed: 1 }
+    })
+    assert.deepStrictEqual(countLines(last), [
+      "3 notes considered", "2 skipped", "Of the skipped notes, 1 awaits finalization",
+      "The file or note version changed before extraction for 1 item",
+      "1 failed attempt (the file or note changed during extraction, so its result was withheld: 1)"
+    ])
   })
 
   it("never shows an apply's reason as a raw code", () => {

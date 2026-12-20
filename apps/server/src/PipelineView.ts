@@ -21,6 +21,12 @@ export const Availability = Schema.Union([
 ])
 export type Availability = typeof Availability.Type
 
+// Keep the existing down/reason contract. Only a supervisor that has
+// actually stopped automatic starts marks the underlying reason this way.
+export const conversionRestartPrefix = "conversion_restart_required_"
+export const needsConversionRestart = (availability: Availability) =>
+  availability.state === "down" && availability.reason.startsWith(conversionRestartPrefix)
+
 /** Where the host's hand-off of a version stands. */
 export const HandOff = Schema.Union([
   Schema.Struct({

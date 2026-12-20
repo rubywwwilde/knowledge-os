@@ -5,8 +5,12 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Files, Folders, Objects } from "@knowledge-os/lake/operations"
 import { Clock, Effect, FileSystem, Layer, Schema, type Scope } from "effect"
+import { createHash } from "node:crypto"
 import { vi } from "vitest"
 import { AnswerAnswer, AnswerBody, AnswerTools, AnswerGraph, AnswerParameters, AnswerPassage, AnswerRequestBody, AnswerStatement, GraphFact, makeAnswer, MeaningCheck } from "./McpAnswer.ts"
+import { makeCitation } from "./CitationPreview.ts"
+import { BlobStore } from "./BlobStore.ts"
+import { NoteUnavailable, PipelineView } from "./PipelineView.ts"
 import { SearchParameters } from "./McpSearch.ts"
 import {
   Engines, type AnswerRequest, type IndexProgress, Search, type SearchApi, SearchQueryFailed, SearchUnavailable
@@ -157,7 +161,7 @@ describe("the answer's schemas", () => {
 
 type Line = Record<string, any>
 
-const harness = Effect.fnUntraced(function*(over: Partial<SearchApi> = {}) {
+const harness = Effect.fnUntraced(function*(over: Partial<SearchApi> = {}, note: PipelineView["Service"]["note"] = () => Effect.succeed({ found: false })) {
   const fs = yield* FileSystem.FileSystem
   const history = yield* freshHistory
   const copy = yield* serverCopy(history, yield* fs.makeTempDirectoryScoped(), yield* Effect.scope)
@@ -185,7 +189,7 @@ const harness = Effect.fnUntraced(function*(over: Partial<SearchApi> = {}) {
           if (text === "") continue
           try {
             const record = JSON.parse(text)
-            if (record.function === "McpAnswer") lines.push(record)
+            if (record.function === "McpAnswer" || record.function === "Citation") lines.push(record)
           } catch {
             // Not one of ours.
           }
@@ -196,14 +200,14 @@ const harness = Effect.fnUntraced(function*(over: Partial<SearchApi> = {}) {
     (spy) => Effect.sync(() => spy.mockRestore())
   )
   const answerFor = yield* makeAnswer.pipe(Effect.provide(Layer.mergeAll(
-    Layer.succeedContext(copy.context), Layer.succeed(Search, api), Layer.succeed(Clock.Clock, Clock.Clock.defaultValue())
+    Layer.succeedContext(copy.context), Layer.mock(PipelineView)({ note }), Layer.succeed(Search, api), Layer.succeed(Clock.Clock, Clock.Clock.defaultValue())
   )))
   const folder = yield* copy.run(Folders.record({ name: "Library" }))
   let made = 0
   const file = (contentId: string) =>
     copy.run(Files.record({
       placement: { folderId: folder.id, path: `file-${++made}.md` },
-      version: { contentId, size: 10, modifiedAt: "2026-11-30T09:00:00Z" }
+      version: { contentId, size: 12, modifiedAt: "2026-11-30T09:00:00Z" }
     }))
   return { answerFor, asked, lines, copy, file, api }
 })
@@ -219,6 +223,249 @@ const emptyChecks = (state: "off" | "not_read") => ({
 const op = "00000000-0000-4000-8000-000000000001"
 
 describe("the answer function", () => {
+  it.live("flags a reused changed passage without graph links and keeps a valid neighbour", () =>
+    live(Effect.gen(function*() {
+      const items = ["Due on 4 May.", "Prepare the receipt."].map((text, i) => ({
+        text, n: i + 1, contentId: idOf(i ? "b" : "a"), fileId: "",
+        sha256: createHash("sha256").update(text).digest("hex")
+      }))
+      const searchId = "01000000-0000-4000-8000-000000000123"
+      let mode = "fresh"
+      let writes = 0
+      const h = yield* harness({
+        answer: (operationId, request) => {
+          writes++
+          assert.strictEqual(request.searchOperationId, searchId)
+          return Effect.succeed({
+            operationId, searchOperationId: searchId, searchReused: true,
+            answer: { ...body,
+              graph: { ...graph, state: request.graph ? "none_found" : "off", facts: [] },
+              passages: items.map(({ text, n, contentId, fileId, sha256 }) => ({
+                ...passage, n, kind: n === 2 ? "pdf" : "text", text, contentId, fileIds: [fileId],
+                note: { contentId: "sha256:" + sha256, epoch: 2 }, range: { offset: 0, bytes: text.length }
+              })),
+              statements: items.map(({ n, text }) => ({ ...statement, id: "s" + n, cites: [n], facts: [], text }))
+            }
+          })
+        }
+      }, (contentId) => {
+        const item = items.find(p => p.contentId === contentId)!
+        if (mode === "offline" && item.n === 1) return Effect.succeed({ found: false })
+        const changed = item.n === 1 && (mode === "epoch" || mode === "replacement")
+        const markdown = item.n === 1 && mode === "replacement" ? "Due on 6 May." : item.text
+        return Effect.succeed({ found: true, epoch: changed ? 3 : 2, final: true, markdown,
+          sha256: createHash("sha256").update(markdown).digest("hex"), describe: { state: "done" } })
+      })
+      for (const item of items) item.fileId = (yield* h.file(item.contentId)).id
+      for (const channel of ["http", "mcp"] as const) {
+        for (const graph of [false, true]) {
+          for (mode of ["fresh", "replacement", "epoch", "offline"]) {
+            const result = yield* h.answerFor(op, { query: "Which date?", graph }, channel, searchId)
+            assert.isTrue(result.searchReused)
+            const [first, second] = result.answer.statements
+            assert.strictEqual(second?.check, "supported")
+            assert.deepInclude(second?.destinations?.[0], { kind: "passage", reason: "no_location" })
+            assert.strictEqual(first?.text, "Due on 4 May.")
+            if (mode === "epoch" || mode === "replacement") {
+              assert.deepInclude(first?.destinations?.[0], { kind: "unavailable", reason: "changed" })
+              assert.deepInclude(first, { check: "unavailable", evidenceStatus: "changed" })
+              assert.isFalse(result.index.complete)
+            } else {
+              assert.strictEqual(first?.check, "supported")
+              assert.isTrue(result.index.complete)
+              if (mode === "offline") assert.deepInclude(first?.destinations?.[0], { kind: "unavailable", reason: "unreadable" })
+            }
+          }
+        }
+      }
+      assert.strictEqual(writes, 16)
+    })), 60_000)
+
+  it.live("rechecks the selected proof during publication lag for both clients and uncited records", () =>
+    live(Effect.gen(function*() {
+      const items = ["Alpha.", "Bravo.", "Charlie."].map((text, i) => {
+        const sha256 = createHash("sha256").update(text).digest("hex")
+        const contentId = idOf(["a", "b", "c"][i]!)
+        return { text, n: i + 1, sha256, contentId, fileId: "", epoch: 2 }
+      })
+      let writes = 0
+      let reads = 0
+      let unavailable = false
+      let slow = false
+      const h = yield* harness({
+        answer: (operationId) => {
+          writes++
+          const facts = items.map(({ text, n, fileId, contentId, sha256 }) => ({
+            ...fact, n, passage: n, verified: true, cited: n < 3, quote: text,
+            evidence: { contentId, noteContentId: "sha256:" + sha256, epoch: 2, fileId, unit: "fragment:1",
+              location: { anchor: "a", start: 0, end: text.length }, byteSpace: "body",
+              start: 0, end: text.length, quote: text, wording: text }
+          }))
+          return Effect.succeed({
+            operationId, searchOperationId: operationId, searchReused: false,
+            answer: { ...body,
+              graph: { ...graph, facts, review: [{ reason: "identity_uncertain", alternatives: [],
+                passage: 3, evidence: facts[2]!.evidence }] },
+              passages: items.map(({ text, n, contentId, fileId, sha256 }) => ({
+                ...passage, n, kind: "text", text, contentId, fileIds: [fileId], cited: n < 3,
+                note: { contentId: "sha256:" + sha256, epoch: 2 }, range: { offset: 0, bytes: text.length }
+              })),
+              statements: items.slice(0, 2).map(({ n, text }) => ({ ...statement, id: "s" + n, cites: [n], facts: [n], text }))
+            }
+          })
+        }
+      }, (contentId) => {
+        reads++
+        const item = items.find(p => p.contentId === contentId)!
+        if (slow && item.n === 3) return Effect.never
+        if (unavailable && item.n === 3) return Effect.succeed({ found: false })
+        if (unavailable && item.n === 1) return Effect.fail(new NoteUnavailable({ reason: "pipeline_unavailable", retryable: true }))
+        return Effect.succeed({ found: true, epoch: item.epoch, final: true, sha256: item.sha256,
+          markdown: item.text, describe: { state: "done" } })
+      })
+      for (const item of items) item.fileId = (yield* h.file(item.contentId)).id
+      for (const channel of ["http", "mcp"] as const) {
+        for (const state of ["fresh", "changed", "unavailable", "fresh"] as const) {
+          unavailable = state === "unavailable"
+          for (const item of items) item.epoch = state === "changed" && item.n !== 2 ? 3 : 2
+          const result = yield* h.answerFor(op, { query: "Which?", graph: true }, channel)
+          const { statements, graph: shown } = result.answer
+          assert.strictEqual(statements[0]?.text, "Alpha.")
+          assert.strictEqual(statements[1]?.check, "supported")
+          assert.strictEqual(shown.facts[1]?.current, true)
+          assert.strictEqual(shown.facts[1]?.verified, true)
+          if (state === "fresh") {
+            assert.strictEqual(statements[0]?.check, "supported")
+            assert.strictEqual(shown.facts[0]?.verified, true)
+            assert.strictEqual(shown.facts[2]?.verified, true)
+          } else {
+            assert.strictEqual(statements[0]?.destinations?.[0]?.kind, "unavailable")
+            assert.strictEqual(shown.facts[0]?.verified, false)
+            assert.strictEqual(shown.facts[0]?.current, false)
+            assert.strictEqual(shown.facts[2]?.verified, false)
+            assert.strictEqual(shown.facts[2]?.current, false)
+            assert.deepInclude(shown.review?.[0], { evidenceStatus: state })
+            assert.deepInclude(statements[0], { evidenceStatus: state, check: "unavailable" })
+            if (state === "changed") assert.isFalse(result.index.complete)
+          }
+        }
+      }
+      assert.deepStrictEqual([writes, reads], [8, 24])
+      slow = true
+      const late = yield* h.answerFor(op, { query: "Which?", graph: true }, "http")
+      assert.strictEqual(late.answer.statements[0]?.check, "supported")
+      assert.strictEqual(late.answer.statements[1]?.check, "supported")
+      assert.deepInclude(late.answer.graph.facts[2], { evidenceStatus: "unavailable", current: false, verified: false })
+      assert.deepInclude(late.answer.graph.review?.[0], { evidenceStatus: "unavailable" })
+      assert.deepStrictEqual([writes, reads], [9, 27])
+      assert.isTrue(h.lines.some(line => line.block === "CLAIM_PROOF_UNAVAILABLE" && line.reason === "changed"))
+      assert.notInclude(JSON.stringify(h.lines), "Charlie.")
+    })), 60_000)
+
+  it.live("restricts each passage to the requested current file and reads shared content once", () =>
+    live(Effect.gen(function*() {
+      const markdown = "Привет, Луна!"
+      const sha256 = createHash("sha256").update(markdown).digest("hex")
+      const fileIds: Array<string> = []
+      const range = { offset: 0, bytes: Buffer.byteLength(markdown) }
+      let reads = 0
+      let writes = 0
+      const h = yield* harness({
+        answer: (operationId) => {
+          writes++
+          return Effect.succeed({
+            operationId, searchOperationId: operationId, searchReused: false,
+            answer: {
+              ...body, passages: [{ ...passage, fileIds, note: { contentId: `sha256:${sha256}`, epoch: 2 }, range, kind: "text" }],
+              statements: [statement, { ...statement, id: "s2" }]
+            }
+          })
+        }
+      }, () => {
+        reads++
+        return Effect.succeed({ found: true, epoch: 2, final: true, sha256, markdown, describe: { state: "done" } })
+      })
+      const other = yield* h.file(passage.contentId)
+      const selected = yield* h.file(passage.contentId)
+      const different = yield* h.file(idOf("c"))
+      fileIds.push(other.id, different.id, selected.id)
+      const input = { query: "Which?", filters: { fileIds: [selected.id, different.id] } }
+      const opened = yield* h.answerFor(op, input, "http")
+      assert.deepStrictEqual(opened.answer.passages[0]?.fileIds, [selected.id])
+      for (const claim of opened.answer.statements) {
+        const reference = claim.destinations?.[0]?.reference
+        assert.match(reference ?? "", /^[a-f0-9]{64}$/)
+        assert.notInclude(JSON.stringify(h.lines), reference!)
+        assert.deepStrictEqual(claim.destinations, [{ passage: 1, kind: "text", noteRange: range, reference: reference!, fileId: selected.id, contentId: passage.contentId, noteContentId: "sha256:" + sha256, epoch: 2 }])
+      }
+      assert.deepStrictEqual([reads, writes], [1, 1])
+      yield* h.copy.run(Files.markGone({ id: selected.id }))
+      const retained = yield* h.answerFor(op, input, "mcp")
+      const withoutReferences = (value: unknown) => JSON.stringify(value, (key, entry) => key === "reference" ? undefined : entry)
+      assert.strictEqual(withoutReferences(retained.answer), withoutReferences(opened.answer))
+      const references = [opened.answer, retained.answer].flatMap((answer) =>
+        answer.statements.map((claim) => claim.destinations?.[0]?.reference))
+      assert.strictEqual(new Set(references).size, 4)
+      yield* h.copy.run(Objects.trash({ id: selected.id }))
+      const unavailable = yield* h.answerFor(op, input, "mcp")
+      assert.deepStrictEqual(unavailable.answer.passages[0]?.fileIds, [])
+      assert.deepStrictEqual(unavailable.answer.statements[0]?.destinations,
+        [{ passage: 1, kind: "unavailable", reason: "no_current_file" }])
+      assert.deepStrictEqual([reads, writes], [2, 3])
+      assert.lengthOf(h.lines.filter((line) => line.block === "CITATION_RESOLVED"), 6)
+      assert.notInclude(JSON.stringify(h.lines), markdown)
+    })), 60_000)
+
+  it.live("reads the bound original only on its channel and rejects changed, malformed and stale requests before delivery", () =>
+    live(Effect.gen(function*() {
+      const markdown = "A statement."
+      const sha256 = createHash("sha256").update(markdown).digest("hex")
+      const contentId = "sha256:" + sha256
+      const fileIds: Array<string> = []
+      let epoch = 2
+      let reads = 0
+      const note: PipelineView["Service"]["note"] = () => {
+        reads++
+        return Effect.succeed({ found: true, epoch, final: true, sha256, markdown, describe: { state: "done" } })
+      }
+      const h = yield* harness({
+        answer: (operationId) => Effect.succeed({
+          operationId, searchOperationId: operationId, searchReused: false,
+          answer: { ...body, passages: [{ ...passage, contentId, fileIds, note: { contentId, epoch: 2 },
+            range: { offset: 0, bytes: Buffer.byteLength(markdown) }, kind: "text", text: markdown,
+            sentBytes: Buffer.byteLength(markdown) }], statements: [statement] }
+        })
+      }, note)
+      const selected = yield* h.file(contentId)
+      fileIds.push(selected.id)
+      const issued = yield* h.answerFor(op, { query: "Which?" }, "http")
+      const reference = issued.answer.statements[0]!.destinations![0]!.reference!
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped()
+      const blobs = BlobStore.layer(directory + "/blobs").pipe(Layer.provide(NodeServices.layer))
+      const read = yield* Effect.gen(function*() {
+        const store = yield* BlobStore
+        yield* fs.writeFileString(store.pathOf(contentId)!, markdown)
+        return yield* makeCitation
+      }).pipe(Effect.provide(Layer.mergeAll(blobs, Layer.succeedContext(h.copy.context),
+        Layer.mock(PipelineView)({ note }), Layer.succeed(Clock.Clock, Clock.Clock.defaultValue()))))
+      const count = reads
+      assert.deepInclude(yield* read("bad", { reference: "0".repeat(64) }, "mcp"), { reason: "reference_unavailable" })
+      assert.deepInclude(yield* read("choice", { reference, choice: 1 }, "http"), { reason: "invalid_choice" })
+      assert.deepInclude(yield* read("wrong", { reference }, "mcp"), { reason: "reference_unavailable" })
+      assert.strictEqual(reads, count)
+      assert.deepInclude(yield* read("open", { reference }, "http"),
+        { preview: { kind: "text", text: markdown }, fileId: selected.id, answerOperationId: op, epoch: 2 })
+      epoch++
+      assert.deepInclude(yield* read("stale", { reference }, "http"), { reason: "changed" })
+      yield* h.copy.run(Objects.trash({ id: selected.id }))
+      const before = reads
+      assert.deepInclude(yield* read("trash", { reference }, "http"), { reason: "changed" })
+      assert.strictEqual(reads, before)
+      assert.notInclude(JSON.stringify(h.lines), reference)
+      assert.notInclude(JSON.stringify(h.lines), markdown)
+    })), 60_000)
+
   it.live("copies the input's `graph` into the child's request only when it is given (SPEC-105 AC-9)", () =>
     live(Effect.gen(function*() {
       const h = yield* harness()

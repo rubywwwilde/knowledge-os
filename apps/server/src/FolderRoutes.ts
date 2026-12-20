@@ -15,6 +15,7 @@
 // reach, as LocalOnly.ts says.
 import { Effect, Layer, Path, Predicate, Schema } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { randomUUID } from "node:crypto"
 import * as fs from "node:fs/promises"
 import { homedir } from "node:os"
 import { CantWatch, FolderWatches } from "./FolderWatches.ts"
@@ -87,9 +88,11 @@ export const FolderRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     Effect.gen(function*() {
       const asked = yield* body(Schema.Struct({ path: Schema.String }))
       if (asked === undefined) return malformed
-      return yield* watches.add(asked.path).pipe(
+      const run = randomUUID()
+      return yield* watches.add(asked.path, run).pipe(
         Effect.map((added) => HttpServerResponse.jsonUnsafe({ folderId: added.folderId })),
-        orRefusal
+        orRefusal,
+        Effect.map(HttpServerResponse.setHeader("x-operation-id", run))
       )
     })
   )

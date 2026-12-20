@@ -121,7 +121,7 @@
    "sample": "9677,9977"
   },
   "session_identifier": {
-   "pattern": "(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",
+   "pattern": "(?:(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|-)",
    "sample": "session-0192f5a4-7b7c-4d8e-9f0a-1b2c3d4e5f60"
   },
   "status_value": {
@@ -133,8 +133,8 @@
    "sample": "3"
   },
   "call_identifier": {
-   "pattern": "(?:call(?:_[A-Za-z0-9]{1,64}|-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})|None|-)",
-   "sample": "call_abc123"
+   "pattern": "(?:pair_[a-f0-9]{32}|None|-)",
+   "sample": "pair_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "key_list": {
    "pattern": "(?:[a-z_]{1,30}(?:,[a-z_]{1,30}){0,15})?",
@@ -175,6 +175,14 @@
   "ocr_scale": {
    "pattern": "[12]\\.\\d{3}",
    "sample": "2.254"
+  },
+  "tool_name": {
+   "pattern": "(?:read|bash|grep|glob|write|workflow|subagent|subagent_fork|other)",
+   "sample": "read"
+  },
+  "identity_gap": {
+   "pattern": "(?:missing_id|conflict|overflow|unverified|-)",
+   "sample": "-"
   }
  },
  "keys": {
@@ -819,7 +827,34 @@
   "largest_side_pt": "counter",
   "copy": "copy_reason",
   "smallest_scale": "ocr_scale",
-  "largest_side_px": "counter"
+  "largest_side_px": "counter",
+  "gap_conflict": "counter",
+  "gap_duplicate": "counter",
+  "gap_missing_id": "counter",
+  "gap_missing_result": "counter",
+  "gap_orphan": "counter",
+  "gap_overflow": "counter",
+  "gap_unverified": "counter",
+  "identity_gap": "identity_gap",
+  "lineage_gaps": "counter",
+  "mirror_gaps": "counter",
+  "observed_calls": "counter",
+  "observed_results": "counter",
+  "ordinal": "counter",
+  "pairs_cancelled": "counter",
+  "pairs_completed": "counter",
+  "pairs_failed": "counter",
+  "pairs_unknown": "counter",
+  "progress_events": "counter",
+  "progress_sha256": "digest",
+  "tool_name": "tool_name",
+  "local_lines": "counter",
+  "scan_lines": "counter",
+  "paired": "counter",
+  "paired_local": "counter",
+  "paired_scan": "counter",
+  "retained": "counter",
+  "alignment_limited": "counter"
  },
  "reasons": [
   "answer_cap_invalid",

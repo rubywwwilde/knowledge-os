@@ -105,7 +105,17 @@ def test_negative_move(tmp_path, prefix):
                     date("b", "m", new, "holds_at", quote))
     p, outcome = run_note(env, reader, raw, CID1, 1, [result])
     hand_off(env, p, outcome)
-    assert [r["status"] for r in assertion_rows(env, relation_key="date")] == ["contradicted"] * 2
+    if prefix == "Forum deadline moved":
+        # A deadline is not the meeting. No directed replacement.
+        assert [r["status"] for r in assertion_rows(env, relation_key="date")] == ["contradicted"] * 2
+        return
+    assert not assertion_rows(env, relation_key="date")
+    assert not any(c["relation"] == "date" for c in outcome.batch["claims"])
+    review, = outcome.draft["claimEvidence"]["review"]
+    assert review["reason"] == "relationship_uncertain" and review["alternatives"]
+    assert review["evidence"]["quote"] == quote
+    assert review["evidence"]["negated"] is ("not" in prefix)
+    assert (review["evidence"]["basis"] == "hypothetical") is ("may" in prefix)
 
 
 @pytest.mark.parametrize("text", [
@@ -168,7 +178,12 @@ def test_shortened_quote_cannot_omit_uncertainty(tmp_path):
                     date("b", "m", new, "holds_at", quote))
     p, outcome = run_note(env, reader, raw, CID1, 1, [result])
     hand_off(env, p, outcome)
-    assert [r["status"] for r in assertion_rows(env, relation_key="date")] == ["contradicted"] * 2
+    assert not assertion_rows(env, relation_key="date")
+    assert not any(c["relation"] == "date" for c in outcome.batch["claims"])
+    review, = outcome.draft["claimEvidence"]["review"]
+    assert review["reason"] == "relationship_uncertain" and review["alternatives"]
+    assert review["evidence"]["quote"] == quote
+    assert review["evidence"]["basis"] == "hypothetical"
 
 
 @pytest.mark.parametrize("ending", ["07.05", "07.05.", "07.05.2031."])

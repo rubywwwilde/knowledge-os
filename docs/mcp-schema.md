@@ -46,6 +46,7 @@ Tools take IDs, never names. Names may repeat; an ID identifies exactly one obje
 | `read_note` | `fileId` or `contentId`; optional `offset`, `maxBytes`, `noteContentId` | The answer as JSON, then one page of the pipeline's note as text (below) |
 | `search` | `query`; optional `limit`, `unitsPerNote`, `versions`, `filters` | `search`, `index`, `engines`, and the best `notes`, each with its best passages (below) |
 | `answer` | as `search` | `answer`: a short answer whose statements cite numbered `passages`, with the search's `index` and `engines` (below) |
+| `read_citation` | `reference`, optionally one-based `choice` | JSON metadata and the verified paragraph, text, cropped page, image frame or audio clip, or a reason why the original cannot be shown |
 
 An object in a result has its `id`, `name`, `typeIds` in order, `supertypeId` (set for types only), `text` (set for texts only), `file` (set for files only) and `trashed`. A property has its `propertyId`, `name` and `expectedTypeIds`; with values, each value has the `relationId` that links it and the value's object.
 
@@ -103,7 +104,11 @@ Without a note the JSON is `{operationId, pipeline, fileId, contentId, found: fa
 
 `processing` (and the state `read_note` carries) can answer `queued` with `why: enrich_again_waiting` while an earlier note is present, only between an accepted `enrich_again` (or a click in the web app) and the opening of the new epoch.
 
-**`enrichAgain`.** A version in `processing` carries `enrichAgain: true`, and only then, when Enrich can be run again from the stored base: the version is final and either ended `ready` with a capped description (`described_capped`) or ended `ready_base` for one of these reasons: `model_refused`, `model_key_refused`, `model_allowance`, `description_cap`, `model_answer_invalid`, `model_answer_truncated`, `model_timeout`, `model_unreachable`, `model_budget`, `attempts_exhausted`, `unexpected`. The web app's Note panel shows its "Enrich again" button from the same flag (`POST /processing/enrich-again`).
+**`descriptionAttempts`** on a `processing` or `POST /processing` version gives the observed service `epoch` and `count` of unreleased description starts in it. The count excludes conversion starts. A measured zero is possible, even in epoch zero. Missing data, including a submission without an item, gives no field. A pending `enrich_again_waiting` still reports the prior epoch until the next one opens. A worker counts up to three starts per step per epoch. One start can involve several model calls. These counts give neither permission to retry nor a lifetime spending limit.
+
+An accepted describe-only request may open one epoch. Check `processing` after an uncertain acknowledgement. The host keeps the agent reservation if it loses the response after dispatch and does not automatically resend the restart. Neither acceptance nor acknowledgement establishes completion. A later explicit request checks eligibility again for the current file and content. The request does not pin the epoch. A graph skip never initiates a retry.
+
+**`enrichAgain`.** A version in `processing` carries `enrichAgain: true`, and only then, when Enrich can be run again from the stored base: the version is final, has a note and either ended `ready` with a capped description (`described_capped`) or ended `ready_base` for one of these reasons: `model_refused`, `model_key_refused`, `model_allowance`, `description_cap`, `model_answer_invalid`, `model_answer_truncated`, `model_timeout`, `model_unreachable`, `model_budget`, `attempts_exhausted`, `unexpected`. The web app's Note panel shows its "Enrich again" button from the same flag (`POST /processing/enrich-again`).
 
 **`enrich_again`** runs the describe step again for a file's current version from the base the pipeline kept, with no new conversion (`fileId` and `contentId`, both required, no other field). It is not read-only and not idempotent (`readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: true`). It is off unless the workspace's models file turns it on: `mcp_enrich_again = true` in the `harness_generate` job, read from the latest models check; `mcp_spend_per_day` (USD 0.50 to 10, 2.00 when absent; a value out of range makes the models file invalid) is the day's limit for agents. Each accepted call counts USD 0.50 against the limit in a ledger of the workspace's own (`enrich-again-mcp.sqlite3`, local day); a call the pipeline refuses after counting gives its USD 0.50 back. The web app's clicks are not counted. The result is a JSON text `{operationId, fileId, contentId, epoch, acknowledged}`: `acknowledged: false` and `epoch: null` mean the service had not yet answered; read the outcome with `processing`. A refusal is `isError: true` with a message, `Reason: <code>.` and `Operation <id>.`. The reasons, in the order the checks run: `mcp_enrich_again_off` (the setting is off, or no models check has been read, so it can't be known), `unknown_file`, `file_trashed`, `not_current` (the content is not the file's current one), `pipeline_unavailable`, `digest_busy` (the version is queued or at work), `not_allowed` (with `state` and `why`: `enrichAgain` is not true for it), `mcp_daily_limit` (with `limitUsd` and `spentUsd`), `ledger_unavailable`, and the pipeline's own refusals `epoch_not_final`, `base_unavailable`, `model_not_configured`, `egress_not_allowed`, `speech_text_not_authorized`. The server logs `ENRICH_AGAIN_ACCEPTED` and `ENRICH_AGAIN_REFUSED` with the operation ID, never a file's path or text, `ENRICH_AGAIN_RELEASE_FAILED` (importance 10) when a reservation could not be given back, and `ENRICH_AGAIN_MCP_SETTING` when a models check is read. A file ID is logged only in the Lake's own shape.
 
@@ -251,7 +256,45 @@ The answer:
 
 - `operationId`, `searchOperationId` (the search the passages came from) and `searchReused`; `search`, `index` and `engines` as in `search`. `index.complete` false means notes or their meaning were still being indexed when the passages were found, so the answer may miss what they hold: say so with the answer. The web page says it under the answer, and the server's `MCP_ANSWER_READ` line carries `complete`.
 - `answer.state`: `answered` (statements follow), `not_found` (the passages do not answer; `missing` says what they lack), `rejected` (no statement could be shown: `reason` says why: `all_statements_removed`, every statement failed a check; `wrong_language`, the answer came back in another script than the question; `no_statements`, the model wrote none), `timed_out`, `unavailable` or `failed` (the model gave no answer; the passages are still there; `reason` `job_held` says the model failed on an answer a moment ago, so this one was not asked, and `answer_cut` that its reply was cut short), `no_passages` or `search_not_ready` (nothing to write from).
-- `answer.statements`: each a plain `text` and its `cites`, an `id` (`s1` to `sN`), the numbers of the graph links it used in `facts` (empty when none, or when the graph is off), its `kinds` (the checked kinds it holds: `decision`, `commitment`, `date`, `sum`, `assignee`, `attribution`), `check` (`supported`: checked against its cited passages; `not_needed`: no checked kind in it) and `links`, reserved and always `null`; `missing`, one sentence or `null`; `removed`, how many statements either check removed; `removedMeaning`, how many of them the meaning check removed.
+- `answer.statements`: each a plain `text` and its `cites`, an `id` (`s1` to `sN`), the numbers of the graph links it used in `facts` (empty when none, or when the graph is off), its `kinds` (the checked kinds it holds: `decision`, `commitment`, `date`, `sum`, `assignee`, `attribution`), `check` (`supported`: checked against its cited passages; `not_needed`: no checked kind in it, `unresolved` when dates conflict or `unavailable` when a source cannot be confirmed) and `links`, reserved and always `null`; `missing`, one sentence or `null`; `removed`, how many statements either check removed; `removedMeaning`, how many of them the meaning check removed.
+- The answer rechecks versioned graph evidence against the current note
+  within the same read budget as its citations. An `evidenceStatus` of
+  `changed` or `unavailable` marks the affected fact, review entry or
+  statement. Present these as earlier or unconfirmed evidence. Affected
+  facts have `current` and `verified` set to false. Statements keep their
+  words and citations with `check` set to `unavailable`. A changed
+  publication also clears `index.complete` for the affected answer. This
+  includes a reused search passage with a confirmed version mismatch,
+  even without graph links. Missing preview geometry or an unavailable
+  original alone does not invalidate text checked against the note.
+- A statement with `check` set to `unresolved` carries a `qualifier` with
+  `reason` set to `date_conflict`, the relevant `passages` and all date
+  `alternatives`. Report the action with the conflicting dates explicitly
+  unresolved, even if the model counted that statement as supported in
+  `meaningCheck`. The original words and citations remain available.
+- Each statement carries `destinations` in `cites` order. Each names the
+  passage, including an unavailable one. A temporary `reference` binds
+  `fileId`, original `contentId`, `noteContentId` and `epoch` to this
+  workspace, client channel and the current version event of the selected file. Returning to earlier bytes requires a new reference. An in-memory workspace holds up to 1,024
+  references for at most 15 minutes. Get a new answer after expiry,
+  eviction or restart. Keep references out of URLs and logs.
+- After rejection with `all_statements_removed`, `passages[].sourceReference`
+  opens retrieved material (`purpose: passage`) without a statement.
+  Otherwise check `sourceUnavailable` or the preview reason. The passage
+  remains uncited. Use its pinned note and range for `read_note`.
+- A resolved exact time preview may include `preview.contextReference`.
+  Pass it as `reference` without a choice for up to one more second
+  on each side of that segment on the same track, within the original
+  expiry. Compare transcriptStartMs and transcriptEndMs with playback
+  startMs and endMs. Speech can still extend beyond the clip.
+- Use `read_citation` with the reference returned by MCP. Web uses its own
+  reference in a JSON POST to `/notes/citation`. Only provide `choice`
+  to select one of the locations actually offered, starting at 1.
+  Responses carry an operation ID and a preview, or a refusal. A
+  `passage` preview gives a reason and may offer choices. Keep using the
+  cited note range when the original cannot be located. MCP sends JSON
+  metadata as text and any PNG or WAV as a separate media item. Web gets
+  those same bytes as base64 in `preview.data`. Reading incurs no model call.
 - `answer.meaningCheck`: `state` (`done`; `not_needed`, no kept statement holds a checked kind; `not_run`, no statement reached the check; or why it could not run: `timed_out`, `unavailable`, `failed`, `bad_answer`, `daily_cap_reached`, `no_time`), `version` and the counts `checkable`, `supported`, `overstated`, `contradicted`, `unsupported`, `unchecked`. When the check could not run, the statements of a checked kind are removed and the others stay: an unchecked decision is never shown as checked.
 - `answer.graph`: `state` (`used`: at least one link was sent; `none_found`; `off`, the graph was not used: the request, the router or the default said so; `not_read`, the request asked for the graph and the answer stopped before the read; or why the graph could not be used: `not_configured`, `absent`, `unreadable`, `schema_mismatch`, `empty`, `timed_out`, `too_large`, and then the answer is written from the passages alone), `seeds` (`named`, `owner`, `passages`), `objectsVisited` and `facts`: each link or value sent, with its `n` (the number the model saw), `subject`, `relation` (the registry key), `object` (or `null`), `value` and `valueKind` (`object`, `member`, `date`, `number`, `text`), `validFrom`, `validTo`, `timeKind`, `current` (false when the link or value ended or was replaced: the answer says so and never gives it as the present state), `passage` (the passage that holds it), `quote`, `assertion`, `origin` (`model` or `code`: who tagged it), `cited` and `author`, reserved and always `null`. Only facts whose quote stands in a passage the model was given are sent, and a fact the selection did not take is not.
 - `answer.passages`: numbered as the model saw them, each with `cited`, its note's `contentId`, `range` (for `read_note`, as in `search`), `fileIds`, `kind`, `topic`, its place (`page`, `time`, `slide` or `sheet`), `text` (at most 800 characters) and how much of it the model was given (`sentBytes`, `sentWhole`), `origin` (`search`, or `graph` for a passage that holds a graph link's quote and was not among the search's: numbered after the search passages and not in the search's results), `objects` (the graph's objects read from the passage, as `objectId`, `name`, `type`; empty when the graph is off or not read) and `author` (reserved, always `null`); `passagesWithheld`; `model` (`provider`, `model`, `locality`).

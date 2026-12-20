@@ -101,7 +101,7 @@ const inProcess = (history: SyncHistory["Service"], progress: Progress): SyncBac
 export const layer = (
   directory: string,
   storeId: string = LakeStore.firstSpaceId,
-  options: { readonly timeout?: Duration.Duration; readonly from?: "kept" | "carried" | "new" } = {}
+  options: { readonly setupClient?: string; readonly receiveOnly?: boolean; readonly timeout?: Duration.Duration; readonly from?: "kept" | "carried" | "new" } = {}
 ) =>
   Layer.effectContext(Effect.gen(function*() {
     const history = yield* SyncHistory
@@ -111,7 +111,7 @@ export const layer = (
     const progress: Progress = { started: false, cursor: 0, handed: 0, lastPage: false, last: 0 }
     const adapter = makeAdapter({
       storage: { type: "fs", baseDirectory: directory },
-      clientId,
+      clientId: options.setupClient ?? clientId,
       sync: {
         backend: inProcess(history, progress),
         initialSyncOptions: { _tag: "Blocking", timeout: Duration.toMillis(options.timeout ?? defaultTimeout) },
@@ -127,7 +127,7 @@ export const layer = (
     let incomplete = false
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
-        if (incomplete) rmSync(directory, { recursive: true, force: true })
+        if (incomplete && !options.setupClient) rmSync(directory, { recursive: true, force: true })
       })
     )
     // Every 10 s while the first pull runs, how many events were handed to the copy and how many the history holds.
@@ -141,7 +141,7 @@ export const layer = (
     }))
     // An agent's change is on disk before its tool answers, so a server that stops right after
     // keeps it.
-    const booting = Layer.build(LakeStore.layer(adapter, { durability: "disk", storeId, failBootOnShutdown: true }).pipe(Layer.provide(NodeCrypto.layer)))
+    const booting = Layer.build(LakeStore.layer(adapter, { durability: "disk", builtIns: options.receiveOnly ? "receive" : "create", storeId, failBootOnShutdown: true }).pipe(Layer.provide(NodeCrypto.layer)))
     const context = yield* Effect.raceFirst(booting, reporting).pipe(
       // A defect is logged too. The reason follows the error's tag: the store's shutdown, in any of the ways it ends, is
       // `shutdown_during_boot`; anything else is `boot_failed`.

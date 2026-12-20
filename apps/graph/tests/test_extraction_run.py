@@ -376,7 +376,7 @@ def test_a_name_the_target_already_has_is_not_a_refused_alias(env):
     with env.store.tx():
         index.add_object("person", "Камила Ахметова", ["Камила", "Кам"], run="r0")    # amendment 33: the one-word form is held in a fuller strong name
         index.add_object("person", "Асем", ["Кам"], run="r0")        # "Кам" is a form of two objects
-    q = "Камила пришла."
+    q = "Камила Ахметова пришла."
     raw = make_note(reader, "f13", q, doc_type="note", people=["Камила"])
     p, out = run_note(env, reader, raw, CID1, 0, [answer(obj("a", "person", "Камила", q, aliases=["Кам"]))])
     item = out.draft["items"][0]

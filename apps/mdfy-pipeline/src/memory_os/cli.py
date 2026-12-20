@@ -169,9 +169,15 @@ def migrate(instance: Path, operation: str) -> int:
     The host runs it before `serve`, under a limit of its own, so that a long migration stays outside the ready window.
     """
     instance = instance.resolve()
+    text_only = model_config.TEXT_POLICY in os.environ
+    if text_only:
+        effective = model_config.load(os.environ, keys="defer")
+        if effective.errors or os.environ.get("KOS_MODELS_CONFIG") != str(instance / "models.toml"):
+            raise StartupRefused(INVALID_MODEL_CONFIG_STATUS, "invalid_model_config")
     lock = _instance_lock(instance)
     try:
-        if not (instance / DATABASE_NAME).is_file() and any(instance.iterdir()):
+        allowed = {"models.toml"} if text_only else set()
+        if not (instance / DATABASE_NAME).is_file() and {entry.name for entry in instance.iterdir()} != allowed:
             raise StartupRefused(2, "invalid_instance")
         try:
             store = DoorStore(instance, operation)

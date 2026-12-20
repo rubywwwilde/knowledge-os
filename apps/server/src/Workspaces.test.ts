@@ -169,6 +169,7 @@ describe("the registry", () => {
         [file([entry({ id: "default" })]), "id_invalid"],
         [file([entry(), entry({ name: "B" })]), "id_duplicate"],
         [file([entry({ name: " A" })]), "name_invalid"],
+        [file([entry({ settings: { MEMORY_OS_GRAPH_INTERVAL_MINUTES: 1 } })]), "registry_shape"],
         [file([entry({ settings: { MEMORY_OS_RESTRICT_MODEL_ACCESS: "1" } })]), "setting_unknown"],
         [file([entry({ settings: { MEMORY_OS_DSH_PROFILE: "owner" } })]), "profile_without_cap"],
         [file([entry({ settings: { MEMORY_OS_MENTION_TYPES_FILE: "/data/types.json" } })]), "types_file_outside"],
@@ -178,6 +179,16 @@ describe("the registry", () => {
       for (const [text, reason] of cases) {
         const failed = yield* Workspaces.parseRegistry(root, text).pipe(Effect.flip)
         assert.strictEqual(failed.reason, reason, text)
+      }
+      const graph = "MEMORY_OS_GRAPH_INTERVAL_MINUTES"
+      const path = yield* Path.Path
+      for (const text of ["1", "malformed", "", "1441"]) {
+        const entries = yield* Workspaces.parseRegistry(root, file([entry({ settings: { [graph]: text } }), entry({ id: "b" })]))
+        const server = { [graph]: "15" }
+        const value = (entry?: typeof entries[number]) => Workspaces.workspaceOf(path, root, entry, server, []).env[graph]
+        assert.strictEqual(value(), "15")
+        assert.strictEqual(value(entries[0]), text)
+        assert.isUndefined(value(entries[1]))
       }
       const good = yield* Workspaces.parseRegistry(root, file([entry({
         settings: {
@@ -244,6 +255,266 @@ describe("a start with a broken registry or a shared store", () => {
       assert.strictEqual((failure as Workspaces.WorkspacesInvalid).reason, each.reason)
       assert.isFalse(listened)
       assert.deepStrictEqual(blocks("WORKSPACES_INVALID").map((record) => record.reason), [each.reason])
+      assert.deepStrictEqual(listing(root), before)
+    })
+  }
+
+  for (const place of ["default", "registered"] as const) {
+    for (const marker of [".kwiz-stamp", ".kwiz-setup.json", "blobs/.kwiz-stamp", "graph/.kwiz-stamp"]) {
+      it(`refuses ${marker} in a ${place} store before opening even an unmarked sibling`, async () => {
+        const root = freshRoot()
+        const second = join(root, "workspaces", "second")
+        const target = place === "default" ? root : second
+        for (const dir of ["uploads", "blobs/incoming", "graph"]) mkdirSync(join(target, dir), { recursive: true })
+        for (const id of ["first", "second"]) mkdirSync(join(root, "workspaces", id), { recursive: true })
+        const registry = { version: 1, workspaces: [entry("first"), entry("second")] }
+        writeFileSync(join(root, "workspaces.json"), JSON.stringify(registry))
+        writeFileSync(join(target, marker), "private-state")
+        writeFileSync(join(target, "uploads", "sentinel"), "keep upload")
+        writeFileSync(join(target, "blobs", "incoming", "sentinel"), "keep blob")
+        const before = listing(root)
+        let entered = false
+        const stack = Layer.unwrap(Effect.sync(() => {
+          entered = true
+          return lightStack
+        }))
+        const exit = await Effect.runPromiseExit(Workspaces.start(stack).pipe(
+          Effect.scoped,
+          Effect.provide(Layer.mergeAll(NodeServices.layer, settings(root)))
+        ))
+        assert.isTrue(Exit.isFailure(exit))
+        assert.isFalse(entered)
+        assert.deepStrictEqual(listing(root), before)
+        assert.lengthOf(blocks("KWIZ_SETUP"), 1)
+        assert.deepInclude(blocks("KWIZ_SETUP")[0], { outcome: "refused", reason: "profile_required" })
+        assert.notInclude(JSON.stringify(records), root)
+        assert.notInclude(JSON.stringify(records), "private-state")
+        assert.deepStrictEqual(blocks("WORKSPACE_STARTED"), [])
+      })
+    }
+  }
+
+  for (const [setting, reason] of [
+    ["BLOB_DIR", "blob_dir_inside_workspaces"],
+    ["GRAPH_DATA_DIR", "graph_data_dir_inside_workspaces"]
+  ] as const) {
+    it(`checks the effective ${setting} before opening a workspace when a parent step follows a link`, async () => {
+      const root = freshRoot()
+      const parent = freshRoot()
+      const outside = join(parent, "outside")
+      const other = join(parent, "other")
+      const foreign = join(root, "workspaces", "w", "blobs")
+      const allowed = join(parent, "allowed")
+      for (const dir of [outside, join(other, "child"), join(other, "blobs"), join(foreign, "incoming"), allowed]) {
+        mkdirSync(dir, { recursive: true })
+      }
+      // The filesystem follows old before going up to other. BlobStore resolves
+      // the parent step first and opens a sibling of old in outside.
+      symlinkSync(join(other, "child"), join(outside, "old"), "dir")
+      symlinkSync(foreign, join(outside, "blobs"), "dir")
+      symlinkSync(allowed, join(outside, "safe"), "dir")
+      const marker = join(foreign, "incoming", "control")
+      writeFileSync(marker, "untouched")
+      let opened = false
+      const stack = Layer.unwrap(Effect.sync(() => {
+        opened = true
+        return BlobStore.layerConfig
+      }))
+      const start = (name: string) => Effect.runPromiseExit(Workspaces.start(stack).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(NodeServices.layer, settings(root, { [setting]: outside + "/old/../" + name })))
+      ))
+      const before = listing(root)
+      const refused = await start("blobs")
+      assert.isTrue(Exit.isFailure(refused))
+      assert.isFalse(opened)
+      assert.deepStrictEqual(blocks("WORKSPACES_INVALID").map((record) => record.reason), [reason])
+      assert.deepStrictEqual(blocks("WORKSPACE_STARTED"), [])
+      assert.deepStrictEqual(listing(root), before)
+      assert.isTrue(Exit.isSuccess(await start("safe")))
+      assert.isTrue(opened)
+      if (setting === "BLOB_DIR") assert.isTrue(statSync(join(allowed, "incoming")).isDirectory())
+      assert.strictEqual(readFileSync(marker, "utf8"), "untouched")
+    })
+  }
+
+  for (const scenario of ["existing", "future suffix", "relative target", "trailing slash", "reserved root", "blob takes precedence"]) {
+    it(`checks the original graph directory before building any stack: ${scenario}`, async () => {
+      const root = freshRoot()
+      const outside = join(root, "outside")
+      const reserved = join(root, "workspaces")
+      const other = join(reserved, "other")
+      const marker = join(other, "incoming", "marker")
+      for (const dir of [join(other, "child"), join(other, "graph"), join(other, "incoming"), join(outside, "graph")]) {
+        mkdirSync(dir, { recursive: true })
+      }
+      writeFileSync(marker, "unchanged")
+      symlinkSync(join(other, "child"), join(outside, "old"), "dir")
+      symlinkSync("../workspaces/other/absent", join(outside, "alias"), "dir")
+      const graph = scenario === "relative target" ? outside + "/alias/graph" :
+        scenario === "trailing slash" ? outside + "/alias/" :
+        scenario === "future suffix" ? outside + "/old/../missing/graph" :
+        scenario === "reserved root" ? outside + "/old/../.." : outside + "/old/../graph"
+      const blobFirst = scenario === "blob takes precedence"
+      const vars = { GRAPH_DATA_DIR: graph, ...(blobFirst ? { BLOB_DIR: other } : {}) }
+      const before = listing(root)
+      let entered = false
+      const stack = Layer.unwrap(Effect.sync(() => {
+        entered = true
+        return lightStack
+      }))
+      const exit = await Effect.runPromiseExit(Workspaces.start(stack).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(NodeServices.layer, settings(root, vars)))
+      ))
+      assert.isTrue(Exit.isFailure(exit))
+      assert.isFalse(entered)
+      assert.deepStrictEqual(blocks("WORKSPACE_STARTED"), [])
+      const refused = blocks("WORKSPACES_INVALID")
+      assert.lengthOf(refused, 1)
+      assert.deepInclude(refused[0], {
+        reason: blobFirst ? "blob_dir_inside_workspaces" : "graph_data_dir_inside_workspaces", workspace: "default"
+      })
+      const checks = blocks("GRAPH_DIRECTORY_CHECK")
+      assert.lengthOf(checks, blobFirst ? 0 : 1)
+      if (!blobFirst) {
+        assert.match(String(checks[0]!.operation_id), /^[0-9a-f-]{36}$/)
+        assert.deepInclude(checks[0], { operation_id: refused[0]!.operation_id, workspace: "default", outcome: "blocked" })
+        assert.isBelow(records.indexOf(checks[0]!), records.indexOf(refused[0]!))
+      }
+      assert.notInclude(JSON.stringify(records), root)
+      assert.deepStrictEqual(listing(root), before)
+      assert.strictEqual(readFileSync(marker, "utf8"), "unchanged")
+    })
+  }
+
+  for (const mode of ["relative link", "linked parent"]) {
+    for (const target of ["workspaces", "workspaces/w/graph", "workspaces-peer/w/graph"]) {
+      it(`checks the future reserved directory through a ${mode}: ${target}`, async () => {
+        const layout = freshRoot()
+        const root = join(layout, "data")
+        const outside = join(layout, "outside")
+        mkdirSync(join(root, "child"), { recursive: true })
+        mkdirSync(outside)
+        symlinkSync("../data/" + target, join(outside, "alias"), "dir")
+        symlinkSync(join(root, "child"), join(outside, "old"), "dir")
+        const graph = mode === "relative link" ? outside + "/alias" : outside + "/old/../" + target
+        const before = listing(layout)
+        let entered = false
+        const stack = Layer.unwrap(Effect.sync(() => {
+          entered = true
+          return lightStack
+        }))
+        const exit = await Effect.runPromiseExit(Workspaces.start(stack).pipe(
+          Effect.scoped,
+          Effect.provide(Layer.mergeAll(NodeServices.layer, settings(root, { GRAPH_DATA_DIR: graph })))
+        ))
+        const allowed = target.startsWith("workspaces-peer/")
+        assert.strictEqual(Exit.isSuccess(exit), allowed)
+        assert.strictEqual(entered, allowed)
+        assert.deepStrictEqual(listing(layout), before)
+        const checks = blocks("GRAPH_DIRECTORY_CHECK")
+        assert.lengthOf(checks, 1)
+        assert.deepInclude(checks[0], { workspace: "default", outcome: allowed ? "clear" : "blocked" })
+        const terminal = blocks(allowed ? "WORKSPACE_STARTED" : "WORKSPACES_INVALID")
+        assert.lengthOf(terminal, 1)
+        assert.strictEqual(terminal[0]!.operation_id, checks[0]!.operation_id)
+        if (!allowed) assert.strictEqual(terminal[0]!.reason, "graph_data_dir_inside_workspaces")
+      })
+    }
+  }
+
+  for (const mode of ["direct", "relative link", "linked parent", "normalized only"]) {
+    for (const target of ["Workspaces", "wOrKsPaCeS/w/future", "Workspaces-peer/w/future"]) {
+      it(`checks the volume's spelling of a future reserved directory via ${mode}: ${target}`, async () => {
+        const layout = freshRoot()
+        // Numeric names require looking beyond the immediate parent for evidence of case handling.
+        const root = join(layout, "771", "005")
+        const outside = join(layout, "outside")
+        mkdirSync(join(root, "child"), { recursive: true })
+        mkdirSync(join(outside, "child"), { recursive: true })
+        symlinkSync("../771/005/" + target, join(outside, "alias"), "dir")
+        symlinkSync(join(root, "child"), join(outside, "old"), "dir")
+        symlinkSync(join(outside, "child"), join(root, "old"), "dir")
+        const graph = mode === "direct" ? join(root, target) :
+          mode === "relative link" ? outside + "/alias" :
+          mode === "linked parent" ? outside + "/old/../" + target : root + "/old/../" + target
+        const lower = statSync(outside, { bigint: true })
+        const upper = statSync(join(layout, "OUTSIDE"), { bigint: true, throwIfNoEntry: false })
+        const same = upper?.dev === lower.dev && upper.ino === lower.ino
+        const allowed = !same || target.startsWith("Workspaces-peer/")
+        const before = listing(layout)
+        let entered = false
+        const stack = Layer.unwrap(Effect.sync(() => {
+          entered = true
+          return lightStack
+        }))
+        const exit = await Effect.runPromiseExit(Workspaces.start(stack).pipe(
+          Effect.scoped,
+          Effect.provide(Layer.mergeAll(NodeServices.layer, settings(root, { GRAPH_DATA_DIR: graph })))
+        ))
+        assert.strictEqual(Exit.isSuccess(exit), allowed)
+        assert.strictEqual(entered, allowed)
+        assert.deepStrictEqual(listing(layout), before)
+        const checks = blocks("GRAPH_DIRECTORY_CHECK")
+        assert.lengthOf(checks, 1)
+        assert.deepInclude(checks[0], { workspace: "default", outcome: allowed ? "clear" : "blocked" })
+        const terminal = blocks(allowed ? "WORKSPACE_STARTED" : "WORKSPACES_INVALID")
+        assert.lengthOf(terminal, 1)
+        assert.strictEqual(terminal[0]!.operation_id, checks[0]!.operation_id)
+        if (!allowed) assert.strictEqual(terminal[0]!.reason, "graph_data_dir_inside_workspaces")
+      })
+    }
+  }
+
+  it("preserves an earlier registry refusal when only the original graph spelling conflicts", async () => {
+    const root = freshRoot()
+    mkdirSync(join(root, "workspaces", "other", "child"), { recursive: true })
+    symlinkSync(join(root, "workspaces", "other", "child"), join(root, "old"), "dir")
+    writeFileSync(join(root, "workspaces.json"), "{")
+    const exit = await Effect.runPromiseExit(Workspaces.start(lightStack).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeServices.layer, settings(root, { GRAPH_DATA_DIR: root + "/old/../graph" })))
+    ))
+    assert.isTrue(Exit.isFailure(exit))
+    assert.deepStrictEqual(blocks("WORKSPACES_INVALID").map((row) => row.reason), ["registry_not_json"])
+  })
+
+  for (const scenario of ["distinct", "sibling", "parent", "blob", "unset", "empty", "relative"]) {
+    it(`allows a disjoint graph directory on a two-workspace start: ${scenario}`, async () => {
+      const root = freshRoot()
+      const other = join(root, "workspaces", "other")
+      const outside = join(root, "outside")
+      for (const dir of [join(other, "child"), join(root, "safe", "child"), join(root, "safe", "graph"), join(outside, "graph")]) {
+        mkdirSync(dir, { recursive: true })
+      }
+      writeFileSync(join(root, "workspaces.json"), JSON.stringify({ version: 1, workspaces: [entry("other")] }))
+      symlinkSync(join(scenario === "blob" ? other : join(root, "safe"), "child"), join(outside, "old"), "dir")
+      const compound = outside + "/old/../graph"
+      const vars: Record<string, string> = {}
+      if (scenario === "blob") vars.BLOB_DIR = compound
+      else if (scenario !== "unset") vars.GRAPH_DATA_DIR = scenario === "distinct" ? compound :
+        scenario === "sibling" ? join(root, "workspaces-extra", "graph") :
+        scenario === "parent" ? root : scenario === "empty" ? "" : "relative"
+      const before = listing(root)
+      await Effect.runPromise(Workspaces.start(lightStack).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(NodeServices.layer, settings(root, vars)))
+      ))
+      const checks = blocks("GRAPH_DIRECTORY_CHECK")
+      const starts = blocks("WORKSPACE_STARTED")
+      assert.sameMembers(starts.map((row) => row.workspace), ["default", "other"])
+      assert.deepStrictEqual(blocks("WORKSPACES_INVALID"), [])
+      if (["distinct", "sibling", "parent"].includes(scenario)) {
+        assert.lengthOf(checks, 1)
+        assert.deepInclude(checks[0], { workspace: "default", outcome: "clear" })
+        assert.match(String(checks[0]!.operation_id), /^[0-9a-f-]{36}$/)
+        for (const row of starts) {
+          assert.strictEqual(row.operation_id, checks[0]!.operation_id)
+          assert.isBelow(records.indexOf(checks[0]!), records.indexOf(row))
+        }
+      } else assert.lengthOf(checks, 0)
+      assert.notInclude(JSON.stringify(records), root)
       assert.deepStrictEqual(listing(root), before)
     })
   }
@@ -450,6 +721,21 @@ describe("addresses and the creation route", () => {
     assert.strictEqual(over.json.reason, "workspace_limit")
     assert.deepStrictEqual(listing(root), full)
     assert.deepStrictEqual(readFileSync(join(root, "workspaces.json")), fullRegistry)
+  })
+
+  it("does not adopt a pre-existing stamped directory via POST /workspaces", async () => {
+    const root = freshRoot()
+    const data = join(root, "workspaces", "held")
+    mkdirSync(join(data, "uploads"), { recursive: true })
+    writeFileSync(join(data, ".kwiz-stamp"), "claimed")
+    writeFileSync(join(data, "uploads", "sentinel"), "keep upload")
+    const { port } = await serveOn("light", root)
+    const before = listing(root)
+    const reply = await create(port, { id: "held", name: "Held" })
+    assert.strictEqual(reply.status, 409)
+    assert.strictEqual(reply.json.reason, "id_taken")
+    assert.deepStrictEqual(listing(root), before)
+    assert.deepStrictEqual(blocks("WORKSPACE_STARTED").map((row) => row.workspace), ["default"])
   })
 
   it("leaves no directory, no running stack and the registry as it was when a creation fails after its directory was made", async () => {

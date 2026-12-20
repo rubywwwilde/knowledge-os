@@ -8,7 +8,8 @@ import { BlobStore } from "./BlobStore.ts"
 import { makeNamesOf } from "./FileNames.ts"
 import * as DataDir from "./DataDir.ts"
 import { classOfCause, PassCounters, PipelineHandoff, PipelineReoffer, registrationFor, type PassCountersState } from "./FolderWatch.ts"
-import { makeUploadHandoff, makeUploadNames, fileName as uploadNamesFile, UploadHandoff, uploadRegistrations } from "./UploadNames.ts"
+import { reader as uploadHistory } from "./UploadHistory.ts"
+import { protectedUploadNames, makeUploadHandoff, makeUploadNames, fileName as uploadNamesFile, UploadHandoff, uploadRegistrations } from "./UploadNames.ts"
 import type { ExtractGraphJob, ModelsCheck } from "./ModelConfigCheck.ts"
 import { disabledPipelineProcess, pipelineTrace, startPipelineProcess } from "./PipelineProcess.ts"
 import { makePipelineQueue, type Registration } from "./PipelineQueue.ts"
@@ -56,7 +57,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   // The workspace this pipeline serves (SPEC-102): its child is built from the workspace's environment, and the queue, the
   // record of upload names, the view and the supervisor name it on every line they write outside a fiber, and on every
   // message of the diagnostics channels.
-  const { env, id: workspace } = yield* CurrentWorkspace
+  const { env, id: workspace, checkInput, storeId } = yield* CurrentWorkspace
 
   let modelsPage: ModelsPageState = disabled ? { kind: "disabled" } : { kind: "not_checked" }
   let graphCheck: { readonly row: ExtractGraphJob | undefined; readonly models: ReadonlySet<string> } = { row: undefined, models: new Set() }
@@ -84,15 +85,39 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
 
   // What the host keeps of the uploaded files' names (UploadNames.ts). The first read of its file happens here, so the
   // hand-off, reconciliation and the view all use the one record.
-  const names = makeUploadNames(join(dataDir, uploadNamesFile), {
+  const cache = makeUploadNames(join(dataDir, uploadNamesFile), {
     currentName: (fileId) => store.run(Queries.object, fileId)?.name,
     workspace
   })
-  yield* Effect.addFinalizer(() => Effect.sync(names.close))
+  yield* Effect.addFinalizer(() => Effect.sync(cache.close))
+  const origins = checkInput ? protectedUploadNames(cache) : undefined
+  const names = origins?.names ?? cache
+  const history = yield* uploadHistory(storeId, store)
+
+  // Resolve both name and current content ID from one confirmed history
+  // before starting the worker. A worker restart in the same server must
+  // also see a version whose commit outlived its upload response.
+  const confirmedUploads = Effect.fnUntraced(function*() {
+    if (!origins) return
+    const snapshot = yield* history()
+    if (!snapshot) {
+      pipelineTrace("Pipeline", "UPLOAD_ORIGINS_UNCONFIRMED", {
+        operation_id: randomUUID(), workspace, reason: "history_unconfirmed"
+      }, 10)
+      return
+    }
+    const counts = origins.load(snapshot.files)
+    pipelineTrace("Pipeline", "UPLOAD_ORIGINS_VERIFIED", {
+      operation_id: randomUUID(), workspace, head: snapshot.head, ...counts
+    }, 8)
+    return snapshot.current
+  })
+  if (origins && !(yield* confirmedUploads())) return yield* Effect.die(new Error("Cannot confirm upload history."))
 
   // The view forgets what it kept for a digest the moment the queue admits it.
   const forgetting = { forget: (_digest: string) => {} }
   const queue = makePipelineQueue(blobs.pathOf, false, {
+    holdMedia: !!checkInput?.worker,
     reconcile: () => reconcileNow(),
     admitted: (digest) => forgetting.forget(digest),
     workspace,
@@ -102,6 +127,21 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   // record of their names, and the watched folders' does not: while it waits, the first call says it is not complete.
   const reconcileEffect = Effect.gen(function*() {
     const watched = yield* currentVersions
+    if (origins) {
+      let current = yield* confirmedUploads()
+      while (!current) {
+        // Never complete a pass using an unconfirmed name or version.
+        yield* Effect.sleep("1 second")
+        current = yield* confirmedUploads()
+      }
+      const run = randomUUID()
+      const uploads = [...current.values()].map(({ id, contentId }) =>
+        registrationFor(id, run, contentId, names.nameFor(id)))
+      yield* Effect.promise((signal) => queue.reconcile([...watched, ...uploads], signal, {
+        uploads: uploads.length, byCurrentName: 0
+      }))
+      return
+    }
     const uploads = () => uploadRegistrations({ names, files: () => store.run(Queries.allFiles) })
     if (names.read()) {
       const found = uploads()
@@ -141,6 +181,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   const child = disabled ? disabledPipelineProcess(workspace) : startPipelineProcess({
     dataDir,
     blobDir: blobs.directory,
+    conversion: checkInput?.worker,
     env,
     workspace,
     // The models file is read by the pipeline, not here: its check tells the queue whether a model job is configured.

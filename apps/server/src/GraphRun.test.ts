@@ -641,9 +641,109 @@ describe("the end of a run", () => {
     expect((await failing.status()).available).toBe(true)
   })
 
+  it("keeps the refusal and fails a successful child with no summary", async () => {
+    const gate = release("gate-no-output")
+    const world = await open({ scenario: { gate: gate.gate } })
+    await world.start(id(1))
+    await world.start(id(2))
+    expect(blocks("GRAPH_RUN_REFUSED")[0]).toMatchObject({ reason: "already_running", running: id(1) })
+    gate.open()
+    expect(await ended(world)).toMatchObject({ outcome: "failed", reason: "totals_unavailable", exitCode: 0 })
+    expect(blocks("GRAPH_RUN_FINISHED")[0]).toMatchObject({ outcome: "failed", reason: "totals_unavailable", exit_code: 0 })
+  })
+
+  const event = (block: string, n: number, details: string) =>
+    `2027-02-01 10:00:01,000 [IMP:9][extract][${block}] operation_id=${id(1)} run=${id(n)} ${details}`
+  const skip = (n: number, reason: string) => event("NOTE_RUN_SKIPPED", n, `reason=${reason}`)
+  const finishSkip = (n: number, reason: string) => event("NOTE_RUN_FINISHED", n, `result=skipped reason=${reason}`)
+  const empty = { notes: 0, done: 0, unchanged: 0, skipped: 0, not_done: 0 }
+  const run = async (line: unknown, stderr: ReadonlyArray<string>, exit = 0) => {
+    const world = await open({ scenario: withLine(exit, line, stderr) })
+    await world.start(id(1))
+    return ended(world)
+  }
+
+  it("explains each paired skip once and distinguishes a missing note from a missing description", async () => {
+    for (const reason of ["not_final", "not_enriched", "no_note"]) {
+      const stderr = [1, 2, 3, 4].flatMap((n) => [skip(n, reason), finishSkip(n, reason)])
+      const last = await run({ ...empty, notes: 4, skipped: 4 }, stderr)
+      const deferred = reason === "not_final" ? 4 : 0
+      expect(last).toMatchObject({
+        outcome: "not_done", countsFrom: "line", exitCode: 0, skippedReasons: { [reason]: 4 },
+        counts: { notes: 4, skipped: 4, deferred, done: 0, unchanged: 0, notDone: 0 }
+      })
+      expect(blocks("GRAPH_RUN_FINISHED").at(-1)).toMatchObject({ [`skipped_${reason}`]: 4, deferred, counts_from: "line", outcome: "not_done" })
+    }
+  })
+
+  it("separates failed notes and refused claims from waiting and unstarted notes", async () => {
+    const mixed = { notes: 4, done: 1, unchanged: 1, skipped: 1, not_done: 1, claims_refused: 2 }
+    const events = [skip(3, "epoch_updated"), skip(4, "not_final"), event("NOTE_RUN_FINISHED", 5, "result=not_done reason=model_not_configured")]
+    const last = await run(mixed, events, 1)
+    expect(last).toMatchObject({
+      outcome: "not_done", exitCode: 1, skippedReasons: { not_final: 1 }, notDoneReasons: { model_not_configured: 1 },
+      counts: { notes: 4, done: 1, unchanged: 1, skipped: 1, deferred: 1, notDone: 1, claimsRefused: 2 }
+    })
+    expect(await run({ ...mixed, stopped: "provider_refused", not_started: 2 }, events, 8)).toMatchObject({
+      outcome: "stopped", stopped: "provider_refused", counts: { notes: 4, notStarted: 2 }
+    })
+    expect(await run({ ...empty, stopped: "provider_refused", not_started: 2 }, [])).toMatchObject({ outcome: "not_done" })
+    expect(await run({ ...empty, notes: 1, skipped: 1, claims_refused: 1 }, [skip(1, "no_note")], 1))
+      .toMatchObject({ outcome: "not_done", counts: { claimsRefused: 1, skipped: 1 } })
+  })
+
+  it("separates version changes before extraction from attempts withheld before publication", async () => {
+    const last = await run({ ...empty, notes: 2, skipped: 1, not_done: 1 }, [
+      event("NOTE_WAITING", 1, "stage=plan reason=not_final"),
+      event("NOTE_REVISITED", 1, "stage=revisit reason=version_changed"),
+      skip(1, "version_changed"), finishSkip(1, "version_changed"),
+      event("NOTE_IDENTITY", 2, "stage=publish reason=version_changed"),
+      event("NOTE_RUN_FINISHED", 2, "result=not_done reason=version_changed")
+    ], 7)
+    expect(last).toMatchObject({
+      outcome: "not_done", skippedReasons: { version_changed: 1 }, notDoneReasons: { version_changed: 1 },
+      counts: { notes: 2, skipped: 1, notDone: 1, deferred: 0 }
+    })
+    expect(blocks("GRAPH_RUN_FINISHED")[0]).toMatchObject({ skipped_version_changed: 1, deferred: 0 })
+    expect(blocks("RELAY_DROPPED")).toEqual([])
+  })
+
+  it("keeps verified reasons only and withholds an uncertain deferred count", async () => {
+    const line = { ...empty, notes: 2, skipped: 2 }
+    for (const events of [
+      [], [skip(1, "not_final"), finishSkip(1, "not_enriched")],
+      [skip(1, "no_note"), skip(2, "no_note"), skip(3, "no_note")], [skip(1, "secret_example")]
+    ]) {
+      const last = await run(line, events)
+      expect(last.skippedReasons).toEqual({ unknown: 2 })
+      expect(last.counts?.skipped).toBe(2)
+      expect(last.counts).not.toHaveProperty("deferred")
+      expect(JSON.stringify([records, last])).not.toContain("secret_example")
+    }
+    expect((await run(line, [skip(1, "not_final")])).skippedReasons).toEqual({ not_final: 1, unknown: 1 })
+  })
+
+  it("rejects impossible, incomplete and conflicting totals even after exit zero", async () => {
+    const summary = event("RUN_FINISHED", 2, "command=process notes=1 done=0 unchanged=0 skipped=1 not_done=0")
+    for (const [line, events] of [
+      [JSON.stringify({ ...empty, notes: 1, skipped: 1 }) + "\n" + JSON.stringify(empty), []],
+      [{ notes: 0 }, []], [{ ...empty, notes: 1 }, []], [{ ...empty, done: -1, skipped: 1 }, []],
+      [{ ...empty, notes: 0.5, done: 0.5 }, []], [empty, [summary]], [empty, [skip(1, "no_note")]],
+      [empty, [finishSkip(1, "not_final")]], [empty, [event("NOTE_RUN_FINISHED", 2, "result=not_done")]],
+      ["", [summary, event("RUN_FINISHED", 2, "command=process notes=0 done=0 unchanged=0 skipped=0 not_done=0")]]
+    ] as const) expect(await run(line, events)).toMatchObject({ outcome: "failed", exitCode: 0 })
+    expect(await run("", [skip(1, "not_final"), summary])).toMatchObject({
+      outcome: "not_done", countsFrom: "log", counts: { skipped: 1, deferred: 1 }
+    })
+    expect(await run(empty, [])).toMatchObject({ outcome: "done", counts: { notes: 0 } })
+    expect(await run({ ...empty, notes: 1, unchanged: 1 }, [skip(3, "unchanged")])).toMatchObject({
+      outcome: "done", counts: { unchanged: 1, skipped: 0 }
+    })
+  })
+
   it("a refused start in the log holds the reason and the run in hand", async () => {
     const gate = release("gate-log")
-    const world = await open({ scenario: { gate: gate.gate } })
+    const world = await open({ scenario: { gate: gate.gate, stdout: JSON.stringify(sample(0).line) } })
     await world.start(id(1))
     await world.start(id(2))
     expect(blocks("GRAPH_RUN_REFUSED")[0]).toMatchObject({ reason: "already_running", running: id(1) })
@@ -936,13 +1036,20 @@ describe("the Harness route (SPEC-089, Amendment 1)", () => {
     })
 
     it("counts notes and passes from the recorded lines: a draft and an unchanged review, then a draft, a changed review and an unchanged one", async () => {
-      const stderr = checking.flatMap((each) => each.stderr)
-      const { last } = await replay(stderr, JSON.stringify(checking[0]!.line), 0)
+      // Feed both sets of pass events with one command summary for two notes.
+      const stderr = checking.flatMap((each) => each.stderr.filter((line) => !line.includes("[RUN_FINISHED]")))
+      const { last } = await replay(stderr, JSON.stringify({ ...checking[0]!.line, notes: 2, done: 2 }), 0)
       expect(last).toMatchObject({ outcome: "done", route: "harness" })
       expect(last.harness).toEqual({
         notes: 2, published: 2, passes: 5, drafts: 2, described: 3, unchanged: 2, noOutput: 0, costUsd: 0, costFrom: "line", refused: {}
       })
       expect(blocks("GRAPH_RUN_FINISHED").at(-1)).toMatchObject({ route: "harness", harness_passes: 5, harness_cost: 0 })
+    })
+
+    it("preserves the passes but rejects two command summaries for a single run", async () => {
+      const stderr = checking.flatMap((each) => each.stderr)
+      const { last } = await replay(stderr, JSON.stringify(checking[0]!.line), 0)
+      expect(last).toMatchObject({ outcome: "failed", reason: "totals_inconsistent", route: "harness", harness: { notes: 2, passes: 5 } })
     })
 
     it("takes the cost from the output line, else from the sum of the notes' costs in the log", async () => {
@@ -1223,5 +1330,179 @@ describe("the apply job (SPEC-101)", () => {
     expect((await world.status()).running).toMatchObject({ job: "apply", way: "no_backfill", operationId: id(2) })
     gate.open()
     await ended(world)
+  })
+})
+
+describe("workspace graph schedule", () => {
+  const local = { ...configured, row: { ...configured.row, locality: "local", egress: "local", layer: "synthetic" } } as const
+  // Elapsed time can jump by several intervals before the event loop delivers the one pending timer.
+  const clock = () => {
+    let elapsed = 0
+    let pending: { due: number; fire: () => Promise<void> } | undefined
+    const timer = {
+      now: () => elapsed,
+      after(ms: number, fire: () => Promise<void>) {
+        expect(pending).toBeUndefined()
+        pending = { due: elapsed + ms, fire }
+        return () => { pending = undefined }
+      }
+    }
+    const advance = async (ms: number) => {
+      elapsed += ms
+      if (pending === undefined || pending.due > elapsed) return
+      const tick = pending
+      pending = undefined
+      await tick.fire()
+    }
+    return { timer, advance, due: () => pending?.due }
+  }
+  const setting = (minutes?: string) => ({
+    PATH: hostPath, ...(minutes === undefined ? {} : { MEMORY_OS_GRAPH_INTERVAL_MINUTES: minutes })
+  })
+
+  it("waits a full interval, coalesces delays, refreshes the check and cancels on shutdown", async () => {
+    const t = clock()
+    let row: import("./ModelConfigCheck.ts").ExtractGraphJob = local.row
+    const world = await open({ timer: t.timer, env: setting("01"), workspace: "a", check: Effect.sync(() => ({ ...local, row })) })
+    await t.advance(59_999)
+    await Effect.runPromise(world.api.readStatus("http", id(8)))
+    await Effect.runPromise(world.api.readStatus("mcp", id(9)))
+    expect(world.asked).toHaveLength(0)
+    await t.advance(1)
+    expect(world.asked).toHaveLength(1)
+    expect(world.asked[0]).toMatchObject({ scheduled: true })
+    expect((await ended(world)).trigger).toBe("scheduled")
+    await t.advance(8 * 60_000)
+    expect(world.asked).toHaveLength(2)
+    const prior = await ended(world)
+    row = { ...local.row, locality: "cloud" }
+    await t.advance(60_000)
+    expect(world.asked).toHaveLength(2)
+    expect((await world.status()).last).toEqual(prior)
+    expect(blocks("GRAPH_RUN_REFUSED").at(-1)).toMatchObject({ reason: "scheduled_local_required", trigger: "scheduled" })
+    const ticks = blocks("GRAPH_SCHEDULE_DUE")
+    expect(ticks).toHaveLength(3)
+    expect(ticks.every(tick => tick.workspace === "a")).toBe(true)
+    expect(new Set(ticks.map(tick => tick.operation_id)).size).toBe(3)
+    expect(ticks.slice(0, 2).map(tick => tick.operation_id)).toEqual(world.asked.map(request => request.operationId))
+    await world.close()
+    expect(t.due()).toBeUndefined()
+    expect(blocks("GRAPH_SCHEDULE_STOPPED")).toHaveLength(1)
+  })
+
+  it("keeps bad settings out of logs and leaves the button alone, except on a disabled profile", async () => {
+    const t = clock()
+    for (const minutes of [undefined, "0", "00", "-1", "1441", " private ", "1.0", "1e2", "1\n", ""]) {
+      const world = await open({ timer: t.timer, env: setting(minutes) })
+      expect((await world.status()).available).toBe(true)
+      expect(t.due()).toBeUndefined()
+      expect(blocks("GRAPH_SCHEDULE_CONFIGURED").at(-1)?.reason).toBe(
+        minutes === undefined || minutes === "0" || minutes === "00" ? "off" : "interval_invalid")
+      await world.close()
+    }
+    expect(JSON.stringify(records)).not.toContain("private")
+    const protectedWorld = await open({ timer: t.timer, env: setting("1"), pipelineDisabled: true })
+    expect(t.due()).toBeUndefined()
+    expect((await protectedWorld.start(id(2)))._tag).toBe("Failure")
+    await protectedWorld.close()
+    const active = await open({ timer: t.timer, env: setting("1440") })
+    expect(t.due()).toBe(86_400_000)
+    await active.close()
+  })
+
+  it("shares the manual slot in both directions and drops occupied ticks", async () => {
+    const t = clock()
+    const manual = release("manual"), scheduled = release("scheduled")
+    const world = await open({ timer: t.timer, env: setting("1"), check: Effect.succeed(local),
+      scenario: n => ({ gate: n === 1 ? manual.gate : scheduled.gate }) })
+    await world.start(id(1))
+    expect((await world.status()).running?.trigger).toBe("manual")
+    await t.advance(60_000)
+    expect(blocks("GRAPH_RUN_REFUSED").at(-1)).toMatchObject({ reason: "already_running", running: id(1), trigger: "scheduled" })
+    manual.open()
+    expect((await ended(world)).trigger).toBe("manual")
+    expect(world.asked).toHaveLength(1)
+    await t.advance(60_000)
+    expect((await world.status()).running?.trigger).toBe("scheduled")
+    const contention = await world.start(id(2))
+    expect(contention).toMatchObject({ _tag: "Failure", failure: { running: world.asked[1]!.operationId } })
+    scheduled.open()
+    const result = await ended(world)
+    expect(result.trigger).toBe("scheduled")
+    expect(world.asked).toHaveLength(2)
+  })
+
+  it("starts a fresh interval only for the opted-in workspace after each restart", async () => {
+    const a = clock(), b = clock()
+    const startBoth = async (selected: string) => {
+      const launch = (name: string, t: typeof a) => open({ timer: t.timer, env: setting(name === selected ? "1" : undefined),
+        base: "/w/" + name, workspace: name, check: Effect.succeed(local) })
+      const one = await launch("a", a), two = await launch("b", b)
+      await a.advance(59_999)
+      await b.advance(59_999)
+      expect([...one.asked, ...two.asked]).toHaveLength(0)
+      await a.advance(1)
+      await b.advance(1)
+      const requests = [...one.asked, ...two.asked]
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.mcp).toBe("http://127.0.0.1:8123/w/" + selected + "/mcp")
+      await ended(selected === "a" ? one : two)
+      await one.close()
+      await two.close()
+      expect([a.due(), b.due()]).toEqual([undefined, undefined])
+    }
+    await startBoth("a")
+    await startBoth("b")
+  })
+
+  it("reuses the pipeline and store checks on every scheduled admission", async () => {
+    const t = clock()
+    let ready = false
+    const pending = await open({ timer: t.timer, env: setting("1"), check: Effect.succeed(local),
+      availability: Effect.sync(() => ready ? { state: "ready" } as const : { state: "starting" } as const) })
+    await t.advance(60_000)
+    expect(blocks("GRAPH_RUN_REFUSED").at(-1)).toMatchObject({ reason: "pipeline_not_ready" })
+    ready = true
+    rmSync(join(graphDir, "graph.sqlite"))
+    await t.advance(60_000)
+    expect(blocks("GRAPH_RUN_REFUSED").at(-1)).toMatchObject({ reason: "graph_not_set_up" })
+    expect(pending.asked).toHaveLength(0)
+    writeFileSync(join(graphDir, "graph.sqlite"), "")
+    await t.advance(60_000)
+    expect(pending.asked).toHaveLength(1)
+    await ended(pending)
+  })
+
+  it("drops a tick during an Inbox apply and never relabels the apply", async () => {
+    const t = clock()
+    const gate = release("apply")
+    const world = await open({ timer: t.timer, env: setting("1"), check: Effect.succeed(local), scenario: { gate: gate.gate } })
+    await Effect.runPromise(world.api.start(id(1), { kind: "apply", way: "no_backfill", preview: "digest", basis: "test", by: "test" }))
+    await t.advance(60_000)
+    expect(blocks("GRAPH_RUN_REFUSED").at(-1)).toMatchObject({ reason: "already_running", running: id(1), trigger: "scheduled" })
+    gate.open()
+    expect((await ended(world)).trigger).toBeUndefined()
+    expect(world.asked).toHaveLength(0)
+  })
+
+  it("rejects missing or cloud locality, invalid keys, forbidden egress, unconfigured jobs and Harness before spawn", async () => {
+    for (const change of [
+      { locality: undefined }, { locality: "undeclared" }, { locality: "cloud" }, { key: "missing" }, { key: "none" },
+      { keySource: "env" }, { egress: "none" }, { state: "off" },
+      { harness: { chosen: true, decoded: true, state: "configured", appSpendCap: 0.01 } }
+    ] as const) {
+      const t = clock()
+      const world = await open({ timer: t.timer, env: setting("1"),
+        check: Effect.succeed({ ...local, row: { ...local.row, ...change } }) })
+      await t.advance(60_000)
+      expect(world.asked).toHaveLength(0)
+      expect((await world.status()).last).toBeUndefined()
+      await world.close()
+    }
+  })
+
+  it("adds a mandatory recipient guard only to scheduled commands", () => {
+    const request = { data: "/graph", mcp: "http://127.0.0.1:8100/mcp", operationId: id(4) }
+    expect(defaultGraphLaunch.command({ ...request, scheduled: true })).toEqual([...defaultGraphLaunch.command(request), "--scheduled-local"])
   })
 })

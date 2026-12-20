@@ -343,7 +343,7 @@ def test_an_index_check_judges_and_counts_an_alias_key_once(tmp_path):
 # ---- the stand: histories A and B -------------------------------------------------------------------------------------------------------------
 
 B0 = "Сетью в офисе занимается Бекзат Омаров."
-B1 = "Бекзат Омаров прислал схему стойки. Бекзат: схему выложил в папку."
+B1 = "Бекзат Омаров прислал схему стойки. Бекзат Омаров — Бекзат: схему выложил в папку."
 B2 = "Бекзат: роутер перезагрузил, всё работает."
 B3 = "Бекзат Омаров приедет в субботу."
 B4 = "Бекзат: кабель в серверной заменил."
@@ -361,7 +361,7 @@ def history(tmp_path, name, *, second_look):
     s.run(1, B0, [obj("p", "person", "Бекзат Омаров", B0)])
     person = s.objects("person")[-1]
     quote = "Бекзат: схему выложил в папку." if second_look else "Бекзат Омаров прислал схему стойки."
-    answer = pairs_answer(same(1, "Бекзат Омаров прислал схему стойки.")) if second_look else None
+    answer = pairs_answer(same(1, "Бекзат Омаров — Бекзат: схему выложил в папку.")) if second_look else None
     out = run_with_label(s, 2, B1, lambda lab: [obj("x", "person", "Бекзат", quote, match=lab(person.object_id))], second=answer)
     return s, person, out
 
@@ -375,7 +375,7 @@ def hint_forms_line(err):
     return events(err, "HINT_FORMS_READ")[-1]
 
 
-def test_ii_c_b2_is_asked_in_history_b_and_merged_by_code_in_history_a_and_the_hint_rows_differ(tmp_path, capsys):
+def test_ii_c_b2_is_asked_in_both_histories_with_different_causes(tmp_path, capsys):
     a, person_a, _ = history(tmp_path, "a", second_look=False)
     b, person_b, _ = history(tmp_path, "b", second_look=True)
     assert hint_rows(a.env.store) == frozenset() and len(hint_rows(b.env.store)) == 1
@@ -385,7 +385,8 @@ def test_ii_c_b2_is_asked_in_history_b_and_merged_by_code_in_history_a_and_the_h
     out_b = b2(b, person_b)
     err_b = capsys.readouterr().err
     yb = by_id(out_b)["y"]
-    assert (ya["decision"], ya["layer"]) == ("enriched", "model")
+    assert (ya["decision"], ya["layer"], ya["pairs"]) == ("unsure", "none", [person_a.object_id])
+    assert ya["second_look"]["cause"] == "form_weak"
     assert "forms=0 objects=0" in hint_forms_line(err_a) and "forms=1 objects=1" in hint_forms_line(err_b)
     assert "pairs=1 not_asked=0" in events(err_b, "SECOND_LOOK_ASKED")[0] and "hint_pairs=1" in events(err_b, "SECOND_LOOK_ASKED")[0]
     block = b.env.store.one("SELECT text FROM draft_stage_blocks WHERE run=? AND stage='second_look' AND block='pairs'", (out_b.run,))["text"]
@@ -396,7 +397,7 @@ def test_ii_c_b2_is_asked_in_history_b_and_merged_by_code_in_history_a_and_the_h
     assert yb["second_look"]["cause"] == "alias_hint" and yb["second_look"]["reason"] == "no_answer"
     assert "merges_hint_only=1" in events(err_b, "MATCHES_DECIDED")[-1] and "merges_hint_only=1" in events(err_b, "NOTE_RUN_FINISHED")[-1]
     assert "by_rule=0" in events(err_b, "MATCHES_DECIDED")[-1]
-    assert len(a.objects("person")) == 2 and len(b.objects("person")) == 3
+    assert len(a.objects("person")) == len(b.objects("person")) == 3
     assert ObjectIndex(b.env.store).get(person_b.object_id).aliases == ["Бекзат"]
     for line in err_b.splitlines():
         assert "Бекзат" not in line and "роутер" not in line and "Омаров" not in line
@@ -410,15 +411,16 @@ def test_ii_d_a_hint_asked_again_is_not_same_or_same_with_a_quote_found_in_this_
     before = c.env.store.q("SELECT rowid, form FROM idx_keys WHERE object_id=? ORDER BY rowid", (person_c.object_id,))
     out = b2(c, person_c, second=pairs_answer(same(1, B2)))
     y = by_id(out)["y"]
-    assert (y["decision"], y["layer"], y["object_id"]) == ("enriched", "second_look", person_c.object_id) and "merge_refused" not in y
+    assert (y["decision"], y["layer"], y["pairs"]) == ("unsure", "none", [person_c.object_id]) and "merge_refused" in y
     sl = y["second_look"]
-    assert (sl["cause"], sl["same"], sl["quote_found"], sl["inside_item_quote"], sl["outcome"]) == ("alias_hint", True, True, True, "merged")
+    assert (sl["cause"], sl["same"], sl["quote_found"], sl["inside_item_quote"], sl["outcome"]) == ("alias_hint", True, True, True, "refused")
+    assert sl["reason"] == "identity_uncertain"
     assert y["alias_forms"] == [] and (out.counts["merges_unquoted"], out.counts["merges_hint_only"]) == (1, 1)
-    assert (out.counts["second_look_same"],) == (1,) and len(c.objects("person")) == 2
+    assert out.counts["second_look_same"] == 0 and len(c.objects("person")) == 3
     assert c.env.store.q("SELECT rowid, form FROM idx_keys WHERE object_id=? ORDER BY rowid", (person_c.object_id,)) == before
 
 
-def test_ii_e_a_hint_backed_by_a_later_direct_merge_is_strong_and_listed_once_and_b2_is_then_merged_by_code(tmp_path, capsys):
+def test_ii_e_a_backed_hint_is_listed_once_but_the_bare_name_remains_weak(tmp_path, capsys):
     b, person, _ = history(tmp_path, "b", second_look=True)
     capsys.readouterr()
     out3 = run_with_label(b, 4, B3, lambda lab: [obj("z", "person", "Бекзат", B3, match=lab(person.object_id))])
@@ -434,8 +436,9 @@ def test_ii_e_a_hint_backed_by_a_later_direct_merge_is_strong_and_listed_once_an
     out2 = b2(b, person)
     err2 = capsys.readouterr().err
     y = by_id(out2)["y"]
-    assert (y["decision"], y["layer"]) == ("enriched", "model") and "SECOND_LOOK_ASKED" not in err2
-    assert (out2.counts["merges_unquoted"], out2.counts["merges_hint_only"], out2.counts["second_look_asked"]) == (0, 0, 0)
+    assert (y["decision"], y["layer"]) == ("unsure", "none") and "SECOND_LOOK_ASKED" in err2
+    assert y["second_look"]["cause"] == "form_weak"
+    assert (out2.counts["merges_unquoted"], out2.counts["merges_hint_only"], out2.counts["second_look_asked"]) == (1, 0, 1)
     assert "forms=1 objects=0" in hint_forms_line(err2)
     cand = store.one("SELECT text FROM draft_blocks WHERE run=? AND block='candidates'", (out2.run,))["text"]
     line = next(l for l in cand.splitlines() if "Бекзат Омаров" in l)
@@ -469,13 +472,14 @@ def test_a_later_rule_merge_backs_a_hint_the_same_way(tmp_path):
     assert len(rows) == 2 and sum(1 for r_ in rows if r_["rid"] in hint_rows(b.env.store)) == 1
 
 
-def test_ii_f_a_hint_only_rule_hit_with_no_pick_is_enriched_in_history_a_and_asked_in_history_b(tmp_path):
+def test_ii_f_a_bare_rule_hit_with_no_pick_is_asked_in_both_histories(tmp_path):
     a, person_a, _ = history(tmp_path, "a", second_look=False)
     b, person_b, _ = history(tmp_path, "b", second_look=True)
     ya = by_id(b2(a, person_a, n=5, body=B4, match=False, ident="w"))["w"]
     out = b2(b, person_b, n=5, body=B4, match=False, ident="w")
     yb = by_id(out)["w"]
-    assert (ya["decision"], ya["layer"], ya["object_id"]) == ("enriched", "rule", person_a.object_id)
+    assert (ya["decision"], ya["layer"], ya["pairs"]) == ("unsure", "none", [person_a.object_id])
+    assert ya["second_look"]["cause"] == "form_weak"
     assert (yb["decision"], yb["layer"], yb["pairs"]) == ("unsure", "none", [person_b.object_id])
     assert yb["merge_refused"]["reason"] == "alias_hint" and yb["second_look"]["reason"] == "no_answer"
     assert (out.counts["merges_unquoted"], out.counts["merges_hint_only"], out.counts["second_look_asked"]) == (1, 1, 1)
@@ -483,17 +487,17 @@ def test_ii_f_a_hint_only_rule_hit_with_no_pick_is_enriched_in_history_a_and_ask
     assert "Бекзат Омаров" in cand                                                         # the block offers him by the hint form in the text
 
 
-def test_ii_f_2_a_confirmed_shape_2_item_is_second_look_never_rule_adds_no_row_and_backs_nothing(tmp_path):
+def test_ii_f_2_positive_hint_only_reply_is_withheld_without_backing_the_hint(tmp_path):
     b, person, _ = history(tmp_path, "b", second_look=True)
     store = b.env.store
     before, hints = store.q("SELECT rowid FROM idx_keys ORDER BY rowid"), hint_rows(store)
     out = b2(b, person, n=5, body=B4, match=False, ident="w", second=pairs_answer(same(1, B4)))
     w = by_id(out)["w"]
-    assert (w["decision"], w["layer"], w["object_id"], w["second_look"]["cause"], w["second_look"]["outcome"]) == (
-        "enriched", "second_look", person.object_id, "alias_hint", "merged")
-    assert "merge_refused" not in w and "pairs" not in w and w["alias_forms"] == []
-    assert store.q("SELECT rowid FROM idx_keys ORDER BY rowid") == before and hint_rows(store) == hints
-    assert len(b.objects("person")) == 2 and out.counts["merges_hint_only"] == 1 and out.counts["second_look_same"] == 1
+    assert (w["decision"], w["layer"], w["pairs"]) == ("unsure", "none", [person.object_id])
+    assert w["second_look"]["cause"] == "alias_hint" and w["second_look"]["outcome"] == "refused"
+    assert w["second_look"]["reason"] == "identity_uncertain" and w["alias_forms"] == []
+    assert len(store.q("SELECT rowid FROM idx_keys")) == len(before) + 1 and hint_rows(store) == hints
+    assert len(b.objects("person")) == 3 and out.counts["merges_hint_only"] == 1 and out.counts["second_look_same"] == 0
 
 
 def test_the_bound_is_20_pairs_with_19_refused_picks_and_two_shape_2_items_the_21st_is_over_bound(tmp_path, capsys):

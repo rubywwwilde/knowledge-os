@@ -80,6 +80,8 @@ MATERIALS = ("text", "pages", "transcripts", "queries")
 LANGUAGE_CODES = ("ru", "kk", "en")
 LOOPBACK = frozenset({"127.0.0.1", "::1"})
 CONFIG_VARIABLE = "KOS_MODELS_CONFIG"
+OFFLINE = "MEMORY_OS_KWIZ_OFFLINE"
+TEXT_POLICY = "MEMORY_OS_KWIZ_TEXT_SHA256"
 OPENAI_BASE = "https://api.openai.com/v1"
 
 NAME_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
@@ -216,6 +218,8 @@ class Effective:
     retired: list = field(default_factory=list)            # retired jobs a file declared (SPEC-099, B4)
     retired_variables: list = field(default_factory=list)  # (job, variable) of retired variables that are set
     weights_state: dict = field(default_factory=dict)
+    offline: bool = False
+    text_only: bool = False
 
     @property
     def valid(self):
@@ -1304,11 +1308,26 @@ def _resolve_keys(eff, environ, mode, errors):
                              render_path("providers", name, "key"), job=job.name if job else None, provider=name))
 
 
+def weights_readable(path):
+    """Admission probe only. The recognizer still verifies the opened weights before inference."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return False
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            return stat.S_ISREG(os.fstat(fd).st_mode)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return False
+
+
 def _weights_state(eff):
     for name, provider in eff.used_providers().items():
         if provider.weights:
             try:
-                present = os.path.isfile(provider.weights) or os.path.isdir(provider.weights)
+                present = (weights_readable(provider.weights) if eff.offline else
+                           os.path.isfile(provider.weights) or os.path.isdir(provider.weights))
             except (OSError, ValueError):
                 present = False
             eff.weights_state[name] = "found" if present else "missing"
@@ -1409,6 +1428,72 @@ def configured_path(environ, config_path=None):
     return config_path if config_path is not None else (environ.get(CONFIG_VARIABLE) or None)
 
 
+def _offline_environment(environ, path):
+    if environ[OFFLINE] != "1":
+        return Reason("override_invalid", variable=OFFLINE)
+    if not path:
+        return Reason("config_file_missing")
+    if (not os.path.isabs(path) or "\x00" in os.fspath(path)
+            or (CONFIG_VARIABLE in environ and environ[CONFIG_VARIABLE] != os.fspath(path))):
+        return Reason("override_invalid", variable=CONFIG_VARIABLE)
+    for variable in (*VARIABLES_REPLACED_BY_FILE, *RETIRED_TEXT_VARIABLES,
+                     "MEMORY_OS_PAGE_MODEL", "MEMORY_OS_PAGE_ENDPOINT", "MEMORY_OS_VISUAL_LANGUAGE",
+                     "MEMORY_OS_WHISPER_MODEL", "MEMORY_OS_WHISPER_GPU", "MEMORY_OS_DSH_PROFILE",
+                     "MEMORY_OS_DSH_OWNER_DIAGNOSTICS_DAYS", "MEMORY_OS_GRANITE_WEIGHTS",
+                     "MEMORY_OS_GRANITE_PYTHON", "MEMORY_OS_DOCLING_TOKENIZER", "MEMORY_OS_DOCLING_PYTHON",
+                     "MEMORY_OS_T325_DIRECTORY", "MEMORY_OS_T325_TOKENIZER", "MEMORY_OS_T325_PYTHON",
+                     *(name for name, _ in SEARCH_VARIABLES)):
+        if variable in environ:
+            return Reason("override_invalid", variable=variable)
+    return None
+
+
+def _offline_policy(eff, data):
+    """After ordinary validation, before any overrides, key lookups or weights probes."""
+    if eff.layer != "owner":
+        return Reason("layer_invalid", "instance.layer")
+    for name, provider in eff.providers.items():
+        path = render_path("providers", name)
+        if provider.locality != "local":
+            return Reason("job_must_be_local", path)
+        if provider.forwards_to is not None:
+            return Reason("forwards_to_invalid", path)
+        if provider.key_ref is not None:
+            return Reason("key_on_local_provider", path)
+        if provider.protocols == ("whisper-cpp",):
+            continue
+        if provider.protocols != ("messages",):
+            return Reason("protocol_unsupported", path)
+        if not provider.loopback or urlsplit(provider.base_url).scheme != "http":
+            return Reason("endpoint_invalid", path)
+
+    if eff.jobs["recognize_speech"].state != "configured":
+        return Reason("field_missing", "jobs.recognize_speech")
+    if eff.jobs["harness_generate"].mcp_enrich_again:
+        return Reason("job_layer_not_allowed", "jobs.harness_generate.mcp_enrich_again")
+    if eff.retired:
+        return Reason("job_retired", render_path("jobs", eff.retired[0]))
+    recipients = {}
+    for job in eff.configured():
+        if job.name == "recognize_speech":  # _fits and _build_jobs require one local whisper-cpp
+            continue
+        if job.name not in HARNESS_ROUTE_JOBS:
+            return Reason("job_layer_not_allowed", render_path("jobs", job.name))
+        recipient = harness_recipient(eff, job.name)
+        if recipient.get("free") is not True:
+            return Reason("job_protocol_mismatch", render_path("jobs", job.name))
+        recipients[job.name] = recipient
+    if recipients.get("harness_generate") != recipients.get("harness_review"):
+        return Reason("job_layer_not_allowed", "jobs.harness_review")
+    for rule in eff.rules:
+        # Inspect the original list: a repeated digest could otherwise hide an earlier page selector.
+        if (rule.layers != ("owner",) or rule.sources != "listed" or not rule.models
+                or eff.providers[rule.to].protocol != "messages"
+                or any("pages" in item for item in data["egress"][rule.index]["listed"])):
+            return Reason("egress_rule_invalid", render_path("egress", rule.index))
+    return None
+
+
 def load(environ, *, config_path=None, keys="resolve", embed_only=False):
     """The effective configuration of `environ`.
 
@@ -1418,11 +1503,17 @@ def load(environ, *, config_path=None, keys="resolve", embed_only=False):
     another job cannot refuse the embedder.
     """
     path = configured_path(environ, config_path)
+    offline = OFFLINE in environ
+    text_only = TEXT_POLICY in environ
+    if text_only and not offline:
+        return Effective(origin="file", errors=[Reason("override_invalid", variable=TEXT_POLICY)])
+    if offline and (problem := _offline_environment(environ, path)):
+        return Effective(origin="file", errors=[problem], offline=True)
     raw = None
     if path:
         raw, problem = _read_file(path)
         if problem == "absent":
-            if config_path is not None:
+            if offline or config_path is not None:
                 # A path named on purpose (`--config`) that names nothing is a mistake, not the no-file mode.
                 return Effective(origin="file", errors=[Reason("config_file_missing")])
             raw = None
@@ -1440,7 +1531,9 @@ def load(environ, *, config_path=None, keys="resolve", embed_only=False):
         _weights_state(eff)
         return eff
     sha = hashlib.sha256(raw).hexdigest()
-    name = os.path.basename(path)
+    if text_only and sha != environ[TEXT_POLICY]:
+        return Effective(origin="file", errors=[Reason("override_invalid", variable=TEXT_POLICY)], offline=True)
+    name = "(private)" if offline else os.path.basename(path)
     try:
         data = tomllib.loads(raw.decode("utf-8"))
     except UnicodeDecodeError:
@@ -1461,6 +1554,18 @@ def load(environ, *, config_path=None, keys="resolve", embed_only=False):
     eff = Effective(origin="file", file_name=name, config_sha256=sha, layer=shape.layer, version=shape.version,
                     providers=dict(shape.providers), jobs=jobs, rules=shape.rules, retired=list(shape.retired),
                     retired_variables=retired_variables(environ, file_mode=True))
+    if offline:
+        eff.offline = True
+        eff.text_only = text_only
+        if text_only and (set(shape.providers) != {"asr"} or set(data.get("jobs", {})) != {"recognize_speech"}
+                          or shape.rules):
+            errors.append(Reason("override_invalid", variable=TEXT_POLICY))
+        if not errors and (problem := _offline_policy(eff, data)):
+            errors.append(problem)
+        eff.errors = errors
+        if not errors:
+            _weights_state(eff)
+        return eff  # Keyless, file only. Never apply a legacy environment or resolve keys.
     _apply_environment(environ, eff, bad_jobs, errors)
     eff.errors = errors
     if not errors:
@@ -1695,7 +1800,7 @@ def report(eff, *, defer_env_keys=False, environ=None):
             continue
         entry = {"to": rule.to, "layers": list(rule.layers), "models": list(rule.models) if rule.models else None,
                  "sources": rule.sources, "listed": len(rule.listed) if rule.listed else None,
-                 "recorded": rule.recorded}
+                 "recorded": None if eff.offline else rule.recorded}
         if target.locality == "cloud" and not target.loopback:
             leaf_at[id(rule)] = len(leaves)
             leaves.append({**entry, "material": list(rule.material)})
@@ -2023,6 +2128,24 @@ def graph_job_of(eff, name="extract_graph"):
                 "key_env": reference.get("env"), **_wire(provider)}
     except Exception:
         return {"refused": "config_unreadable"}
+
+
+def scheduled_graph_job(environ):
+    """The direct job and the app's route selection from one read. Never resolve a key here."""
+    try:
+        eff = load(environ, keys="skip", embed_only=True)
+        direct = graph_job_of(eff)
+        if "refused" not in direct:
+            provider = eff.providers[direct["provider"]]
+            if (eff.jobs["extract_graph_harness"].app_spend_cap is None
+                    and len(eff.jobs["extract_graph"].uses) == 1
+                    and provider.locality == "local" and provider.loopback and provider.forwards_to is None
+                    and provider.key_ref and "env" not in provider.key_ref and eff.file_mode):
+                # A changed consent or egress rule invalidates the prepared request as well.
+                return {**direct, "config_sha256": eff.config_sha256}
+    except Exception:
+        pass
+    return {"refused": "scheduled_local_required"}
 
 
 def graph_harness_route(environ, name="extract_graph_harness"):

@@ -600,3 +600,30 @@ describe("How a file looks", () => {
     assert.strictEqual(Look.writtenAt({ ...seen, modified: 1_600_000_000_000_000_000n }), 1_600_000_000_000)
   })
 })
+
+describe("Intake verification", () => {
+  for (const mode of ["short", "tail", "final", "ENOSPC", "EACCES"]) {
+    const faulty = async () => ({
+      reflinkFile: async (from: string, to: string) => {
+        const bytes = await readFile(from)
+        if (mode === "tail") bytes[bytes.length - 1] = 98
+        writeFileSync(to, mode === "short" ? bytes.subarray(0, -1) : bytes)
+      }
+    })
+    const publish = async (from: string, to: string) => {
+      if (mode.startsWith("E")) throw Object.assign(new Error(), { code: mode })
+      await rename(from, to)
+      if (mode === "final") writeFileSync(to, "a".repeat(70000) + "b")
+    }
+    withStoreOn(it.live, faulty, publish)("refuses " + mode + " during publication", (root) =>
+      Effect.gen(function*() {
+        const blobs = yield* BlobStore
+        const source = join(root, "note.md")
+        writeFileSync(source, "a".repeat(70001))
+        const error = yield* Effect.flip(blobs.put(source, yield* look(source)))
+        assert.strictEqual(error._tag === "Unreadable" && error.code,
+          mode.startsWith("E") ? mode : mode === "final" ? "FINAL_MISMATCH" : "COPY_MISMATCH")
+        assert.deepStrictEqual((yield* held).incoming, [])
+      }))
+  }
+})

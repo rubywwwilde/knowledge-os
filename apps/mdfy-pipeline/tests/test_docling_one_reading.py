@@ -91,11 +91,10 @@ def admission(outcome):
     return SimpleNamespace(pictures=[{"picture": 1, "page": 1, "outcome": outcome}])
 
 
-def test_a_read_scan_drops_its_pages_ocr_items_and_names_the_scan_for_them():
+def test_a_read_flag_without_accepted_transcription_preserves_ocr():
     kept, replaced, facts = office.keep_one_reading(items_of_two_pages(), "pdf", admission("read"))
-    assert [item["id"] for item in kept] == ["full-page-scan:1", "#/texts/1"]
-    assert replaced == {"#/texts/0": "full-page-scan:1", "#/tables/0": "full-page-scan:1"}
-    assert facts == {"pages": 1, "items": 2, "unread": 0}
+    assert kept == items_of_two_pages() and not replaced
+    assert facts == {"pages": 1, "items": 0, "unread": 0}
 
 
 @pytest.mark.parametrize("outcome", ["visual_unread", "not_issued", None])
@@ -106,7 +105,7 @@ def test_a_scan_the_page_model_did_not_read_keeps_its_ocr_items(outcome):
     assert facts == {"pages": 0, "items": 0, "unread": 1}
 
 
-def test_a_figure_inside_a_read_scan_stays_and_only_the_read_scans_page_loses_its_ocr():
+def test_a_figure_inside_a_scan_and_ocr_stay_without_a_transcription():
     box = {"l": 0, "t": 0, "r": 10, "b": 10, "coord_origin": "TOPLEFT"}
     items = [
         {"id": "full-page-scan:1", "kind": "picture", "location": {"page": 1, "picture": 1, "bbox": box}},
@@ -118,9 +117,8 @@ def test_a_figure_inside_a_read_scan_stays_and_only_the_read_scans_page_loses_it
     slots = SimpleNamespace(pictures=[{"picture": 1, "outcome": "read"}, {"picture": 2, "outcome": "read"},
                                       {"picture": 3, "outcome": "model_budget"}])
     kept, replaced, facts = office.keep_one_reading(items, "pdf", slots)
-    assert [item["id"] for item in kept] == ["full-page-scan:1", "#/pictures/0", "full-page-scan:2", "#/texts/1"]
-    assert replaced == {"#/texts/0": "full-page-scan:1"}
-    assert facts == {"pages": 1, "items": 1, "unread": 1}
+    assert kept == items and not replaced
+    assert facts == {"pages": 1, "items": 0, "unread": 1}
 
 
 def test_a_pdf_without_a_full_page_scan_and_other_kinds_are_untouched():
@@ -179,16 +177,17 @@ def test_a_russian_scan_without_a_page_model_reads_cyrillic_and_leaves_no_tail(t
 
 @a10.needs_worker
 @needs_font
-def test_a_russian_scan_the_page_model_read_keeps_only_that_reading(tmp_path, monkeypatch, stub_page_job):
+def test_a_russian_scan_keeps_ocr_beside_an_unrelated_reading(tmp_path, monkeypatch, stub_page_job):
     markdown, receipt, events = a10.convert(tmp_path, "pdf", russian_scan(), monkeypatch=monkeypatch)
     assert stub_page_job == [1]
-    assert [item["id"] for item in receipt["items"]] == ["full-page-scan:1"]
-    assert "Reading of picture 1." in markdown and "Альжанов" not in markdown
+    assert "full-page-scan:1" in {item["id"] for item in receipt["items"]}
+    assert any(item["location"].get("scan_match") == "alternative" for item in receipt["items"])
+    assert "Reading of picture 1." in markdown and len(words(" ".join(LINES)) & words(markdown)) > 10
     [dropped] = events.of("DOCLING_SCAN_OCR_DROPPED")
-    assert dropped["pages"] == 1 and dropped["items"] > 0 and dropped["unread"] == 0
+    assert dropped["pages"] == 1 and dropped["items"] == 0 and dropped["unread"] == 0
     assert receipt["status"] == "ready"
     assert receipt["metrics"]["projected_proposals"] and all(
-        proposal == ["full-page-scan:1"] for proposal in receipt["metrics"]["projected_proposals"])
+        ref in {i["id"] for i in receipt["items"]} for p in receipt["metrics"]["projected_proposals"] for ref in p)
 
 
 @a10.needs_worker
@@ -197,7 +196,7 @@ def test_a_pdf_of_native_pages_around_a_read_scan_keeps_valid_chunks(tmp_path, m
     [dropped] = events.of("DOCLING_SCAN_OCR_DROPPED")
     assert dropped["pages"] == 1 and dropped["unread"] == 0
     on_scan = [item["id"] for item in receipt["items"] if item["location"].get("page") == 2]
-    assert on_scan == ["full-page-scan:2"]
+    assert "full-page-scan:2" in on_scan and len(on_scan) > 1
     assert {item["location"].get("page") for item in receipt["items"]} >= {1, 3}
     assert receipt["status"] == "ready" and receipt["chunks"]
     ids = {item["id"] for item in receipt["items"]}
@@ -273,8 +272,8 @@ def test_the_log_line_has_local_only_when_the_route_is_on_and_a_page_the_page_mo
     assert facts == {"pages": 0, "local": 0, "items": 0, "unread": 1} and replaced == {}
     kept, replaced, facts = office.keep_one_reading(items_of_two_pages(), "pdf", admission("read"),
                                                     {1: granite_items(1, "alpha")})
-    assert replaced == {"#/texts/0": "full-page-scan:1", "#/tables/0": "full-page-scan:1"}
-    assert facts == {"pages": 1, "local": 0, "items": 2, "unread": 0}
+    assert kept == items_of_two_pages() and not replaced
+    assert facts == {"pages": 1, "local": 0, "items": 0, "unread": 0}
     assert "granite:1:1" not in [item["id"] for item in kept]
 
 
@@ -330,7 +329,8 @@ def test_a_scan_the_page_model_read_is_not_sent_to_granite(tmp_path, monkeypatch
     calls = on_granite(monkeypatch, READ)
     markdown, receipt, events = a10.convert(tmp_path, "pdf", the_scan(), monkeypatch=monkeypatch)
     assert calls == [] and stub_page_job == [1]
-    assert [item["id"] for item in receipt["items"]] == ["full-page-scan:1"]
+    assert "full-page-scan:1" in {item["id"] for item in receipt["items"]}
+    assert any(item["location"].get("scan_match") == "alternative" for item in receipt["items"])
     assert [name for name, _ in events.lines if name.startswith("GRANITE")] == []
     [dropped] = events.of("DOCLING_SCAN_OCR_DROPPED")
     assert dropped["pages"] == 1 and dropped["local"] == 0 and dropped["unread"] == 0

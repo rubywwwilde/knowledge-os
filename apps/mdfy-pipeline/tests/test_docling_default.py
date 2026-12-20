@@ -602,7 +602,11 @@ def test_the_media_kind_logs_kind_not_switched_before_the_speech_route(runtime, 
     path = tmp_path / "talk.wav"
     path.write_bytes(b"RIFF")
     digest = hashlib.sha256(b"RIFF").hexdigest()
-    monkeypatch.setattr(door_steps, "_speech_convert", lambda *a: door_steps.StepResult("done", route="whisper"))
+    def speech(item, trace, checkpoints, deadline, cancelled, *, revalidate):
+        assert revalidate is False
+        return door_steps.StepResult("done", route="whisper")
+
+    monkeypatch.setattr(door_steps, "_speech_convert", speech)
     _, trace = converts(path, digest, kind="media")
     assert trace.blocks() == ["CONVERT_ROUTE_SELECTED", "CONVERT_ROUTE_FINISHED"]
     assert trace.one("CONVERT_ROUTE_SELECTED")["reason"] == "kind_not_switched"

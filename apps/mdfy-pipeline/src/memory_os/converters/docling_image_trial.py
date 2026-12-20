@@ -695,7 +695,11 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
     base = {ordinal: list(blocks) for ordinal, blocks in sections.items()}
     no_text = set()
 
+    from . import scan_merge
+    decisions = {}
+
     def compose(local):
+        decisions.clear()
         composed = {}
         no_text.clear()
         for ordinal, blocks in base.items():
@@ -713,7 +717,15 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
                 reading = readings.get((ordinal, mode))
                 if reading is None or not reading.text.strip():
                     continue
-                title = "Visual transcription" if mode == "scan" else "Visual description"
+                if mode == "scan":
+                    facts = []
+                    scope = {"picture": ordinal, "pixel_sha256": frames[ordinal].pixel_sha}
+                    rows = scan_merge.reconcile(blocks[1:], reading.text, scope, f"picture-{ordinal}/scan",
+                                                "granite" if ordinal in local else "ocr", facts)
+                    decisions[ordinal] = facts[0]
+                    blocks = [blocks[0], *rows]
+                    continue
+                title = "Visual description"
                 blocks.append({"id": f"picture-{ordinal}/{mode}-label", "kind": "paragraph",
                                "text": f"{title} (picture {ordinal})", "location": location, "supplement": True})
                 blocks.append({"id": f"picture-{ordinal}/{mode}", "kind": "paragraph", "text": reading.text,
@@ -766,6 +778,11 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
     finally:
         if granite is not None:
             granite.finish(trace)
+    for ordinal in read_frames:
+        if ordinal in decisions:
+            trace(8, "SCAN_RECONCILED", picture=ordinal, **decisions[ordinal])
+        else:
+            scan_merge.trace_single(trace, sections[ordinal], "picture", ordinal, ordinal in local)
     # Part 4.3 and 6.6: the count is made once, from the final sections.
     from ..not_run import note_not_run
     if not reserved:   # a note with a reserved marker fails: as before, its pictures are not counted
@@ -778,6 +795,7 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
             raise common.ComparisonError("handoff", "comparison_reserved_marker")
         if missing_proposals:
             raise common.ComparisonError("handoff", "comparison_chunks_missing")
+        proposals = scan_merge.remap(records, proposals)
         chunks = common.project(body, records, proposals, attach_leading_supplements=True)
     except common.ComparisonError as error:
         chunks, reason = None, error.reason
@@ -797,6 +815,8 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
               "image": {"pixels": pixels, "unread": unread, "frames_ignored": info.frames_ignored,
                         "visual": ledger}, "versions": versions, "metrics": {"worker_egress": common.EGRESS,
                         "worker_ms": worker_ms, "worker_starts": starts, "docling_proposals": raw_proposals}}
+    report["scan_merge"] = 1
+    report["metrics"]["projected_proposals"] = proposals
     if limits.left_out:
         report["image"]["limits"] = [{"first": min(numbers), "last": max(numbers), "reason": reason}
                                      for reason, numbers in limits.runs()]

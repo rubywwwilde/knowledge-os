@@ -1,19 +1,7 @@
-// A file uploaded in the web app (docs/model.md, "File"): `POST /files?name=…&modified=…` with
-// the file's bytes as the request's body. The server puts the bytes into the blob store
-// (BlobStore.ts) and records a file with no folder and no path through `Files.record`, calling
-// with the channel `ui`, as the person in the web app. It answers `{ "id": … }`, the new file's
-// object.
-//
-// - `name` is the file's name on the device it comes from, such as `Дюна.pdf`, and becomes the
-//   object's name. Left out, the file has no name.
-// - `modified` is the file's modification time there, in milliseconds since 1970, as a browser
-//   gives it. Left out, it is the time of the upload.
-//
-// Once the file is recorded, and before the answer, the pipeline layer is told of the new version
-// (`UploadHandoff`, UploadNames.ts), in memory: the answer never waits for the pipeline. A hand-off that
-// fails is logged and the answer is still `{ id }`: the file is recorded, and the next reconciliation
-// finds the version. The route does nothing else with the name. The record and the hand-off are one
-// uninterruptible step.
+// Raw upload to POST /files. Ordinary workspaces create independent files.
+// In a protected workspace, UploadHistory resolves retries and requires
+// explicit confirmation of a same-name copy or a new version. The event
+// sequence is returned only after the server copy and sync history agree.
 //
 // The bytes are written to a file of their own as they arrive (`Uploads`), so the server never
 // holds a whole file in memory, and the blob store takes that file in as it takes one from a
@@ -22,21 +10,19 @@
 // kept in memory. With the blob store on the same disk, taking a file in can be a clone. One left
 // by a server that stopped midway is of no use, and is deleted at the next start.
 //
-// Every upload is a new file: the same bytes sent twice are two files with the same content,
-// stored once (docs/model.md, "Content"). Nothing is recorded unless every byte arrived.
-//
-// A request the server refuses gets `{ "message": … }`, in words for the person: status 400
-// when the request is at fault, 500 when the server couldn't keep the file.
-//
 // Only the owner's devices reach it, as with the pages, sync and MCP (LocalOnly.ts). Whoever
 // reaches it can fill the server's disk: there is no limit on a file's size.
 import { Caller, owner } from "@knowledge-os/lake/Caller"
 import { modifiedAt } from "@knowledge-os/lake/File"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import { Files, type Lake } from "@knowledge-os/lake/operations"
-import { Cause, Context, DateTime, Effect, Layer, Option, Path, Schema, type Scope, Stream } from "effect"
+import { Cause, Context, DateTime, Effect, Layer, Option, Path, Semaphore, type Scope, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
+import type { BigIntStats } from "node:fs"
+import { bind, cleanup, failure, Intake, reason, retry, sameEntry } from "./Intake.ts"
+import { fields, isSetup, reader, receiptTag } from "./UploadHistory.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
 import * as fs from "node:fs/promises"
 import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
@@ -58,8 +44,8 @@ export class Uploads extends Context.Service<Uploads, {
   // file is and how it looks once the last part is written (Look.ts). The file is deleted when
   // the scope closes.
   readonly write: <E>(
-    bytes: Stream.Stream<Uint8Array, E>
-  ) => Effect.Effect<{ readonly file: string; readonly look: Look.Look }, Unreadable | E, Scope.Scope>
+    bytes: Stream.Stream<Uint8Array, E>, op: Intake
+  ) => Effect.Effect<{ readonly file: string; readonly look: Look.Look; readonly received: number }, Unreadable | E, Scope.Scope>
 }>()("knowledge-os/server/Uploads") {
   static readonly layer = (directory: string) =>
     Layer.effect(
@@ -72,18 +58,36 @@ export class Uploads extends Context.Service<Uploads, {
           await fs.mkdir(root, { recursive: true })
         }).pipe(Effect.tapError(() => Effect.logError(`The directory for uploads at ${root} can't be used.`)))
 
-        const write = Effect.fnUntraced(function*<E>(bytes: Stream.Stream<Uint8Array, E>) {
+        const guard = yield* bind([path.dirname(root), root], !!(yield* CurrentWorkspace).checkInput)
+        const write = Effect.fnUntraced(function*<E>(bytes: Stream.Stream<Uint8Array, E>, op: Intake) {
+          op.additional = guard
+          yield* guard
           const file = path.join(root, randomUUID())
-          yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(file, { force: true })))
-          // The next part is asked for once this one is written.
-          yield* Effect.scoped(Effect.gen(function*() {
+          let owned: BigIntStats | undefined
+          let received = 0
+          const hash = createHash("sha256")
+          yield* Effect.addFinalizer(() => cleanup(guard, file, () => owned))
+          const start = yield* Effect.scoped(Effect.gen(function*() {
             const handle = yield* Effect.acquireRelease(
               attempt(() => fs.open(file, "wx")),
               (handle) => Effect.promise(() => handle.close())
             )
-            yield* Stream.runForEach(bytes, (part) => attempt(() => handle.writeFile(part)))
+            const entry = yield* attempt(() => handle.stat({ bigint: true }))
+            owned = entry
+            yield* Stream.runForEach(bytes, (part) => {
+              received += part.byteLength
+              hash.update(part)
+              return attempt(() => handle.writeFile(part))
+            })
+            return entry
           }))
-          return { file, look: Look.of(yield* attempt(() => fs.lstat(file, { bigint: true }))) }
+          op.digest = hash.digest("hex")
+          yield* guard
+          const entry = yield* attempt(() => fs.lstat(file, { bigint: true }))
+          if (!entry.isFile() || !sameEntry(start, entry) || entry.size !== BigInt(received)) {
+            return yield* failure("STAGING_MISMATCH")
+          }
+          return { file, look: Look.of(entry), received }
         })
 
         return Uploads.of({ write })
@@ -97,10 +101,19 @@ export class Uploads extends Context.Service<Uploads, {
   }))
 }
 
-const Asked = Schema.Struct({
-  name: Schema.optional(Schema.String),
-  modified: Schema.optional(Schema.FiniteFromString)
-})
+class Attempt extends Intake {
+  code = "INVALID_REQUEST"
+  version: number | undefined
+  outcome = "saved"
+  conflict(code: string, message: string, data: object = {}) {
+    this.code = code
+    return HttpServerResponse.jsonUnsafe({ code, message, ...data }, { status: 409 })
+  }
+  uncertain() {
+    this.code = "HISTORY_UNCONFIRMED"
+    return refused("The server could not confirm the upload. Retry the same request or check the file list.", 500)
+  }
+}
 
 const refused = (message: string, status = 400) => HttpServerResponse.jsonUnsafe({ message }, { status })
 
@@ -116,13 +129,16 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const lake = yield* Effect.context<Lake | LakeStore>()
   const reporting = reportingStoreErrors(Context.get(lake, LakeStore), { via: "route", tool: "POST /files", operation: "Files.record" })
   const handoff = yield* UploadHandoff
+  const workspace = yield* CurrentWorkspace
+  const setup = workspace.checkInput?.setupId
+  const history = yield* reader(workspace.storeId, Context.get(lake, LakeStore))
+  const serial = yield* Semaphore.make(1)
 
   // Tells the pipeline layer of the recorded version. Nothing here fails the upload.
-  const handOver = (fileId: string, contentId: string, name: string | undefined) => {
-    const operationId = randomUUID()
+  const handOver = (operationId: string, fileId: string, contentId: string, name: string | undefined, revision = false) => {
     const digest = contentId.slice("sha256:".length)
-    return Effect.suspend(() => handoff({ fileId, contentId, name })).pipe(
-      Effect.tap(() =>
+    return Effect.suspend(() => handoff({ fileId, contentId, name, ...(setup ? { revision, operationId } : {}) })).pipe(
+      Effect.tap((result) => result === false ? Effect.void :
         Effect.sync(() =>
           pipelineTrace("Upload", "UPLOAD_HANDED_OVER", {
             operation_id: operationId, file_id: fileId, digest, named: name !== undefined && name !== ""
@@ -144,53 +160,165 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     )
   }
 
-  yield* router.add(
-    "POST",
-    "/files",
-    Effect.gen(function*() {
-      const asked = yield* HttpServerRequest.schemaSearchParams(Asked).pipe(Effect.option)
-      if (Option.isNone(asked)) return malformed
-      const { modified, name } = asked.value
-      const time = modified === undefined ? Option.some(yield* DateTime.now) : DateTime.make(modified)
-      if (Option.isNone(time)) return malformed
+  const save = (op: Attempt) => Effect.gen(function*() {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const key = request.headers["idempotency-key"]
+    const binding = request.headers["x-kwiz-setup"]
+    if (binding !== undefined) {
+      if (!setup || !isSetup(binding)) return malformed
+      if (binding !== setup) return op.conflict("setup_mismatch", "Reopen the intended workspace before uploading.")
+    }
+    if (workspace.checkInput && !setup) return op.uncertain()
+    if (key !== undefined && (!binding || !/^[^,\s]+$/.test(key))) return malformed
+    const asked = yield* HttpServerRequest.schemaSearchParams(fields).pipe(Effect.option)
+    if (Option.isNone(asked)) return malformed
+    const { modified, name, action, fileId, baseVersion, expectedContentId } = asked.value
+    if (setup) {
+      const params = new URLSearchParams(request.url.split("?").slice(1).join("?"))
+      for (const field of params.keys()) {
+        if (!Object.hasOwn(fields.fields, field) || params.getAll(field).length !== 1) return malformed
+      }
+      if (modified !== undefined && (!Number.isSafeInteger(modified) || !/^-?\d+$/.test(params.get("modified")!))) return malformed
+    }
+    if (action && (!key || !expectedContentId)) return malformed
+    if (!action && expectedContentId !== undefined) return malformed
+    if (action === "version") {
+      if (!fileId || !baseVersion || !Number.isSafeInteger(Number(baseVersion))) return malformed
+    } else if (fileId !== undefined || baseVersion !== undefined) return malformed
+    const time = modified === undefined ? Option.some(yield* DateTime.now) : DateTime.make(modified)
+    if (Option.isNone(time)) return malformed
+    op.stage = "staging"
+    yield* blobs.guard
+    const { file, look, received } = yield* uploads.write(request.stream, op)
+    const said = request.headers["content-length"]
+    if (said !== undefined && Number(said) !== received) return cutOff
 
-      const request = yield* HttpServerRequest.HttpServerRequest
-      const { file, look } = yield* uploads.write(request.stream)
-      // A connection that broke can look like the end of the bytes. When the request said how
-      // many there are, fewer is a file cut short.
-      const said = request.headers["content-length"]
-      if (said !== undefined && Number(said) !== Number(look.size)) return cutOff
+    const publish = Effect.gen(function*() {
+      const content = yield* blobs.put(file, look, op)
+      yield* blobs.confirm(op, content.contentId)
+      op.log()
+      return content
+    })
+    const incoming = "sha256:" + op.digest
+    const run = setup && key ? receiptTag(setup, workspace.id, key, asked.value, received, incoming) : undefined
+    const decide = Effect.gen(function*() {
+      op.stage = "history"
+      const prior = setup ? yield* history() : undefined
+      if (setup && !prior) return op.uncertain()
+      if (prior) {
+        const saved = run && prior.keys.get(run.split(":")[2]!)
+        if (saved) {
+          if (saved.run !== run) return op.conflict("key_conflict", "This key was used for another upload. Select the file again.")
+          if (prior.current.get(saved.id)?.trashed) return op.conflict("trashed", "Check Trash before uploading again.")
+          if (incoming !== saved.contentId || received !== saved.size) return op.uncertain()
+          yield* publish
+          op.stage = "replay"
+          op.outcome = "replayed"
+          op.fileId = saved.id
+          op.version = saved.version
+          return HttpServerResponse.jsonUnsafe({ id: saved.id, version: saved.version, contentId: incoming, replayed: true })
+        }
 
-      const content = yield* blobs.put(file, look)
-      // The record and the hand-off are one step that nothing interrupts: a request that is cut off after the
-      // file is recorded (the client going away, a shutdown) cannot leave a recorded version the pipeline
-      // layer was never told of. The bytes' arrival and the blob store's part above stay interruptible.
-      const recorded = yield* Effect.uninterruptible(
-        Files.record({ name, version: { ...content, modifiedAt: modifiedAt(time.value) } }).pipe(
+        const matches = [...prior.files].filter(([, f]) => f.original === (name ?? "").trim())
+        if (!action && matches.length) {
+          const candidates = matches.flatMap(([id, file]) => {
+            const current = prior.current.get(id)!
+            if (current.trashed) return []
+            const { name, contentId, size, modifiedAt, version } = current
+            return [{ id, name, contentId, size, modifiedAt, version, sameContent: contentId === incoming,
+              earlierMatch: file.versions.slice(0, -1).some((v) => v.contentId === incoming) }]
+          })
+          // Verify the entire saved entry before describing bytes as equal.
+          // Only a confirmed write or replay may publish a staged blob.
+          if (candidates.some((item) => item.sameContent)) {
+            yield* blobs.confirm(op, incoming)
+            op.log()
+          }
+          op.stage = "choice"
+          return op.conflict("choice_required", candidates.length
+            ? "Choose what to do with this upload." : "Check Trash, or create a separate copy.",
+            { expectedContentId: incoming, candidates })
+        }
+        if (action && incoming !== expectedContentId) return op.conflict("changed_content", "The bytes changed. Select the file again.")
+        if (action && !matches.length) return op.conflict("no_match", "There is no matching upload. Select the file again.")
+        if (fileId) {
+          const target = prior.current.get(fileId)
+          if (!target || !matches.some(([id]) => id === fileId)) return op.conflict("invalid_target", "Choose a matching upload. Select the file again.")
+          if (target.trashed) return op.conflict("trashed", "Check Trash and select the file again.")
+          if (target.version !== Number(baseVersion)) return op.conflict("stale_base", "This file changed. Select the file again.")
+          if (target.contentId === incoming) {
+            yield* blobs.confirm(op, incoming)
+            op.log()
+            return op.conflict("unchanged", "The version has identical content. Select the file again.")
+          }
+        }
+      }
+
+      const content = yield* publish
+      op.stage = "record"
+      return yield* Effect.uninterruptible(Effect.gen(function*() {
+        const version = { ...content, modifiedAt: modifiedAt(time.value) }
+        const write = fileId ? Files.newVersionWithOutcome({ id: fileId, version, manualUpload: true }) :
+          Files.recordWithOutcome({ name, version })
+        const { object, versionStarted } = yield* write.pipe(
           reporting,
-          Effect.provideService(Caller, { channel: "ui", client: null, person: owner, run: null }),
-          Effect.provideContext(lake),
-          Effect.tap((file) => handOver(file.id, content.contentId, name))
+          Effect.provideService(Caller, { channel: "ui", client: null, person: owner, run: run ?? null }),
+          Effect.provideContext(lake)
         )
-      )
-      return HttpServerResponse.jsonUnsafe({ id: recorded.id })
-    }).pipe(
+        if (!versionStarted) return op.uncertain()
+        op.fileId = object.id
+        let origin = name
+        if (prior) {
+          op.stage = "confirmation"
+          const confirmed = yield* history(prior.head)
+          const saved = confirmed?.current.get(object.id)
+          if (!saved || saved.version <= prior.head || saved.run !== run || saved.contentId !== incoming ||
+              saved.size !== received || saved.modifiedAt !== version.modifiedAt) return op.uncertain()
+          origin = confirmed?.files.get(object.id)?.original
+          if (origin === undefined) return op.uncertain()
+          op.version = saved.version
+        }
+        yield* handOver(op.id, object.id, content.contentId, origin, !!fileId)
+        if (action) op.outcome = action
+        return HttpServerResponse.jsonUnsafe(key
+          ? { id: object.id, version: op.version, contentId: content.contentId, replayed: false }
+          : { id: object.id })
+      }))
+    })
+    return yield* (setup ? serial.withPermit(decide) : decide)
+  })
+  yield* router.add("POST", "/files", Effect.suspend(() => {
+    const op = new Attempt()
+    const storageFailure = (why: string) => {
+      op.code = why
+      op.log(why)
+      return Effect.succeed(refused(setup ? "Storage verification failed. Restore the original storage and retry the same request." : retry, 500))
+    }
+    return save(op).pipe(
       Effect.scoped,
       Effect.catchTags({
-        // The bytes stopped coming.
         HttpServerError: () => Effect.succeed(cutOff),
-        Unreadable: (error) =>
-          Effect.logWarning(`Upload: the server couldn't keep a file. ${error.reason}`).pipe(
-            Effect.as(refused(`The server couldn't keep the file. ${error.reason}`, 500))
-          ),
-        // Nothing else writes to a file on its way in.
-        Changed: (error) => Effect.die(error),
-        // An operation refused, for example a modification time it doesn't take.
+        Unreadable: (error) => storageFailure(reason(error.code)),
+        Changed: () => storageFailure("STAGING_MISMATCH"),
         ObjectNotFound: (error) => Effect.succeed(refused(error.message)),
-        ChangeRefused: (error) => Effect.succeed(refused(error.message)),
+        ChangeRefused: (error) => Effect.succeed(setup
+          ? op.conflict("invalid_target", "Check Trash and select a live upload again.") : refused(error.message)),
         InvalidName: (error) => Effect.succeed(refused(error.message)),
         InvalidValue: (error) => Effect.succeed(refused(error.message))
+      }),
+      Effect.catchDefect(() => {
+        if (setup) return Effect.succeed(op.uncertain())
+        op.code = "INTERNAL_ERROR"
+        return Effect.succeed(refused("The server could not confirm the upload. Check the file list.", 500))
+      }),
+      Effect.map((response) => {
+        const { status } = response
+        pipelineTrace("Upload", "UPLOAD_RESULT", {
+          operation_id: op.id, status, stage: op.stage, digest: op.digest, file_id: op.fileId,
+          setup_id: setup, version: op.version, outcome: status === 200 ? op.outcome : "refused", reason: status === 200 ? "ok" : op.code
+        }, status === 200 ? 8 : 9)
+        return HttpServerResponse.setHeader(response, "x-operation-id", op.id)
       })
     )
-  )
+  }))
 })).pipe(Layer.provide(LocalOnly.layer))

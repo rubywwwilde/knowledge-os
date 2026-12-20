@@ -2,13 +2,14 @@
 // uploaded with. A file uploaded in the app (Upload.ts) is in no folder and has no path, so the
 // hand-off rule, which decides a version's kind from a name, is given the name the file came
 // with, kept here per file ID, and never the object's current name: a rename in the app changes
-// nothing. Where no row exists (an upload from before this record, or a row lost with a file
+// nothing. In ordinary workspaces, where no row exists (an upload from before this record, or a row lost with a file
 // set aside) the object's current name is used.
 //
 // The record is `upload-names.sqlite` in the server's data directory, one row per uploaded file
 // `(file_id, name | null)`, a row with no name meaning "bytes only". Unlike `watched-files.sqlite`
-// it is the truth for the rule, not a cache: the server never deletes it, rows are never removed,
-// and deleting it by hand sends past uploads back to their current names.
+// it is authoritative for ordinary workspaces. Protected workspaces instead
+// derive names from the creation event, even when a row exists. The row can
+// be missing after a failed offer, or stale after an interrupted write.
 //
 // - The server goes by memory: a row is put in memory first and in the file second. A row whose
 //   write failed stays pending and is written with the next write, or within a minute. A file
@@ -31,6 +32,8 @@ import type { Registration } from "./PipelineQueue.ts"
 
 /** One upload as the route hands it over, once the Lake has recorded the file. */
 export interface UploadToHand {
+  readonly revision?: boolean
+  readonly operationId?: string
   readonly fileId: string
   readonly contentId: string
   /** The name the request carried; undefined when it had none. */
@@ -40,7 +43,7 @@ export interface UploadToHand {
 // The route reads this once when it is built. The default does nothing, so the route and its tests run
 // with no pipeline, as `PipelineHandoff` lets a watch; `Pipeline.layer` provides the real one. It never
 // fails its caller.
-export const UploadHandoff = Context.Reference<(upload: UploadToHand) => Effect.Effect<void>>(
+export const UploadHandoff = Context.Reference<(upload: UploadToHand) => Effect.Effect<void | false>>(
   "knowledge-os/server/UploadHandoff",
   { defaultValue: () => () => Effect.void }
 )
@@ -310,16 +313,54 @@ export const makeUploadHandoff = (deps: {
   readonly enqueue: (registration: Registration, origin: "upload") => void
   readonly rules?: HandOffRules
 }) =>
-(upload: UploadToHand): Effect.Effect<void> =>
+(upload: UploadToHand): Effect.Effect<void | false> =>
   Effect.sync(() => {
     try {
-      deps.names.remember(upload.fileId, upload.name)
-      deps.enqueue(registrationFor(upload.fileId, randomUUID(), upload.contentId, upload.name ?? "", deps.rules ?? handOffRules), "upload")
-      deps.names.write(upload.fileId)
+      // A revision must not replace the original spelling or change its extension.
+      const keep = upload.revision && deps.names.hasRow(upload.fileId)
+      const name = keep ? deps.names.nameFor(upload.fileId) : upload.name
+      if (!keep) deps.names.remember(upload.fileId, name)
+      deps.enqueue(registrationFor(upload.fileId, randomUUID(), upload.contentId, name ?? "", deps.rules ?? handOffRules), "upload")
+      if (!keep) deps.names.write(upload.fileId)
     } catch (error) {
-      pipelineTrace("UploadNames", "UPLOAD_HANDOFF_FAILED", { error_class: errorClass(error) }, 10)
+      pipelineTrace("UploadNames", "UPLOAD_HANDOFF_FAILED", {
+        operation_id: upload.operationId, file_id: upload.fileId,
+        digest: upload.contentId.slice("sha256:".length), error_class: errorClass(error)
+      }, 10)
+      return false as const
     }
   })
+
+// A protected workspace has a verified history at startup and at every
+// worker reconciliation. Its name map is local to that workspace. A new
+// confirmed upload extends it synchronously before the queue sees the ID.
+// Keep the ordinary name record for compatibility, without using a late or
+// stale row to classify content. Recovery and replay never rewrite the file.
+export function protectedUploadNames(cache: UploadNames) {
+  const originals = new Map<string, string>()
+  const names: UploadNames = {
+    ...cache,
+    nameFor: (id) => originals.get(id) ?? "",
+    hasRow: (id) => originals.has(id),
+    read: () => true,
+    whenRead: Promise.resolve(),
+    remember: (id, name) => {
+      originals.set(id, name ?? "")
+      cache.remember(id, name)
+    }
+  }
+  const load = (files: ReadonlyMap<string, { readonly original: string }>) => {
+    let missing = 0
+    let stale = 0
+    for (const [id, file] of files) {
+      originals.set(id, file.original)
+      if (!cache.hasRow(id)) missing++
+      else if (cache.nameFor(id) !== file.original) stale++
+    }
+    return { uploads: files.size, missing, stale }
+  }
+  return { names, load }
+}
 
 /** Every upload's current version, registered by `nameFor`: what reconciliation walks besides the watched folders. */
 export const uploadRegistrations = (deps: {

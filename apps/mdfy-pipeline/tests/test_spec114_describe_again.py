@@ -615,3 +615,47 @@ def test_a_description_past_its_deadline_fails_model_budget_with_no_model(
         describe = done["stages"]["describe"]
         assert (describe["state"], describe["reason"]) == ("failed", "model_budget")
         assert "model" not in describe and done["note"] == base
+
+
+def test_counted_description_starts_stop_at_three_and_restart_only_on_request(
+        tmp_path, harness, no_conversion, caplog):
+    instance, digest, base, item = seed_text(tmp_path, harness)
+    caplog.set_level(logging.INFO, logger=door.logger.name)
+
+    def counted():
+        with closing(sqlite3.connect(f"file:{instance / door_store.DATABASE_NAME}?mode=ro", uri=True)) as db:
+            return db.execute("SELECT epoch, released FROM attempts WHERE item_id=? AND step='describe' ORDER BY rowid",
+                              (item,)).fetchall()
+
+    for stop in (True, False, False, False):
+        hold = Hold()
+        with serving(instance, tmp_path, DoorHooks(post_start=hold)) as service:
+            assert hold.entered.wait(5)
+            if stop:
+                service.request_stop()
+                assert counted() == [(0, 1)]
+                assert lines(caplog, "ATTEMPT_RELEASED")
+    assert counted() == [(0, 1)] + [(0, 0)] * 3
+    with serving(instance, tmp_path) as service:
+        result = settle(service, digest)
+        assert result["stages"]["describe"]["reason"] == "attempts_exhausted"
+        assert result["note"] == base
+        head = service.store.head()
+        status, = service.lookup([digest], "read")["rows"]
+        assert status["epoch"] == 0 and status["attempts"] == {"convert": 1, "describe": 3}
+        assert service.store.head() == head
+    with serving(instance, tmp_path) as service:
+        assert settle(service, digest)["epoch"] == 0
+        assert service.store.head() == head and harness.calls == []
+        assert counted() == [(0, 1)] + [(0, 0)] * 3
+        service.again(digest, 30, "request", step="describe")
+        final = settle(service, digest)
+        epoch = final["epoch"]
+        assert final["stages"]["describe"]["state"] == "done" and epoch > 0
+        assert len(harness.calls) == 1 and len(lines(caplog, "BASE_REUSED")) == 1
+        assert sum(event["change"] == "started_again" for event in feed(service)) == 1
+        assert counted() == [(0, 1)] + [(0, 0)] * 3 + [(epoch, 0)]
+        status, = service.lookup([digest], "read")["rows"]
+        assert status["epoch"] == epoch and status["attempts"] == {"convert": 0, "describe": 1}
+        assert sha256((tmp_path / "note.txt").read_bytes()).hexdigest() == digest
+        assert json.loads(row(instance, digest)["provenance"])["note_sha256"] == base["sha256"]

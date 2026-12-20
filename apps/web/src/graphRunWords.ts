@@ -24,6 +24,7 @@ const Running = Schema.Struct({
   operationId: Schema.String,
   // The job in hand: the button's `process`, or the Inbox's `apply` (SPEC-101). Absent from a server that has no apply.
   job: Schema.optionalKey(Schema.String),
+  trigger: Schema.optionalKey(Schema.Literals(["manual", "scheduled"])),
   route: Schema.optionalKey(Schema.String),
   startedAt: Schema.String,
   phase: Schema.String,
@@ -34,6 +35,7 @@ const Running = Schema.Struct({
 const Last = Schema.Struct({
   operationId: Schema.String,
   job: Schema.optionalKey(Schema.String),
+  trigger: Schema.optionalKey(Schema.Literals(["manual", "scheduled"])),
   // An apply's way and, when it stopped early, why; its figures are in `counts` (SPEC-101, section 4).
   way: Schema.optionalKey(Schema.String),
   stopped: Schema.optionalKey(Schema.String),
@@ -46,6 +48,7 @@ const Last = Schema.Struct({
   exitCode: Schema.NullOr(Schema.Finite),
   counts: Schema.optionalKey(Counts),
   countsFrom: Schema.optionalKey(Schema.String),
+  skippedReasons: Schema.optionalKey(Counts),
   notDoneReasons: Schema.optionalKey(Counts)
 })
 
@@ -61,6 +64,12 @@ export const GraphRunAnswer = Schema.Struct({
 export type GraphRunAnswer = typeof GraphRunAnswer.Type
 export type LastRun = typeof Last.Type
 export type RunningRun = typeof Running.Type
+
+export function triggerLine(run: RunningRun | LastRun | undefined): string | undefined {
+  if (run?.job !== "process" || run.trigger === undefined) return undefined
+  const source = run.trigger === "scheduled" ? "scheduled" : "manual"
+  return `${"phase" in run ? "Current" : "Last"} update: ${source}`
+}
 export type HarnessFigures = typeof Harness.Type
 
 /** The body of `POST /graph/run`: `202` has the operation ID; `409` has the reason (and the run in hand's ID). */
@@ -102,7 +111,7 @@ const harnessReasons: Readonly<Record<string, string>> = {
 const unavailable: Readonly<Record<string, string>> = {
   module_missing: "The graph module isn't installed with this server.",
   graph_data_dir_not_absolute: "The graph folder's setting must be a full path.",
-  pipeline_disabled: "The server runs without its pipeline, which the graph needs.",
+  pipeline_disabled: "Graph extraction is disabled for this pipeline configuration.",
   pipeline_not_ready: "The pipeline isn't ready yet, and the graph reads every note through it.",
   model_not_configured: "No model is set for the graph.",
   off: "The graph's model is switched off.",
@@ -117,6 +126,11 @@ const unavailable: Readonly<Record<string, string>> = {
 
 // Why a finished run ended as it did, or a note was not done: the module's own reasons and the server's.
 const ended: Readonly<Record<string, string>> = {
+  scheduled_local_required: "the scheduled update could not verify a direct local model",
+  version_changed: "the file or note changed during extraction, so its result was withheld",
+  identity_unavailable: "the file or note version could not be verified",
+  totals_unavailable: "the graph did not report complete note counts",
+  totals_inconsistent: "the graph reported conflicting note counts",
   owner_missing: "no owner is recorded for this graph yet",
   store_in_use: "another graph run is using the store",
   no_marker: "the Lake isn't marked as a test Lake",
@@ -190,6 +204,12 @@ export const runningLine = (run: Pick<RunningRun, "phase" | "notes" | "job">): s
 
 /** The line after a run: its outcome and, when there is one, the reason in words. */
 export const lastLine = (last: LastRun): string => {
+  const counts = last.counts
+  if (last.job !== "apply" && last.outcome === "done" && last.stopped === undefined && counts !== undefined) {
+    if (counts.notes === 0) return "No notes to update"
+    if (counts.notes !== undefined && counts.notes > 0 && counts.notes === counts.unchanged) return "All notes already up to date"
+  }
+  if (last.job !== "apply" && last.outcome === "not_done" && last.reason === undefined) return "Graph update incomplete"
   const outcome = last.job === "apply" ? applyOutcomeWords(last.outcome) : outcomeWords(last.outcome)
   return last.reason === undefined ? outcome
     : `${outcome}: ${last.job === "apply" ? reasonWords(last.reason, last.route) : endedWords(last.reason, last.route)}`
@@ -228,16 +248,37 @@ export const countLines = (last: LastRun): ReadonlyArray<string> => {
   if (counts === undefined) return []
   const lines: Array<string> = []
   const n = (name: string): number | undefined => counts[name]
+  const notes = n("notes")
+  if (notes !== undefined) lines.push(`${plural(notes, "note", "notes")} considered`)
   const done = n("done")
   if (done !== undefined) lines.push(`${plural(done, "note", "notes")} processed`)
   const unchanged = n("unchanged")
   if (unchanged !== undefined) lines.push(`${unchanged} already up to date`)
   const skipped = n("skipped")
   if (skipped !== undefined) lines.push(`${skipped} skipped`)
+  if (skipped !== undefined && skipped > 0 && last.skippedReasons !== undefined) {
+    const deferred = n("deferred")
+    lines.push(deferred === undefined
+      ? "The number of skipped notes awaiting finalization is unknown"
+      : `Of the skipped notes, ${deferred} ${deferred === 1 ? "awaits" : "await"} finalization`)
+    for (const [reason, total] of Object.entries(last.skippedReasons)) {
+      if (reason === "not_final") continue
+      switch (reason) {
+        case "version_changed": lines.push(`The file or note version changed before extraction for ${plural(total, "item", "items")}`); break
+        case "not_enriched": lines.push(plural(total, "final note lacks a description", "final notes lack descriptions")); break
+        case "no_note": lines.push(`The graph received no note for ${plural(total, "item", "items")}`); break
+        case "reader_not_supported": lines.push(plural(total, "note uses an unsupported format", "notes use an unsupported format")); break
+        case "source_content_mismatch": lines.push(`${plural(total, "note did", "notes did")} not match the source`); break
+        case "transcripts_not_allowed": lines.push(`Transcript processing was not allowed for ${plural(total, "note", "notes")}`); break
+        default: lines.push(`Reason unknown for ${plural(total, "skipped note", "skipped notes")}`)
+      }
+    }
+  }
   const notDone = n("notDone")
   if (notDone !== undefined) {
     const reasons = Object.entries(last.notDoneReasons ?? {}).map(([reason, total]) => `${endedWords(reason, last.route)}: ${total}`)
-    lines.push(`${notDone} not done${reasons.length === 0 ? "" : ` (${reasons.join("; ")})`}`)
+    const label = last.skippedReasons === undefined ? "not done" : notDone === 1 ? "failed attempt" : "failed attempts"
+    lines.push(`${notDone} ${label}${reasons.length === 0 ? "" : ` (${reasons.join("; ")})`}`)
   }
   // A `process` run that stopped early (the module's line names why and how many notes it did not start).
   if (last.stopped !== undefined) {
@@ -252,8 +293,10 @@ export const countLines = (last: LastRun): ReadonlyArray<string> => {
   if (claims !== undefined) {
     const refused = n("refused") ?? 0
     lines.push(`${claims - refused} links and values accepted, new or already known`)
-    lines.push(`${refused} refused`)
+    if (refused !== n("claimsRefused")) lines.push(`${refused} refused`)
   }
+  const claimsRefused = n("claimsRefused")
+  if (claimsRefused !== undefined && claimsRefused > 0) lines.push(`${plural(claimsRefused, "claim", "claims")} refused`)
   const written = n("assertionsWritten")
   if (written !== undefined) lines.push(`${plural(written, "new assertion", "new assertions")}`)
   const proposals = n("proposals")

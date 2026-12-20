@@ -16,6 +16,7 @@ export interface ProcessingText extends Described {
   readonly note: boolean
   // The description failed or hit its spend cap and can be run again from the stored base (SPEC-114): the panel shows its button.
   readonly enrichAgain?: true
+  readonly descriptionAttempts?: Processing["descriptionAttempts"]
   // A recording's capped description (SPEC-114): it is kept, so the button's words do not promise a plain base.
   readonly media?: true
 }
@@ -291,6 +292,7 @@ export const noteViewOf = (
     ? undefined
     : {
       ...shown, state: processing.state, why: processing.why, note: processing.note,
+      ...(processing.descriptionAttempts === undefined ? {} : { descriptionAttempts: processing.descriptionAttempts }),
       ...(processing.enrichAgain === true ? { enrichAgain: true as const } : {}),
       ...(processing.enrichAgain === true && processing.media === true ? { media: true as const } : {})
     }
@@ -322,6 +324,20 @@ export const noteViewOf = (
     return failure === "absent" ? { status: "none", processing: text } : { status: "waiting", processing: text }
   }
   return { status: "none", processing: text }
+}
+
+// Keep the reason near the action even while the body is loading or a long note is open.
+export const descriptionStatus = (view: NoteView): string | undefined => {
+  const row = view.processing
+  if (row === undefined) return undefined
+  const observed = row.descriptionAttempts
+  const pending = row.why === "enrich_again_waiting"
+  const explain = row.state === "ready_base" || row.why === "described_capped" || row.state === "enriching"
+  if (!explain && !pending && observed === undefined) return undefined
+  const reason = explain ? row.title + " " : ""
+  if (observed === undefined) return reason + "Description attempts unknown."
+  const scope = pending ? "previous epoch" : "epoch"
+  return reason + `Description attempts in ${scope} ${observed.epoch} — ${observed.count} of 3.`
 }
 
 // The line under a shown note, when the state has something to say about it.

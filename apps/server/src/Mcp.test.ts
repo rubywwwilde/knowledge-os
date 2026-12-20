@@ -80,6 +80,7 @@ const ObjectView = Schema.Struct({
 // What read_file answers: the file as JSON in a text item, then its bytes as text, an image or a
 // resource. No structured content, which would hide the text items from Claude Code's model.
 const FileRead = Schema.Struct({
+  operationId: Schema.String,
   id: Schema.String,
   name: Schema.String,
   path: Schema.NullOr(Schema.String),
@@ -240,7 +241,7 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Sc
 
 // Which tools only read, which only add, and which change nothing more when
 // repeated. The rest overwrite or remove.
-const readTools = ["get_object", "list_objects", "list_types", "get_properties", "read_file", "processing", "read_note", "search"]
+const readTools = ["get_object", "list_objects", "list_types", "get_properties", "read_file", "processing", "read_note", "search", "read_citation"]
 // `answer` (SPEC-091) reads too, but each call writes anew and spends, and the passages may go to a cloud model.
 const answerTool = "answer"
 const addingTools = ["create_object", "create_type", "create_property", "add_property", "add_value", "restore"]
@@ -528,7 +529,9 @@ describe("MCP endpoint", () => {
 
       const text = yield* read(note.id)
       assert.notStrictEqual(text.isError, true)
+      assert.match(text.content[0].text.operationId, /^[0-9a-f-]{36}$/)
       assert.deepStrictEqual(text.content[0].text, {
+        operationId: text.content[0].text.operationId,
         id: note.id,
         name: "Дюна.md",
         path: "notes/Дюна.md",
@@ -559,8 +562,38 @@ describe("MCP endpoint", () => {
       // A file gone from the folder still has its bytes.
       yield* copy.run(Files.markGone({ id: note.id }))
       const gone = yield* read(note.id)
+      assert.notEqual(gone.content[0].text.operationId, text.content[0].text.operationId)
       assert.isTrue(gone.content[0].text.gone)
       assert.deepStrictEqual(gone.content[1], { type: "text", text: words })
+
+      const blob = `${blobs}/${noteView.file!.version!.contentId.slice(7)}`
+      const unavailable = Effect.gen(function*() {
+        const reason = yield* mcp.refused("read_file", { id: note.id })
+        assert.include(reason, "no bytes")
+        assert.match(reason, /Operation [0-9a-f-]{36}\.$/)
+      })
+      yield* fs.rename(blob, `${blob}.good`)
+      yield* unavailable
+      yield* fs.writeFile(blob, new Uint8Array(new TextEncoder().encode(words).length))
+      yield* unavailable
+      yield* fs.remove(blob)
+      yield* fs.makeDirectory(blob)
+      yield* unavailable
+      yield* fs.remove(blob, { recursive: true })
+      yield* fs.writeFile(blob, new Uint8Array(largest + 1))
+      yield* unavailable
+      yield* fs.remove(blob)
+      yield* fs.symlink(`${blob}.good`, blob)
+      yield* unavailable
+      yield* fs.remove(blob)
+      yield* fs.rename(`${blob}.good`, blob)
+      yield* fs.rename(blobs, `${blobs}.original`)
+      yield* fs.makeDirectory(`${blobs}/incoming`, { recursive: true })
+      yield* fs.writeFileString(blob, words)
+      yield* unavailable
+      yield* fs.rename(blobs, `${blobs}.other`)
+      yield* fs.rename(`${blobs}.original`, blobs)
+      assert.deepStrictEqual((yield* read(note.id)).content[1], { type: "text", text: words })
 
       // A file in the trash gives no bytes until it is restored, and get_object still shows it, marked trashed (SPEC-094).
       yield* copy.run(ObjectOperations.trash({ id: book.id }))

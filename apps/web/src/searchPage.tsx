@@ -4,12 +4,19 @@
 // the person types: each may cost a reranking call. A passage opens its file's page at the passage
 // (src/paths.ts, `passagePath`; the Note panel marks it).
 import { A, useLocation, useNavigate } from "@solidjs/router"
+import { AnswerEvidence } from "./AnswerEvidence.tsx"
+import * as Queries from "@knowledge-os/lake/queries"
+import { live } from "./lake/live.ts"
+import { lake } from "./lake/runtime.ts"
+import { activate, clock, located, original, report, targetLabel, type Available } from "./citation.ts"
 import { Search } from "lucide-solid"
 import { createEffect, createMemo, createSignal, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 import { nameOf, objectById } from "./objects.ts"
 import { objectPath, passagePath, searchPath } from "./paths.ts"
 import {
   type Answer,
+  type Destination,
+  type WrittenPassageType,
   ask,
   type Hit,
   announcementOf,
@@ -260,6 +267,7 @@ export function SearchPage(): JSX.Element {
             <>
               <Show when={status() === "configured" && done().answer.search.state === "ready"}>
                 <AnswerBlock
+                  search={done().answer}
                   written={written()}
                   asked={endsWithQuestion(done().query) || wants()}
                   onPress={() => navigate(`${searchPath(done().query)}&answer=1${graphOn() ? "&graph=1" : ""}`)}
@@ -279,6 +287,7 @@ export function SearchPage(): JSX.Element {
 // The answer section above the results (SPEC-091): the statements, each followed by its `[n]`, plain text only. A `[n]` takes
 // the reader to its passage in the results below and marks it; a passage the results do not show opens its note instead.
 function AnswerBlock(props: {
+  readonly search: Answer
   readonly written: Written_
   readonly asked: boolean
   readonly onPress: () => void
@@ -306,22 +315,96 @@ function AnswerBlock(props: {
           {retry()}
         </Match>
         <Match when={props.written.kind === "done" && (props.written as Extract<Written_, { kind: "done" }>).written}>
-          {(written) => <WrittenText written={written()} retry={retry} onCite={props.onCite} />}
+          {(written) => <WrittenText search={props.search} written={written()} retry={retry} onCite={props.onCite} />}
         </Match>
       </Switch>
     </section>
   )
 }
 
+function OriginalAction(props: {
+  readonly operationId: string
+  readonly statement: string | undefined
+  readonly passage: WrittenPassageType
+  readonly target: Destination
+  readonly search: Answer
+}): JSX.Element {
+  const navigate = useNavigate()
+  const [lost, setLost] = createSignal(false)
+  const [unavailable, setUnavailable] = createSignal(false)
+  const open = (target: Available, choice?: number) => {
+    const passage = props.passage
+    const fileId = props.target.fileId
+    if (!fileId || !passage.fileIds.includes(fileId) || !target.reference ||
+      props.target.contentId !== passage.contentId || props.target.noteContentId !== passage.note.contentId ||
+      props.target.epoch !== passage.note.epoch) return setLost(true)
+    const citation = activate({
+      operationId: props.operationId, statement: props.statement, passage, fileId,
+      ...(choice ? { choice } : {}), target: located(target, passage, props.search)
+    })
+    setUnavailable(false)
+    try {
+      if (lake().isStopped()) {
+        report(citation, "FALLBACK", "storage_unavailable")
+        return setUnavailable(true)
+      }
+      if (live(Queries.object, fileId)?.trashed !== false || live(Queries.file, fileId)?.version?.contentId !== passage.contentId) {
+        report(citation, "FALLBACK", "no_current_file")
+        return setLost(true)
+      }
+    } catch {
+      report(citation, "FALLBACK", "storage_unavailable")
+      return setUnavailable(true)
+    }
+    try {
+      const { path, key } = original(citation)
+      navigate(path, { state: key })
+    } catch {
+      report(citation, "FALLBACK", "navigation")
+      setUnavailable(true)
+    }
+  }
+  const available = () => props.target.kind !== "unavailable" && props.target.reference && props.target.fileId && props.passage.fileIds.includes(props.target.fileId) ? props.target : undefined
+  return (
+    <Show when={!lost() && available()}
+      fallback={<span class="kos-answer-marks">Original unavailable</span>}>
+      {(target) => (
+        <>
+          <button type="button" class="kos-original" onClick={() => open(target())}
+            aria-label={`Original [${props.passage.n}]${targetLabel(target())}`}>
+            Original{targetLabel(target())}
+          </button>
+          <Show when={unavailable()}>
+            <span role="status">Could not open the original. Retry or reload this tab.</span>
+          </Show>
+          <Show when={props.target.kind === "passage" && props.target.choices}>
+            {(choices) => (
+              <span class="kos-answer-marks">
+                Choose a time
+                <For each={choices()}>{(row, index) => (
+                  <button type="button" class="kos-original"
+                    onClick={() => open({ passage: props.passage.n, kind: "time", ...row,
+                      ...(props.target.reference ? { reference: props.target.reference } : {}) }, index() + 1)}>{clock(row.startMs)}</button>
+                )}</For>
+              </span>
+            )}
+          </Show>
+        </>
+      )}
+    </Show>
+  )
+}
+
 function WrittenText(props: {
+  readonly search: Answer
   readonly written: Written
   readonly retry: () => JSX.Element
   readonly onCite: (key: string | undefined) => void
 }): JSX.Element {
   const passageOf = (n: number) => props.written.answer.passages.find((each) => each.n === n)
-  const cite = (n: number): JSX.Element => {
+  const cite = (n: number, selected?: string): JSX.Element => {
     const found = passageOf(n)
-    const fileId = found?.fileIds[0]
+    const fileId = selected && found?.fileIds.includes(selected) ? selected : found?.fileIds[0]
     if (found === undefined || fileId === undefined) return <span class="kos-answer-cite">[{n}]</span>
     const key = passageKey(found.note.contentId, found.range.offset)
     const click = (event: MouseEvent) => {
@@ -357,7 +440,13 @@ function WrittenText(props: {
             {(statement) => (
               <li>
                 {statement.text}{" "}
-                <For each={statement.cites}>{(n) => <>{cite(n)}{" "}</>}</For>
+                <For each={statement.cites}>{(n, index) => {
+                  const passage = passageOf(n)
+                  const target = statement.destinations?.[index()]
+                  return <>{cite(n, target?.fileId)}{passage && target?.passage === n &&
+                    <OriginalAction operationId={props.written.operationId} statement={statement.id}
+                      target={target} passage={passage} search={props.search} />}{" "}</>
+                }}</For>
                 <Show when={marksOf(statement).length > 0}>
                   <span class="kos-answer-marks">{marksOf(statement).join(" · ")}</span>
                 </Show>
@@ -367,7 +456,30 @@ function WrittenText(props: {
         </ul>
         <Show when={props.written.answer.missing}>{(missing) => <p class="kos-hint">{missing()}</p>}</Show>
       </Show>
+      <AnswerEvidence graph={props.written.answer.graph} />
       <Show when={props.written.answer.statements.length === 0 && words()}>{(line) => <p class="kos-hint">{line()}</p>}</Show>
+      <Show when={props.written.answer.state === "rejected" &&
+        props.written.answer.reason === "all_statements_removed" && props.written.answer.passages.length > 0}>
+        <h3>Retrieved passages</h3>
+        <p class="kos-hint">No statement passed the checks. Inspect these sources separately.</p>
+        <ol>
+          <For each={props.written.answer.passages}>{p => {
+            const fileId = p.fileIds[0]
+            return <li>
+              <p>{p.text}</p>
+              {fileId && <A class="kos-answer-cite" href={passagePath(fileId, {
+                content: p.contentId, note: p.note.contentId, at: p.range.offset, bytes: p.range.bytes
+              })}>Read note [{p.n}]</A>}{" "}
+              {fileId && p.sourceReference
+                ? <OriginalAction operationId={props.written.operationId} statement={undefined}
+                  passage={p} search={props.search} target={{ kind: "passage", reason: "no_location", passage: p.n,
+                    reference: p.sourceReference, fileId, contentId: p.contentId,
+                    noteContentId: p.note.contentId, epoch: p.note.epoch }} />
+                : <span class="kos-hint">Original unavailable · {(p.sourceUnavailable ?? "no location").replaceAll("_", " ")}</span>}
+            </li>
+          }}</For>
+        </ol>
+      </Show>
       <Show when={removedByCitations(props.written) > 0}>
         <p class="kos-hint">{removedWords(removedByCitations(props.written))}</p>
       </Show>

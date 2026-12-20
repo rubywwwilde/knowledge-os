@@ -23,6 +23,7 @@ export const sharedNames: ReadonlyArray<string> = [
 
 // The names an entry of the registry may set for its workspace, and nothing else (Workspaces.ts checks them).
 export const settingNames: ReadonlyArray<string> = [
+  "MEMORY_OS_GRAPH_INTERVAL_MINUTES",
   "MEMORY_OS_DSH_PROFILE",
   "MEMORY_OS_DSH_PILOT_CAP_USD",
   "MEMORY_OS_DSH_OWNER_DIAGNOSTICS_DAYS",

@@ -200,12 +200,13 @@ const executableCapabilities = (output: string | undefined): ChildCapabilities |
 
 const operationForm = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/
 const searchCounters = new Set([
+  "statement_n", "passage_n", "fact_n",
   "port", "index_notes", "index_units", "index_version", "cut_version", "dims", "load_ms", "count", "pending", "elapsed_ms",
   "units", "cards", "dropped_units", "moved_cards", "epoch", "from_epoch", "query_chars", "query_terms", "allowed_contents", "words", "exact", "vector",
   "notes", "vector_ms", "contents", "files", "tokens", "documents", "attempt", "retry_after_ms", "embed_ms", "rerank_ms",
   "embed_requests", "rerank_requests", "rerank_documents", "rerank_notes", "rerank_reserved", "beyond_cap", "requests", "retries", "reranked", "pending_notes", "sent", "removed", "failed",
   // The answer (SPEC-091): what it was written from, what the check kept and removed by reason, and how long it took.
-  "statements", "kept", "removed_uncited", "removed_passage", "removed_quote", "removed_markup", "removed_long", "quotes",
+  "candidate", "writer_attempt", "statements", "kept", "removed_uncited", "removed_passage", "removed_quote", "removed_markup", "removed_long", "quotes",
   "quotes_found", "answer_chars", "answer_ms", "passages_sent", "passages_withheld", "passage_chars", "answers",
   // SPEC-091 Amendment 1: the answer call's output tokens, what the model text was (bytes, cut, stale, over the budget) and
   // what the check made of `missing` (counts only).
@@ -234,6 +235,7 @@ const searchCounters = new Set([
   "part", "parts", "publication_seq", "metadata_version", "reader_version"
 ])
 const searchCodes = new Set([
+  "evidence_kind", "basis", "date_basis", "disposition",
   "action", "reason", "offline_flags", "reader", "device", "error_class", "state", "outcome", "trigger",
   "publication_outcome", "metadata_outcome", "metadata_reason",
   // The jobs: their states, who serves them and for what (never where the key is, nor its name's value).
@@ -243,7 +245,7 @@ const searchCodes = new Set([
   // each key's state (`found`, the refusal's code, `-`). Never the file's path, the key's source or any name of a key.
   "models_config", "embed_origin", "rerank_origin", "embed_key", "rerank_key",
   // The answer job (SPEC-091): its state, where its key stands (`readable`, `missing`, `none`) and the prompt's version.
-  "answer", "answer_key", "prompt_version", "missing_outcome",
+  "stage", "category", "answer", "answer_key", "prompt_version", "missing_outcome",
   // SPEC-105: the graph's state (`used`, `none_found`, `off`, `absent`, ...), the meaning check's state and its version.
   "graph", "check_state", "check_version",
   // SPEC-106: the question's and the answer's script (a lower-case word, `-` for none), who decided the graph (`request`,

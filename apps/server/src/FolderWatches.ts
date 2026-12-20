@@ -18,20 +18,19 @@
 import { Caller, owner } from "@knowledge-os/lake/Caller"
 import type { LakeStore } from "@knowledge-os/lake/LakeStore"
 import type { Lake } from "@knowledge-os/lake/operations"
-import { Cause, Context, Crypto, DateTime, Effect, Exit, FiberMap, FileSystem, Layer, Option, Path, Ref, Schema, Semaphore } from "effect"
-import * as fs from "node:fs/promises"
+import { Cause, Context, Crypto, DateTime, Effect, Exit, FiberMap, FileSystem, Layer, Path, Ref, Schema, Semaphore } from "effect"
+import { randomUUID } from "node:crypto"
 import { BlobStore } from "./BlobStore.ts"
+import { admitRoot, CantWatch, recordAdmission } from "./FolderAdmission.ts"
 import * as FolderWatch from "./FolderWatch.ts"
+import { checkStorage } from "./FolderWatchStorage.ts"
 import { isInside } from "./Inside.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
-import { attempt, type Unreadable } from "./Unreadable.ts"
+import type { Unreadable } from "./Unreadable.ts"
 import { WatchedFiles } from "./WatchedFiles.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
 
-// Why the server doesn't do what was asked about a folder, in words for the person who asked.
-export class CantWatch extends Schema.TaggedError<CantWatch>()("CantWatch", {
-  message: Schema.String
-}) {}
+export { CantWatch } from "./FolderAdmission.ts"
 
 // What a folder's last pass found.
 export const LastPass = Schema.Struct({
@@ -81,7 +80,7 @@ export class FolderWatches extends Context.Service<FolderWatches, {
   // Starts watching the folder at `directory`, a path on the server's disk, and keeps watching
   // it after a restart. A folder the server hasn't watched before is recorded in the Lake at
   // once. Asking for a folder that is watched already changes nothing.
-  readonly add: (directory: string) => Effect.Effect<FolderState, CantWatch | Unreadable>
+  readonly add: (directory: string, operationId?: string) => Effect.Effect<FolderState, CantWatch | Unreadable>
   // Stops watching the folder. Its object and its files stay in the Lake as they are.
   readonly stop: (folderId: string) => Effect.Effect<void, CantWatch | Unreadable>
 }>()("knowledge-os/server/FolderWatches") {
@@ -91,8 +90,6 @@ export class FolderWatches extends Context.Service<FolderWatches, {
       FolderWatches,
       Effect.gen(function*() {
         const folders = yield* WatchedFolders
-        const crypto = yield* Crypto.Crypto
-        const path = yield* Path.Path
         const context = yield* Effect.context<
           BlobStore | WatchedFolders | WatchedFiles | Lake | LakeStore | Crypto.Crypto | FileSystem.FileSystem | Path.Path
         >()
@@ -108,12 +105,13 @@ export class FolderWatches extends Context.Service<FolderWatches, {
             return was === undefined ? all : new Map(all).set(root, change(was))
           })
 
-        const start = Effect.fnUntraced(function*(root: string, folderId: string, resumed = false) {
-          yield* Ref.update(running, (all) => new Map(all).set(root, { folderId, lastPass: null, problem: null, ended: false }))
+        const start = Effect.fnUntraced(function*(root: string, folderId: string, resumed = false, problem: string | null = null) {
+          yield* Ref.update(running, (all) => new Map(all).set(root, { folderId, lastPass: null, problem, ended: false }))
           yield* FiberMap.run(
             watches,
             root,
             FolderWatch.watch(root, options.watch, {
+              folderId, pending: problem !== null,
               passed: (result, at) =>
                 put(root, (was) => ({
                   ...was,
@@ -192,38 +190,32 @@ export class FolderWatches extends Context.Service<FolderWatches, {
         const stateOf = (root: string) =>
           Effect.flatMap(list, (all) => {
             const state = all.find((each) => each.watched && each.path === root)
-            return state === undefined ? Effect.die(new Error(`No watch runs on ${root}`)) : Effect.succeed(state)
+            return state === undefined ? Effect.die(new Error("No watch runs on the requested folder")) : Effect.succeed(state)
           })
 
-        const add = Effect.fn("FolderWatches.add")(function*(directory: string) {
-          if (!path.isAbsolute(directory)) {
-            return yield* new CantWatch({ message: "Give the folder's whole path on the server's disk, from its root." })
-          }
-          const cant = (error: Unreadable) => new CantWatch({ message: `The server can't watch ${directory}. ${error.reason}` })
-          const root = yield* attempt(() => fs.realpath(directory)).pipe(Effect.mapError(cant))
-          // Listing it once says that it is a folder, and one the server may read.
-          yield* attempt(() => fs.readdir(root)).pipe(Effect.mapError(cant))
-          yield* FolderWatch.refuseDataInside(root).pipe(
-            Effect.mapError((error) => new CantWatch({ message: error.message }))
-          )
+        const register = Effect.fnUntraced(function*(directory: string, run: string) {
+          // Even an existing watch can now overlap storage. Check before
+          // returning its ID, restarting it or touching the registry.
+          const root = yield* admitRoot(directory)
           const now = yield* Ref.get(running)
           // A watch that ended on its own is started again; it catches up on what happened while nothing watched.
           const known = now.get(root)
           if (known?.ended === true) {
             yield* start(root, known.folderId, true)
-            yield* Effect.logInfo(`Folder watch: asked in the web app to watch ${root}; its watch had ended and starts again.`)
-            return yield* stateOf(root)
+            yield* Effect.logInfo(`Folder watch: asked in the web app to watch folder ${known.folderId}; its watch had ended and starts again.`)
+            return { state: yield* stateOf(root), decision: "restarted" as const }
           }
-          if (known !== undefined) return yield* stateOf(root)
+          if (known !== undefined) return { state: yield* stateOf(root), decision: "already_running" as const }
           for (const other of now.keys()) {
             if (yield* overlap(root, other)) {
               return yield* new CantWatch({
+                reason: "nested_watch", step: "nesting",
                 message: `The server already watches ${other}. A folder and a folder inside it can't both be watched: ` +
                   "every file in the inner one would be recorded twice."
               })
             }
           }
-          const run = yield* crypto.randomUUIDv7().pipe(Effect.orDie)
+          const previous = yield* folders.list
           const folderId = yield* folders.folderAt(root).pipe(
             Effect.provideService(Caller, { channel: "folder", client: null, person: owner, run })
           )
@@ -234,9 +226,19 @@ export class FolderWatches extends Context.Service<FolderWatches, {
             if (state.folderId === folderId) yield* end(other)
           }
           yield* start(root, folderId)
-          yield* Effect.logInfo(`Folder watch: asked in the web app to watch ${root}.`)
-          return yield* stateOf(root)
-        }, Effect.provideContext(context), one.withPermit)
+          yield* Effect.logInfo(`Folder watch: asked in the web app to watch folder ${folderId}.`)
+          const decision: "restarted" | "new" = previous.some((entry) => entry.folderId === folderId) ? "restarted" : "new"
+          return { state: yield* stateOf(root), decision } as const
+        })
+
+        const add = Effect.fn("FolderWatches.add")(function*(directory: string, operationId?: string) {
+          const run = operationId ?? randomUUID()
+          return yield* register(directory, run).pipe(
+            one.withPermit,
+            Effect.onExit((exit) => recordAdmission(run, exit)),
+            Effect.map(({ state }) => state)
+          )
+        }, Effect.provideContext(context))
 
         const stop = Effect.fn("FolderWatches.stop")(function*(folderId: string) {
           const state = (yield* list).find((each) => each.folderId === folderId)
@@ -244,7 +246,7 @@ export class FolderWatches extends Context.Service<FolderWatches, {
           yield* folders.setAsked(folderId, false)
           if (state.watched) {
             yield* end(state.path)
-            yield* Effect.logInfo(`Folder watch: asked in the web app to stop watching ${state.path}.`)
+            yield* Effect.logInfo(`Folder watch: asked in the web app to stop watching folder ${folderId}.`)
           }
         }, one.withPermit)
 
@@ -257,17 +259,8 @@ export class FolderWatches extends Context.Service<FolderWatches, {
           )
         )
         for (const entry of asked) {
-          // The server's data was moved into the folder since it was added: watching it would
-          // take in the server's own files.
-          const refusal = yield* FolderWatch.refuseDataInside(entry.path).pipe(
-            Effect.as(Option.none<string>()),
-            Effect.catch((error) => Effect.succeedSome(error.message))
-          )
-          if (Option.isSome(refusal)) {
-            yield* Effect.logWarning(`Folder watch: ${entry.path} isn't watched now. ${refusal.value}`)
-            continue
-          }
-          yield* start(entry.path, entry.folderId, true)
+          const check = yield* checkStorage(entry.path, entry.folderId, "resume")
+          if (check.state !== "skipped") yield* start(entry.path, entry.folderId, true, check.problem)
         }
 
         return FolderWatches.of({ list, add, stop })

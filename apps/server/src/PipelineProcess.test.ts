@@ -602,6 +602,22 @@ describe("relayed lines that are too long", () => {
     return { write, records, blocks, clock, timers }
   }
 
+  it("relays scan counts and drops an attempted transcription in a count", () => {
+    const { write, records, blocks } = relay()
+    const line = `${stamp} [IMP:8][convert][SCAN_RECONCILED] operation=${operation} picture=2 reader=ocr local_lines=2 scan_lines=2 paired=1 retained=3 uncertain=2 alignment_limited=0\n`
+    write(Buffer.from(line + line.replace("paired=1", "paired=private")))
+    expect(blocks("SCAN_RECONCILED")).toEqual([expect.objectContaining({ operation, picture: 2, paired: 1, retained: 3 })])
+    expect(JSON.stringify(records)).not.toContain("private")
+  })
+
+  it("relays both counts of a joined scan and refuses text in either", () => {
+    const { write, records, blocks } = relay()
+    const line = `${stamp} [IMP:8][convert][SCAN_RECONCILED] operation=${operation} page=1 reader=ocr local_lines=6 scan_lines=1 paired=1 paired_local=6 paired_scan=1 retained=1 uncertain=0 alignment_limited=0\n`
+    write(Buffer.from(line + line.replace("paired_local=6", "paired_local=private") + line.replace("paired_scan=1", "paired_scan=private")))
+    expect(blocks("SCAN_RECONCILED")).toEqual([expect.objectContaining({ operation, page: 1, paired: 1, paired_local: 6, paired_scan: 1, retained: 1 })])
+    expect(JSON.stringify(records)).not.toContain("private")
+  })
+
   it("reports a line over the limit with its length, function, block and operation, and no field's text", () => {
     const { write, records, blocks } = relay()
     const line = long(`operation=${operation} files=3`, 5_000)

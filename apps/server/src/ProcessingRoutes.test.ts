@@ -644,6 +644,21 @@ describe("GET /notes/<content ID>", () => {
       assert.deepStrictEqual(timeout.json.pipeline, { state: "ready" })
     })))
 
+  it.live("asks for a corrected app restart after automatic conversion starts have stopped", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const { call } = yield* served(pipeline)
+      const reason = "conversion_restart_required_worker_binding"
+      pipeline.note = () => Effect.fail(new NoteUnavailable({
+        reason: "pipeline_unavailable", retryable: true, availability: { state: "down", reason }
+      }))
+      const stopped = yield* call(`/notes/${idOf("a")}`)
+      assert.strictEqual(stopped.status, 503)
+      assert.deepStrictEqual(stopped.json.pipeline, { state: "down", reason })
+      assert.include(String(stopped.json.message), "restart the app")
+      assert.notInclude(String(stopped.json.message), "again shortly")
+    })))
+
   it.live("answers 502 without the code for a failure that won't pass, and logs the code", () =>
     live(Effect.gen(function*() {
       const pipeline = fake()

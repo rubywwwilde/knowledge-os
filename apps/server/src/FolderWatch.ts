@@ -44,11 +44,12 @@ import {
   Schema,
   Stream
 } from "effect"
+import { failure, type Guard, Intake, reason as storageCode } from "./Intake.ts"
 import { BlobStore } from "./BlobStore.ts"
-import * as DataDir from "./DataDir.ts"
 import * as FolderListing from "./FolderListing.ts"
-import { isInside } from "./Inside.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
+import { checkStorage } from "./FolderWatchStorage.ts"
+import { pipelineTrace } from "./PipelineProcess.ts"
 import * as Look from "./Look.ts"
 import * as Reconcile from "./Reconcile.ts"
 import type { Registration } from "./PipelineQueue.ts"
@@ -215,7 +216,9 @@ const reasons: ReadonlyArray<readonly [Reason | "NoBlob", string]> = [
 export const pass = Effect.fn("FolderWatch.pass")(function*(
   root: string,
   settle: Duration.Input,
-  catchUpRenames?: true | ReadonlySet<string>
+  catchUpRenames?: true | ReadonlySet<string>,
+  passRun?: string,
+  boundFolder?: string
 ): Effect.fn.Return<
   PassResult,
   Unreadable,
@@ -233,9 +236,18 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   const listing = yield* FolderListing.list(root)
   // One run: every change of this pass carries its ID (Caller.ts), the folder's own recording
   // included, the first time the server watches it.
-  const caller = { channel: "folder" as const, client: null, person: owner, run: yield* crypto.randomUUIDv7().pipe(Effect.orDie) }
+  const caller = { channel: "folder" as const, client: null, person: owner, run: passRun ?? (yield* crypto.randomUUIDv7().pipe(Effect.orDie)) }
+  const checked = (op: Intake, guard: Guard) => Effect.tapError(guard, (error) =>
+    Effect.sync(() => op.log(storageCode(error.code))))
+  const initial = new Intake(boundFolder ?? "-", caller.run)
+  initial.stage = "scan"
+  yield* checked(initial, blobs.guard)
   const folderId = yield* folders.folderAt(root).pipe(Effect.provideService(Caller, caller))
   const files = store.run(Queries.filesIn, folderId)
+  const live = new Map(files.filter((file) => !file.gone).map((file) => [file.id, file]))
+  const passOp = new Intake(folderId, caller.run)
+  const verified = new Map<string, Intake>()
+  const attempts = new Map<string, Intake>()
 
   // Each file's content: the one the server remembers reading from it, or the bytes read into
   // the blob store now. A file that isn't settled has none yet.
@@ -254,11 +266,20 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
       const was = remembered.get(found.path)
       const why = whyRead(was, found.look)
       // What the server remembers of a file is of no use when the blob store lacks the bytes.
-      const trusted = was !== undefined && why === undefined && (yield* blobs.has(was.contentId)) ? was : undefined
+      // A remembered file may be gone, moved, or have a different version
+      // in the Lake. Only a fully unchanged placement can skip verification.
+      const prior = was && live.get(was.fileId)
+      const trusted = was !== undefined && why === undefined && was.born === found.born && prior?.path === found.path &&
+        prior.version?.contentId === was.contentId && (yield* blobs.has(was.contentId)) ? was : undefined
+      const op = new Intake(folderId, caller.run)
+      attempts.set(found.path, op)
       const content = trusted !== undefined
         ? { contentId: trusted.contentId, size: found.size }
-        : yield* blobs.put(`${root}/${found.path}`, found.look)
-      if (trusted === undefined) readFor[why ?? "NoBlob"] += 1
+        : yield* blobs.put(`${root}/${found.path}`, found.look, op)
+      if (trusted === undefined) {
+        readFor[why ?? "NoBlob"] += 1
+        verified.set(found.path, op)
+      }
       // A file that wasn't read now keeps the time of the pass that read it.
       known.push({
         path: found.path,
@@ -274,9 +295,14 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
         // It changed after it was listed, or while its bytes were copied, and the copy was
         // dropped. That was during this pass, whatever its times say: a file put in its place by a
         // rename keeps the times it had.
+        Effect.tapError((error) => Effect.sync(() => attempts.get(found.path)?.log(
+          error._tag === "Changed" ? "SOURCE_CHANGED" : storageCode(error.code)
+        ))),
         Effect.catchTag("Changed", (changed) =>
           Effect.succeed(notYet(found.path, Math.max(Look.writtenAt(changed.now), started)))),
-        Effect.catch((error) =>
+        // An unreadable source hides one path. A failed destination must
+        // stop the entire pass and enter the delayed retry loop.
+        Effect.catchIf(() => attempts.get(found.path)?.stage === "source", (error) =>
           Effect.succeed({
             entries: [],
             notRead: [{ path: found.path, reason: error.reason, directory: false }],
@@ -302,6 +328,21 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   const pathOf = new Map(files.map((file) => [file.id, file.path]))
   const done = { Record: 0, NewPlacement: 0, NewVersion: 0, MarkGone: 0 }
   const changes = Reconcile.plan(files, entries, hidden)
+  const byPath = new Map(entries.map((entry) => [entry.path, entry.version.contentId]))
+  const confirm = Effect.fnUntraced(function*(path: string, phase: "plan" | "commit" | "cache") {
+    const op = verified.get(path)
+    const id = byPath.get(path)
+    if (!op || !id) return yield* checked(passOp, failure("FINAL_MISMATCH"))
+    yield* checked(op, blobs.confirm(op, id))
+    op.stage = phase
+    op.log()
+  })
+  // MarkGone may be first. Check every newly verified entry before
+  // committing anything, even if it has waited for other copies.
+  passOp.stage = "plan"
+  yield* checked(passOp, blobs.guard)
+  for (const path of verified.keys()) yield* confirm(path, "plan")
+
   const contents = catchUpRenames ? new Map(files.map((file) => [file.id, file.version?.contentId])) : undefined
   const newVersions = catchUpRenames ? new Set(changes.flatMap((change) => change._tag === "NewVersion" ? [change.id] : [])) : undefined
   // The step of a pass in which its Lake changes are made and each started version is handed to the pipeline. The
@@ -314,6 +355,12 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
     Effect.sync(() => { counters.passesStarted += 1 }),
     () => Effect.gen(function*() {
     for (const next of changes) {
+      if (next._tag === "MarkGone") {
+        passOp.stage = "gone"
+        yield* checked(passOp, blobs.guard)
+      } else {
+        yield* confirm(next._tag === "NewVersion" ? pathOf.get(next.id) ?? "" : next.path, "commit")
+      }
       yield* change(folderId, next).pipe(
         reportingStoreErrors(store, { via: "watch", tool: "folder_watch", operation: operationOf[next._tag] }),
         Effect.provideService(Caller, caller),
@@ -354,7 +401,11 @@ export const pass = Effect.fn("FolderWatch.pass")(function*(
   // written for a file the Lake now has at its path with the content found there, and removed
   // where the Lake has no file any more.
   const recorded = changes.length === 0 ? files : store.run(Queries.filesIn, folderId)
-  yield* watched.remember(folderId, toRemember(remembered, recorded, known))
+  const cache = toRemember(remembered, recorded, known)
+  passOp.stage = "cache"
+  yield* checked(passOp, blobs.guard)
+  for (const entry of cache.write) yield* confirm(entry.path, "cache")
+  yield* watched.remember(folderId, cache)
 
   return {
     inFolder: entries.length,
@@ -412,13 +463,6 @@ export const untilReason = (
 const some = (paths: ReadonlyArray<string>) =>
   paths.slice(0, 3).map((path) => JSON.stringify(path)).join(", ") + (paths.length > 3 ? ` and ${paths.length - 3} more` : "")
 
-// The server keeps its data in the folder it watches: it would take in its own files, and every
-// pass would change the folder it has just read. Such a folder isn't watched, however its path
-// is spelled (Inside.ts).
-export class DataInWatchedFolder extends Schema.TaggedError<DataInWatchedFolder>()("DataInWatchedFolder", {
-  message: Schema.String
-}) {}
-
 export interface Options {
   // How long the folder has to be quiet before a pass. One change to the folder is often several
   // to the file system, such as a file deleted and written again, and a pass in the middle would
@@ -452,9 +496,13 @@ export const classOfCause = (cause: Cause.Cause<unknown>): string => {
   return Cause.hasInterrupts(cause) ? "interrupted" : "unknown"
 }
 
+class Pending extends Schema.TaggedError<Pending, { readonly brand: unique symbol }>()("WatchPending", { message: Schema.String }) {}
+
 // What a watch tells whoever started it, so the web app can show how a folder is doing
 // (FolderWatches.ts).
 export interface Report {
+  readonly folderId: string
+  readonly pending: boolean
   // A pass was made, at `at` in milliseconds since 1970.
   readonly passed: (result: PassResult, at: number) => Effect.Effect<void>
   // No pass could be made over the folder, and why. The watch tries again in a minute.
@@ -463,32 +511,6 @@ export interface Report {
   readonly recovered?: Effect.Effect<void> | undefined
 }
 
-// Fails when the server keeps its data in the folder at `root`.
-export const refuseDataInside = Effect.fnUntraced(function*(root: string) {
-  const blobs = yield* BlobStore
-  // The data directory first: by default the blob store is in it, and the message then names
-  // the one the person set.
-  for (const [name, kept] of [["data directory", yield* DataDir.dataDir], ["blob store", blobs.directory]] as const) {
-    // A folder that isn't there yet holds nothing, and one the server can't reach it can't
-    // read either. The question isn't asked again when such a folder turns up later.
-    if (yield* isInside(kept, root).pipe(Effect.orElseSucceed(() => false))) {
-      return yield* new DataInWatchedFolder({
-        message: `The ${name} is inside the watched folder ${root}. Watch a folder that doesn't hold it.`
-      })
-    }
-  }
-  // Another workspace's data (SPEC-102): a folder of this workspace is neither inside nor holds what the workspace keeps
-  // apart (Workspace.ts), so no workspace's watch takes in another's files. None for a server without workspaces.
-  for (const kept of (yield* CurrentWorkspace).apart) {
-    const inside = yield* isInside(root, kept).pipe(Effect.orElseSucceed(() => false))
-    if (inside || (yield* isInside(kept, root).pipe(Effect.orElseSucceed(() => false)))) {
-      return yield* new DataInWatchedFolder({
-        message: `The folder ${root} ${inside ? "is inside" : "holds"} the data of another workspace. Watch a folder outside it.`
-      })
-    }
-  }
-})
-
 // Watches the folder at `root`, its real path, until it is interrupted: a pass now, and another
 // after every change in the folder.
 export const watch = (root: string, options: Options = {}, report?: Report, resumed = false) =>
@@ -496,6 +518,7 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
 
+    const redact = !!(yield* CurrentWorkspace).checkInput
     const quiet = Duration.fromInputUnsafe(options.quiet ?? Duration.seconds(2))
     const settle = Duration.fromInputUnsafe(options.settle ?? Duration.seconds(5))
     const retry = Duration.fromInputUnsafe(options.retry ?? Duration.minutes(1))
@@ -514,9 +537,20 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
     // How long after the last pass the folder watch gives itself a reason for the next, for the
     // files that pass left, or none when it left no file. Only the latest pass's answer counts.
     const again = yield* Queue.sliding<Option.Option<Duration.Duration>>(1)
-    const look = Effect.gen(function*() {
+    const folderId = report?.folderId ?? "-"
+    const guard = Effect.fnUntraced(function*(step: "watch" | "scan") {
+      const check = yield* checkStorage(root, folderId, step)
+      if (check.problem !== null) return yield* new Pending({ message: check.problem })
+      return check.run
+    })
+    const look = Effect.fnUntraced(function*(native: { readonly failed: boolean }) {
+      // Debounce can flush its last event when the native stream fails.
+      // Drop that event, including a failure during storage resolution.
+      if (native.failed) return
+      const run = yield* guard("scan")
+      if (native.failed) return
       const catchingUp = yield* Ref.get(catchUpRenames)
-      const result = yield* pass(root, settle, catchingUp)
+      const result = yield* pass(root, settle, catchingUp, run, folderId)
       if (catchingUp !== undefined) {
         const remaining = new Set(result.notSettled.map(({ path }) => path).filter((path) => catchingUp === true || catchingUp.has(path)))
         yield* Ref.set(catchUpRenames, remaining.size === 0 ? undefined : remaining)
@@ -526,7 +560,7 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
       if (changed(result) || before !== notRead) {
         yield* Effect.logInfo(summary(result))
         for (const { path, reason } of result.notRead) {
-          yield* Effect.logWarning(`Folder watch couldn't read ${JSON.stringify(path)}: ${reason}`)
+          yield* Effect.logWarning(redact ? "Folder watch could not read an entry." : `Folder watch couldn't read ${JSON.stringify(path)}: ${reason}`)
         }
       }
 
@@ -558,11 +592,11 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
       yield* Ref.set(waiting, waits)
       const once = `once nothing has written to it for ${Duration.toSeconds(settle)} seconds`
       if (written.length > 0) {
-        yield* Effect.logInfo(`Folder watch: still being written: ${some(written)}. A file is recorded ${once}.`)
+        yield* Effect.logInfo(`Folder watch: still being written: ${redact ? written.length : some(written)}. A file is recorded ${once}.`)
       }
       if (ahead.length > 0) {
         yield* Effect.logWarning(
-          `Folder watch: last written at a time that is ahead of the server's clock: ${some(ahead)}. ` +
+          `Folder watch: last written at a time that is ahead of the server's clock: ${redact ? ahead.length : some(ahead)}. ` +
             `A file is recorded ${once}, by the server's clock.`
         )
       }
@@ -581,14 +615,31 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
       }))
     )
     // Watching starts together with the first pass, so a change during that pass brings another.
-    const watching = fs.watch(root, { recursive: true }).pipe(
-      Stream.filter((event) => !leftOut(event.path)),
-      Stream.as(undefined),
-      Stream.merge(Stream.succeed(undefined)),
-      Stream.merge(retries),
-      Stream.debounce(quiet),
-      Stream.runForEach(() => look)
-    )
+    const watching = Effect.gen(function*() {
+      const run = yield* guard("watch")
+      const native = { failed: false }
+      // Some backends throw on opening, others fail their stream. Keep both
+      // inside the retry loop and never log a platform error's path or message.
+      yield* Stream.suspend(() => fs.watch(root, { recursive: true })).pipe(
+        Stream.catchCause((cause) => {
+          native.failed = true
+          const error = Cause.findErrorOption(cause)
+          const name = Option.isSome(error) ? "PlatformError" : classOfCause(cause)
+          const errorClass = ["PlatformError", "Error", "TypeError", "RangeError", "interrupted"].includes(name) ? name : "unknown"
+          pipelineTrace("FolderWatch", "WATCH_NATIVE_FAILED", {
+            folder_id: folderId, operation_id: run, phase: "pass", step: "watch",
+            outcome: "failed", state: "pending", error_class: errorClass
+          })
+          return Stream.fail(new Pending({ message: `The server can't watch this folder (${errorClass}).` }))
+        }),
+        Stream.filter((event) => !leftOut(event.path)),
+        Stream.as(undefined),
+        Stream.merge(Stream.succeed(undefined)),
+        Stream.merge(retries),
+        Stream.debounce(quiet),
+        Stream.runForEach(() => look(native))
+      )
+    })
     // A pass that failed, whatever the cause, is a failed pass: a typed failure says why itself, a defect (a store error
     // included, which `reportingStoreErrors` logs and raises again) is told in words that carry no message. A stop of the
     // watch is no failure: it ends the loop and reaches no handler.
@@ -604,12 +655,17 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
     }
     // A cause that reaches this handler is a failed pass whatever it holds: a defect, and an inner interruption (class
     // `interrupted`) too. A real stop of the watch's own fiber skips every recovery handler and reaches none.
+    if (report?.pending) yield* Effect.sleep(retry)
     yield* watching.pipe(
       Effect.catchCause((cause) => {
-        const reason = why(cause)
+        const failure = Cause.findErrorOption(cause)
+        if (Option.isSome(failure) && failure.value instanceof Pending) {
+          return report === undefined ? Effect.void : report.failed(failure.value.message)
+        }
+        const reason = redact ? "Folder unavailable." : why(cause)
         const typed = Option.isSome(Cause.findErrorOption(cause))
         return Effect.logWarning(
-          `Folder watch made no pass over the watched folder ${root}: ${reason} It changed nothing, and tries again in a minute.`
+          `Folder watch made no pass over the watched folder: ${reason} It tries again in a minute.`
         ).pipe(
           Effect.andThen(typed ? Effect.void : Ref.set(afterDefect, true)),
           Effect.andThen(report === undefined ? Effect.void : report.failed(reason))

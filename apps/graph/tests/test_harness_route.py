@@ -326,9 +326,10 @@ def owner_models(layer):
         'layers = ["synthetic"]', f'layers = ["{layer}"]\nmodels = ["deepseek/deepseek-v4.1-flash"]\nrecorded = "an invented note"')
 
 
-def test_the_owner_layer_is_accepted_by_the_harness_route(stand, capsys, monkeypatch):
+@pytest.mark.parametrize("layer", ["synthetic", "owner"])
+def test_each_allowed_layer_is_accepted_by_the_harness_route(stand, capsys, monkeypatch, layer):
     lake, data, tmp = stand
-    models_with(tmp, monkeypatch, owner_models("owner"), "owner.toml")
+    models_with(tmp, monkeypatch, owner_models(layer), f"{layer}.toml")
     code, out, err = process(lake, data, capsys, tmp, {1: good(), 2: items(changed=False)})
     assert code == 0 and last(out)["done"] == 1 and "harness_profile_refused" not in err and "HARNESS_PASS_STARTED" in err
 
@@ -342,11 +343,17 @@ def test_a_layer_other_than_synthetic_and_owner_is_refused_before_any_pass(stand
     assert last(out)["done"] == 0 and f"reason={reason}" in err and "HARNESS_CONFIGURED" not in err and "HARNESS_PASS_STARTED" not in err
 
 
-def test_the_two_owner_layer_checks_are_the_two_lines_of_part_9():
+def test_layer_guards_cover_both_harness_checks_and_the_scheduled_route():
     source = (Path(pins.__file__).parent / "config.py").read_text()
     assert source.count('job.get("layer") not in ("synthetic", "owner")') == 1 and 'job.get("layer") != "synthetic"' not in source
     server = (Path(pins.__file__).parents[4] / "server" / "src" / "GraphRun.ts").read_text()
-    assert server.count('row.layer !== "synthetic" && row.layer !== "owner"') == 1
+    gate = 'row.layer !== "synthetic" && row.layer !== "owner"'
+    assert server.count(gate) == 2
+    harness = server.split("const judgeHarness =", 1)[1].split("const cap =", 1)[0]
+    assert harness.count(f'if ({gate}) return "harness_profile_refused"') == 1
+    scheduled = server.split('if (trigger === "scheduled" && (judged.route !== "direct"', 1)[1].split("const route:", 1)[0]
+    assert scheduled.count(f'({gate}) || row.key !== "found"') == 1
+    assert scheduled.count('return yield* refuse("scheduled_local_required")') == 1
 
 
 def test_a_bundle_over_16_mib_ends_the_note_run_harness_input_limit_before_any_pass(stand, capsys, monkeypatch):

@@ -21,9 +21,9 @@ import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import { Clock, Effect, Layer, Schema, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { randomUUID } from "node:crypto"
-import { contentInTrash, fileTrashed } from "./FileTrash.ts"
+import { contentInTrash, fileTrashed, holdersByContent } from "./FileTrash.ts"
 import * as LocalOnly from "./LocalOnly.ts"
-import { type Availability, ContentId, NoteUnavailable, PipelineView } from "./PipelineView.ts"
+import { type Availability, ContentId, needsConversionRestart, NoteUnavailable, PipelineView } from "./PipelineView.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
 import { type Processing, processingOf, processingOfNote, states } from "./ProcessingState.ts"
 
@@ -71,7 +71,7 @@ const digestOf = (contentId: string) => contentId.slice("sha256:".length)
 // What a request is refused for: in the error channel, and turned into the answer in one place,
 // as FolderRoutes.ts does with its refusals.
 export class Refusal extends Schema.TaggedError<Refusal>()("Refusal", {
-  reason: Schema.Literals(["body_too_large", "malformed_body", "too_many_versions", "invalid_content_id", "view_mismatch"]),
+  reason: Schema.Literals(["body_too_large", "malformed_body", "too_many_versions", "invalid_content_id", "invalid_file_id", "view_mismatch"]),
   message: Schema.String,
   status: Schema.Literals([400, 502])
 }) {}
@@ -181,7 +181,7 @@ export const ProcessingRoutes = HttpRouter.use(Effect.fnUntraced(function*(route
           : new Refusal({ reason: "malformed_body", message: "The pipeline view can't take this list of versions.", status: 400 }))
       )
     )
-    if (answer.versions.length !== asked.length) {
+    if (answer.versions.length !== asked.length || answer.versions.some((row, i) => row.contentId !== asked[i]!.contentId)) {
       return yield* new Refusal({
         reason: "view_mismatch",
         message: "The server couldn't tell where these versions stand.",
@@ -214,6 +214,8 @@ export const ProcessingRoutes = HttpRouter.use(Effect.fnUntraced(function*(route
           file_id: fileId,
           from: before?.state ?? "none",
           to: result.state,
+          description_epoch: result.descriptionAttempts?.epoch,
+          description_attempts: result.descriptionAttempts?.count,
           why: result.why,
           running: result.running === true
         }, 8)
@@ -255,7 +257,17 @@ export const ProcessingRoutes = HttpRouter.use(Effect.fnUntraced(function*(route
     const { contentId } = yield* HttpRouter.params
     if (contentId === undefined || !isContentId(contentId)) return yield* invalidContentId
     const digest = digestOf(contentId)
-    if (contentInTrash(store, contentId)) {
+    const fileId = (yield* HttpServerRequest.ParsedSearchParams)["fileId"]
+    if (fileId !== undefined && (typeof fileId !== "string" || !fileId.trim() ||
+      fileId.length > maxFileId || /[\u0000-\u001f\u007f\ufffd]/u.test(fileId))) {
+      return yield* new Refusal({ status: 400, reason: "invalid_file_id", message: "Supply one nonblank file ID of up to 64 characters." })
+    }
+    const holder = () => holdersByContent(store).get(contentId)?.open.find((entry) => entry.id === fileId)
+    const absent = () => trace("NOTE_ABSENT", {
+      operation_id: operationId, digest, reason: "no_current_file", status: 404
+    }, 9).pipe(Effect.as(reply(operationId, { message: "This version isn't available for the chosen file." }, 404)))
+    if (fileId !== undefined && !holder()) return yield* absent()
+    if (fileId === undefined && contentInTrash(store, contentId)) {
       // No note is read from the pipeline for a content whose every holding file is in the trash.
       yield* trace("NOTE_ABSENT", { operation_id: operationId, digest, reason: fileTrashed, status: 404 }, 9)
       return reply(operationId, {
@@ -263,6 +275,8 @@ export const ProcessingRoutes = HttpRouter.use(Effect.fnUntraced(function*(route
       }, 404)
     }
     const read = yield* view.note(contentId).pipe(Effect.result)
+    const selected = fileId === undefined ? undefined : holder()
+    if (fileId !== undefined && !selected) return yield* absent()
     if (read._tag === "Failure") {
       const error: NoteUnavailable = read.failure
       if (error.reason === "note_digest_mismatch" || (!error.retryable && error.reason !== "pipeline_unavailable")) {
@@ -275,7 +289,9 @@ export const ProcessingRoutes = HttpRouter.use(Effect.fnUntraced(function*(route
       yield* seen(operationId, pipeline)
       yield* trace("NOTE_ABSENT", { operation_id: operationId, digest, reason: error.reason, status: 503 }, 9)
       return reply(operationId, {
-        message: "The pipeline can't give this note just now. It will be asked again shortly.",
+        message: needsConversionRestart(pipeline)
+          ? "Conversion stopped. Restore the installed worker, matching policy and store, then restart the app."
+          : "The pipeline can't give this note just now. It will be asked again shortly.",
         pipeline
       }, 503)
     }
@@ -301,6 +317,7 @@ export const ProcessingRoutes = HttpRouter.use(Effect.fnUntraced(function*(route
       final: note.final,
       sha256: note.sha256,
       markdown: note.markdown,
+      ...(selected ? { gone: selected.gone } : {}),
       processing: result
     })
   })

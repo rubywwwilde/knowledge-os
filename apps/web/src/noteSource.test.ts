@@ -1,5 +1,5 @@
 import { assert, describe, it, vi } from "@effect/vitest"
-import { enrichAgainOffer, askEnrichAgain, createEnrichAgainButton, enrichAgainLimit, enrichAgainSilent, createNoteController, cutNote, fetchNote, noteLimit, noteRemark, noteRetry, noteShown, type NoteDeps, noteViewOf, wantsNote } from "./noteSource.ts"
+import { descriptionStatus, enrichAgainOffer, askEnrichAgain, createEnrichAgainButton, enrichAgainLimit, enrichAgainSilent, createNoteController, cutNote, fetchNote, noteLimit, noteRemark, noteRetry, noteShown, type NoteDeps, noteViewOf, wantsNote } from "./noteSource.ts"
 import { type Processing, processingStates, type Seen } from "./processingWords.ts"
 
 const contentId = `sha256:${"ab".repeat(32)}`
@@ -556,4 +556,22 @@ describe("Enrich again (SPEC-114, AC-9)", () => {
     // A queued version for any other reason still hides a note it did not make.
     assert.notStrictEqual(noteViewOf(seenOf({ state: "queued", why: "pipeline_queue", final: false, note: true, noteSha256: "d1" }), aNote, undefined).status, "shown")
   })
+})
+
+it("shows the measured count and reason separately from the retry offer", () => {
+  const failed = { state: "ready_base", why: "model_timeout", note: true, enrichAgain: true } as const
+  const view = (row: Partial<Processing>) => noteViewOf(seenOf(row), aNote, undefined)
+  const zero = { epoch: 0, count: 0 }
+  const missing = descriptionStatus(view(failed))!
+  assert.include(missing, "Description attempts unknown.")
+  const observed = view({ ...failed, descriptionAttempts: zero })
+  assert.include(descriptionStatus(observed)!, "Enrichment failed")
+  assert.include(descriptionStatus(observed)!, "epoch 0 — 0 of 3")
+  assert.isDefined(enrichAgainOffer(observed))
+  const pending = view({ state: "queued", why: "enrich_again_waiting", descriptionAttempts: { epoch: 3, count: 2 } })
+  assert.include(descriptionStatus(pending)!, "previous epoch 3 — 2 of 3")
+  assert.isUndefined(enrichAgainOffer(pending))
+  const capped = view({ state: "ready", why: "described_capped", descriptionAttempts: zero })
+  assert.include(descriptionStatus(capped)!, "spend cap")
+  assert.isUndefined(enrichAgainOffer(capped))
 })

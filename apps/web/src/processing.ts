@@ -87,6 +87,9 @@ const mayReplaceTerminal = (answer: Processing): boolean =>
   (answer.state === "queued" &&
     (answer.why === "pipeline_intake" || answer.why === "pipeline_queue" || answer.why === "enrich_again_waiting"))
 
+// A terminal note can stay on screen across an outage. Its count is no longer a fresh observation.
+const withoutAttempts = ({ descriptionAttempts: _, ...rest }: Processing): Processing => rest
+
 // The body of the server's answer; an answer that doesn't decode is a failed request.
 const Answer = Schema.Struct({
   pipeline: AvailabilityAnswer,
@@ -280,7 +283,7 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
           // An answer a sweep brings keeps the terminal one unless it may replace it; the pipeline's availability is taken either way.
           // A recheck, a new registration and an ask after "Enrich again" are not held to that.
           const answer = previous !== undefined && isFinal(previous) && swept.has(key) && !mayReplaceTerminal(parsed[index]!)
-            ? previous
+            ? withoutAttempts(previous)
             : parsed[index]!
           // The first terminal answer of the store starts the sweep clock; later ones do not move it.
           if (sweepStart === undefined && isFinal(answer)) sweepStart = started
@@ -323,6 +326,15 @@ export const createProcessingStore = (deps: ProcessingDeps, onChange: () => void
     })()
     const ok = await Promise.race([answered, timedOut])
     deps.clearTimeout(limit)
+    if (!ok) {
+      for (const version of versions) {
+        const key = keyOf(version)
+        const previous = answers.get(key)
+        if (previous?.descriptionAttempts !== undefined) answers.set(key, withoutAttempts(previous))
+        const latest = lastOfVersion.get(versionOf(version))
+        if (latest?.descriptionAttempts !== undefined) lastOfVersion.set(versionOf(version), withoutAttempts(latest))
+      }
+    }
     // Whoever waits for the next answer of these versions has it, or knows the request failed.
     for (const [key, done] of waitersAtStart) {
       const rest = (waiting.get(key) ?? []).filter((each) => !done.includes(each))

@@ -134,7 +134,7 @@ def authorize(roles, profile, digest, material="text"):
         if material == "transcripts":
             if not policy.transcript_consent(job.provider, job.model, digest):
                 raise HarnessFailure("egress_not_allowed", "source_refused")
-            kinds.append("all" if local else _transcript_egress(eff, job))
+            kinds.append("all" if local and not eff.offline else _transcript_egress(eff, job))
         else:
             grant = policy.decide(job.provider, "text", job.model, digest)
             if not grant.allowed or grant.pages is not None:

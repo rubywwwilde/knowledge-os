@@ -8,12 +8,14 @@
 import { recordedTypeIds, SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { A, useLocation, useParams } from "@solidjs/router"
 import { ChevronDown } from "lucide-solid"
-import { For, type JSX, Show, untrack } from "solid-js"
+import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show, untrack } from "solid-js"
 import { SetType } from "./commands/object/index.ts"
 import { ObjectFields } from "./fields.tsx"
 import { createInlineText, InlineText, InlineTextArea, InlineTextError } from "./inlineText.tsx"
 import * as Queries from "@knowledge-os/lake/queries"
 import { live } from "./lake/live.ts"
+import { activate, report, selectedCitation, verify, type Citation, type Verification } from "./citation.ts"
+import { OriginalFragment } from "./originalFragment.tsx"
 import { FileContent, FileRows } from "./fileRows.tsx"
 import { FolderFiles } from "./folderFiles.tsx"
 import { NotePanel } from "./notePanel.tsx"
@@ -67,6 +69,7 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
   // A passage a search found, named in the address (src/paths.ts); the Note panel marks it.
   const location = useLocation()
   const passage = () => passageInSearch(location.search)
+  const citation = createMemo(() => selectedCitation(props.id, location.pathname + location.search + location.hash, location.state))
   const label = () => {
     const current = object()
     return current === undefined ? "Untitled" : nameOf(current)
@@ -94,10 +97,73 @@ function ObjectView(props: { readonly id: string }): JSX.Element {
         name={label()}
         facts={<FileRows id={props.id} />}
       />
-      <FileContent id={props.id} name={object()?.name ?? ""} />
-      <NotePanel id={props.id} passage={passage} />
+      <Show when={citation()} keyed fallback={
+        <>
+          <FileContent id={props.id} name={object()?.name ?? ""} />
+          <NotePanel id={props.id} passage={passage} />
+        </>
+      }>
+        {(chosen) => <CitedFile citation={chosen} />}
+      </Show>
       <FolderFiles id={props.id} />
     </>
+  )
+}
+
+// Don't mount a preview (or ask for a note by content alone) while the scoped
+// check is pending. A later replacement must also unmount an active player.
+function CitedFile(props: { readonly citation: Citation }): JSX.Element {
+  const { fileId, passage } = props.citation
+  const file = () => live(Queries.file, fileId)
+  const current = () => file()?.version?.contentId === passage.contentId && objectById(fileId)?.trashed === false
+  const [outcome, setOutcome] = createSignal<Verification>()
+  const leaving = new AbortController()
+  let attempt = props.citation
+  onCleanup(() => {
+    leaving.abort()
+    report(attempt, "FALLBACK", "interrupted", outcome()?.readId)
+  })
+  let generation = 0
+  const show = (choice?: number) => {
+    if (choice !== undefined) {
+      report(attempt, "FALLBACK", "interrupted", outcome()?.readId)
+      attempt = activate({ ...props.citation, choice })
+    }
+    const version = file()?.version
+    if (!version || !current() || leaving.signal.aborted) return report(attempt, "FALLBACK", "no_current_file")
+    const requested = ++generation
+    setOutcome(undefined)
+    void verify(attempt, leaving.signal, choice).then((result) => {
+      if (requested === generation && !leaving.signal.aborted && current()) setOutcome(result)
+    })
+  }
+  onMount(() => show())
+  const verified = createMemo(() => {
+    const result = outcome()
+    if (leaving.signal.aborted || !current()) {
+      leaving.abort()
+      report(attempt, "FALLBACK", "no_current_file", result?.readId)
+    } else if (result && "reason" in result) {
+      report(attempt, "FALLBACK", result.reason, result.readId)
+    } else return result
+    return undefined
+  })
+  const address = () => ({
+    content: passage.contentId, note: passage.note.contentId, at: passage.range.offset, bytes: passage.range.bytes
+  })
+  return (
+    <Show when={verified()} keyed fallback={
+      <p role="status" class="kos-file-note">
+        {!leaving.signal.aborted && current() && !outcome() ? "Checking the selected version…" : "The selected file or note changed or is unavailable. Request a fresh answer."}
+      </p>
+    }>
+      {(source) => (
+        <>
+          <OriginalFragment source={source} onChoice={show} />
+          <NotePanel id={fileId} passage={address} pinned={source.note} />
+        </>
+      )}
+    </Show>
   )
 }
 

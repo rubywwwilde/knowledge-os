@@ -123,6 +123,29 @@ Deleting only the database keeps `answer_spend.sqlite3`, the answer's spend ledg
 
 ### The graph run
 
+**Optional local schedule.** Leave `MEMORY_OS_GRAPH_INTERVAL_MINUTES` unset to keep scheduling off.
+The protected text profile requires this setting to be absent and rejects even `0`.
+In ordinary workspaces `0` also keeps scheduling off.
+To opt in, use decimal digits from 1 to 1440. Set the server environment variable for the default workspace only.
+For any other workspace, stop the server and add the string setting to that entry in `workspaces.json`, for example
+`"settings": {"MEMORY_OS_GRAPH_INTERVAL_MINUTES": "30"}`. Keep the other settings in that object. Restart after editing.
+Invalid interval strings disable this schedule with `interval_invalid`. A non-string setting is a registry error.
+Protected workspaces keep graph updates disabled.
+
+The first tick comes one full interval after startup, even with the Library closed. A restart begins a fresh interval.
+Each tick tries one staged update of all notes without forcing extraction. Busy or missed ticks do not queue.
+The button and Inbox apply share this slot. The Library and graph status identify manual and scheduled updates.
+Status and the last result are in memory. A refused tick leaves the last result alone.
+Find `GRAPH_SCHEDULE_CONFIGURED`, `GRAPH_SCHEDULE_DUE` and `GRAPH_SCHEDULE_STOPPED` by workspace.
+Follow the tick’s operation ID to `GRAPH_RUN_REFUSED` or `GRAPH_RUN_STARTED` and `GRAPH_RUN_FINISHED`.
+
+Configure a single direct `extract_graph` job with a file or Keychain reference, explicit `locality = "local"`
+and an endpoint on `127.0.0.1` or `::1`. Check that this endpoint processes the material locally.
+The operator is responsible for the service behind the address. Automatic calls forbid forwarding, cloud,
+fallbacks and the Harness route. The command checks the local route before sending and stops if the configuration
+changes between passes. The same source and transcript permissions apply. A failed update can be tried on the next
+tick. This schedule never requests another note description.
+
 The "Update graph" button in the Library runs the graph module once. Its store is `<DATA_DIR>/graph` unless `GRAPH_DATA_DIR` in the LaunchAgent's `EnvironmentVariables` names another absolute path. Declare the `extract_graph` job in `models.toml` with its key referenced by a file or the Keychain; a key given by a variable is refused for this button (`key_by_variable`). Set up the store once with the module's commands `prepare`, `owner` and `lake mark-test` right after the server's first start and before any folder is added (`mark-test` marks only a new, empty Lake) ([the graph module's commands](../apps/graph/AGENTS.md#commands); [install.md](install.md), "First start, in order"). The button says in words why it is not offered. A run sends the text of notes to the job's provider. The server stops a run at its own shutdown, and after two hours on the direct route or 240 minutes (then 30 seconds' grace) on the Harness route; pressing again goes on where it stopped.
 
 ### The Harness
@@ -373,7 +396,7 @@ One server can hold several workspaces ([model.md](model.md), "Workspace"). The 
 
 - `<DATA_DIR>/workspaces.json` is the registry, written by the server when the first other workspace is made (from the app or `POST /workspaces`; see [install.md](install.md)). Each workspace besides the default has its directory `<DATA_DIR>/workspaces/<id>/` (mode 700) with the same contents as `DATA_DIR` has: `sync.sqlite`, `lake/`, `watched-folders.json`, `uploads/`, `mdfy-pipeline/`, `search/`, `blobs/`, `graph/` and, once its owner puts one there, its own `models.toml`.
 - `BLOB_DIR` and `GRAPH_DATA_DIR` apply to the default workspace only. Another workspace's blob store and graph store are always inside its directory. The server refuses to start when the default's `BLOB_DIR` or `GRAPH_DATA_DIR` is inside `<DATA_DIR>/workspaces/`.
-- The children of a workspace other than the default get the server's environment without any `MEMORY_OS_*` name except the shared runtime paths (Docling, Whisper, pandoc, the note format). Its own settings are an entry's `settings` in `workspaces.json`, edited by hand while the server is stopped: `MEMORY_OS_DSH_PROFILE`, `MEMORY_OS_DSH_PILOT_CAP_USD`, `MEMORY_OS_DSH_OWNER_DIAGNOSTICS_DAYS`, `MEMORY_OS_MENTION_TYPES_FILE` (an absolute path inside that workspace's directory) and `MEMORY_OS_HARNESS_NOTE_FORMAT`, all string values. A profile needs a pilot cap in the same entry. The values are checked at the start: a cap is a positive number, a profile is not empty, the diagnostics days are 1 to 7, the note format is `1` or `2` and the types file resolves inside the workspace's directory; a bad value stops the start as below. A new workspace has no `models.toml` until its owner writes one at `<data directory>/workspaces/<id>/models.toml`, and nothing of it leaves the Mac until then. Without these settings its descriptions send nothing; its other models come from that file. There is no route for the settings.
+- The children of a workspace other than the default get the server's environment without any `MEMORY_OS_*` name except the shared runtime paths (Docling, Whisper, pandoc, the note format). The optional graph interval is described under “The graph run”. The pipeline settings are an entry's `settings` in `workspaces.json`, edited by hand while the server is stopped: `MEMORY_OS_DSH_PROFILE`, `MEMORY_OS_DSH_PILOT_CAP_USD`, `MEMORY_OS_DSH_OWNER_DIAGNOSTICS_DAYS`, `MEMORY_OS_MENTION_TYPES_FILE` (an absolute path inside that workspace's directory) and `MEMORY_OS_HARNESS_NOTE_FORMAT`, all string values. A profile needs a pilot cap in the same entry. The values are checked at the start: a cap is a positive number, a profile is not empty, the diagnostics days are 1 to 7, the note format is `1` or `2` and the types file resolves inside the workspace's directory; a bad value stops the start as below. A new workspace has no `models.toml` until its owner writes one at `<data directory>/workspaces/<id>/models.toml`, and nothing of it leaves the Mac until then. Without these settings its descriptions send nothing; its other models come from that file. There is no route for the settings.
 - A file that does not follow these rules, or a workspace whose stack fails to build, stops the whole server before it listens, the default workspace included, with `WORKSPACES_INVALID reason=<code> workspace=<id or ->` in the log. To recover, stop the server, then fix what the line names (that workspace's directory or its entry's settings), or remove its entry from `workspaces.json` (its directory stays on disk and is not served), and start again.
 - A browser asking for the page of an ID that is not registered gets the web app's "no such workspace" page with status 404; other callers get a JSON 404.
 - Every workspace's data is under `DATA_DIR` (and the default's `BLOB_DIR` and `GRAPH_DATA_DIR`, if set apart), so a backup of those holds all workspaces, and restoring one restores all. After a restore every browser of every workspace stops syncing until its site data is cleared; move the current folder aside and copy the backup into an empty place.

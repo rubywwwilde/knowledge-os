@@ -10,6 +10,7 @@
 //
 // This file stays free of the server's layers: `PipelineProcess.ts` reads it for every log line.
 import { firstSpaceId } from "@knowledge-os/lake/LakeStore"
+import type { WatchPolicy } from "./KwizProfile.ts"
 import { Context, Fiber } from "effect"
 
 // The default workspace: today's data directory and addresses, adopted in place.
@@ -17,6 +18,7 @@ export const defaultWorkspaceId = "default"
 export const defaultWorkspaceName = "Knowledge OS"
 
 export interface Workspace {
+  readonly checkInput?: WatchPolicy | undefined
   // `default`, or the ID of another workspace: `[a-z0-9-]`, as Workspaces.ts checks.
   readonly id: string
   // What the web app's switcher shows. Never written to the log.

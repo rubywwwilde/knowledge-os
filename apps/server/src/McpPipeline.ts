@@ -115,6 +115,10 @@ const VersionAnswer = Schema.Struct({
   })).annotate({
     description: "Pictures or pages the conversion did not read, by job and reason; present only on ready and ready_base."
   })),
+  descriptionAttempts: Schema.optionalKey(Schema.Struct({ epoch: Schema.Int, count: Schema.Int }).annotate({
+    description: "Counted description starts in the reported service epoch, excluding conversion and released starts. " +
+      "While a restart waits, this is the previous epoch. Absent means unknown. One start may make several model calls."
+  })),
   enrichAgain: Schema.optionalKey(Schema.Boolean.annotate({
     description: "Present, and true, only when the description failed or hit its spend cap and enrich_again can run it again from the stored base."
   })),
@@ -204,6 +208,7 @@ const versionAnswer = (fileId: string, view: VersionView, result: Processing): t
     final: result.final,
     running: result.running === true,
     ...(result.notRead === undefined ? {} : { notRead: result.notRead }),
+    ...(result.descriptionAttempts === undefined ? {} : { descriptionAttempts: result.descriptionAttempts }),
     ...(result.enrichAgain === true ? { enrichAgain: true } : {}),
     // `note` is given exactly when the column says the pipeline holds one, with the column's digest.
     note: result.note && result.noteSha256 !== undefined && service?.note != null
@@ -281,7 +286,7 @@ export const PipelineToolHandlers = PipelineTools.toLayer(Effect.gen(function*()
             ))
           ))
       )
-    if (versions.length !== asked.length) {
+    if (versions.length !== asked.length || versions.some((row, i) => row.contentId !== asked[i]!.contentId)) {
       yield* trace("MCP_PROCESSING_FAILED", { operation_id: operationId, reason: "view_mismatch" }, 10)
       return yield* new ProcessingRefused({
         message: `The server couldn't tell where these versions stand. Operation ${operationId}.`
@@ -314,6 +319,8 @@ export const PipelineToolHandlers = PipelineTools.toLayer(Effect.gen(function*()
           file_id: fileId,
           from: before?.state ?? "none",
           to: result.state,
+          description_epoch: result.descriptionAttempts?.epoch,
+          description_attempts: result.descriptionAttempts?.count,
           why: result.why,
           final: result.final,
           epoch: answer.note?.epoch,

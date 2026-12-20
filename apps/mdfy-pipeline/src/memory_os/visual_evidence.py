@@ -312,7 +312,40 @@ def _printed_lines(item: str) -> list[str]:
     return [line for line in (part.replace("\t", " ").strip() for part in _normalize_lines(item).split("\n")) if line]
 
 
-def complete_text(answer: dict, native_text: str = "", limit: int = MAX_PAGE_ANSWER) -> tuple[dict, int, int]:
+def _unsafe_line(line: str, folded: str, paragraphs: list[str]) -> bool:
+    return any(category(char) in {"Cc", "Cs", "Zl", "Zp"} for char in line) or any(par in folded for par in paragraphs)
+
+
+def _restore_breaks(text: str, listed: list[str], quoted: list[str], quotes: list[str],
+                    paragraphs: list[str], limit: int) -> str:
+    """SPEC-127: insert breaks only for one exact, complete partition of a single joined reading."""
+    body = text.strip()
+    if not body or "\n" in body or "\r" in body or not any(char.isalpha() for char in body):
+        return text
+    partitions = set()
+    for lines in (listed, quoted, listed + quoted):
+        if 2 <= len(lines) <= MAX_LINES and sum(map(len, lines)) == len(body) and "".join(lines) == body:
+            partitions.add(tuple(lines))
+    if len(partitions) != 1:
+        return text
+    lines, = partitions
+    if len(text) + len(lines) - 1 > limit:
+        return text
+    cut = 0
+    for line in lines:
+        if len(re.findall(r"\w", line)) < 3 or _unsafe_line(line, _fold(line), paragraphs):
+            return text
+        if cut:
+            # Every match in this window crosses the cut. Preserve even repeated or overlapping quotes.
+            for quote in quotes:
+                width = len(quote) - 1
+                if body.find(quote, max(0, cut - width), cut + width) >= 0:
+                    return text
+        cut += len(line)
+    return text.replace(body, "\n".join(lines), 1)
+
+
+def complete_text(answer: dict, native_text: str = "", limit: int = MAX_PAGE_ANSWER, *, scan: bool = True) -> tuple[dict, int, int]:
     """SPEC-108, R2: the printed lines the answer lists (`lines`), then the lines of the quotes of its claims and its
     credits, that its `text` lacks are text of the picture that `text` left out; each is added as its own line after the
     text, in that order, once. Comparisons fold typographic variants, case and spacing and match whole words; a line of
@@ -324,13 +357,21 @@ def complete_text(answer: dict, native_text: str = "", limit: int = MAX_PAGE_ANS
     paragraph of 40 or more characters (the reading would repeat native text), one with control characters, a listed
     line past `MAX_LINES` that neither the text, the native text nor an added line holds (each distinct line once, at most
     `MAX_TAIL_CHECKED` compared), and a line past `limit` characters of completed text. Returns the answer without `lines`
-    (the same object when it had none and nothing is added), the number of lines added and the number left out (D2). The
-    caller checks the shape first."""
-    text = answer["text"]
-    body, native = _fold(text), _fold(native_text or "")
-    whole = {_fold(line) for line in [*text.splitlines(), *(native_text or "").splitlines()]}
+    (the same object when it had none and nothing changed), the number of lines added and the number left out (D2).
+    Restored breaks precede recovery and count as neither additions nor losses. The caller checks the shape first."""
     paragraphs = [folded for folded in (_fold(part) for part in re.split(r"\n[^\S\n]*\n", _normalize_lines(native_text or "")))
                   if len(folded) >= 40]
+
+    listed = [line for item in answer.get("lines", ()) for line in _printed_lines(item)]
+    quotes = [record["quote"] for record in (*answer["claims"], *answer["credits"])]
+    quoted = [line for quote in quotes for line in _printed_lines(quote)]
+    text = answer["text"]
+    if scan and not native_text and len(listed) <= MAX_LINES:
+        text = _restore_breaks(text, listed, quoted, quotes, paragraphs, limit)
+    if text != answer["text"]:
+        answer = {**answer, "text": text}
+    body, native = _fold(text), _fold(native_text or "")
+    whole = {_fold(line) for line in [*text.splitlines(), *(native_text or "").splitlines()]}
 
     def short(folded: str) -> bool:
         return len(re.findall(r"\w", folded)) < 3   # a short line ("2", "B4") is present only as a whole line
@@ -343,8 +384,6 @@ def complete_text(answer: dict, native_text: str = "", limit: int = MAX_PAGE_ANS
     def inside(part: str, other: str) -> bool:
         return part == other if short(part) else _holds(other, part)
 
-    listed = [line for item in answer.get("lines", ()) for line in _printed_lines(item)]
-    quoted = [line for record in (*answer["claims"], *answer["credits"]) for line in _printed_lines(record["quote"])]
     left_out = 0
     # Two listed lines are two printed lines: they merge only when they are the same line. A quote's line merges with a
     # line it is inside or that is inside it, since a quote repeats printed text.
@@ -357,7 +396,7 @@ def complete_text(answer: dict, native_text: str = "", limit: int = MAX_PAGE_ANS
         if not folded or present(folded) or any(
                 folded == other or (quote or by_quote) and inside(folded, other) for _, other, by_quote in added):
             continue
-        if any(category(char) in {"Cc", "Cs", "Zl", "Zp"} for char in line) or any(par in folded for par in paragraphs):
+        if _unsafe_line(line, folded, paragraphs):
             left_out += 1
             continue
         held = [index for index, (_, other, by_quote) in enumerate(added) if (quote or by_quote) and inside(other, folded)]

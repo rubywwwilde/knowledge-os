@@ -1,6 +1,6 @@
-// The button that runs the graph module once (SPEC-069, amendment 32): `GraphRun` starts the module's `process` command for the
-// app's own instance, as a person types it in a shell, and reads what the command already prints and logs. The module's code,
-// commands, output line and log are not changed here.
+// One workspace, one slot for manual and scheduled graph updates and the Inbox.
+// Scheduled runs add a local-only constraint to the same staged process command.
+// A status read never starts a run or resets the workspace clock.
 //
 // - One run at a time. The state is one `Ref`: `idle`, `running` (the run in hand) or `closing` (the server is stopping).
 //   `start` judges the availability afresh, then in one `Ref.modify` refuses `already_running` or `host_shutdown`, or takes
@@ -14,7 +14,7 @@
 // - Its stderr is relayed into the server's log through `pipelineStderr` with `graphFields`, which judges a line's fields by key
 //   and value form; the module's log contract (no note text, quote or name in any event) is what lets it. The relayed events
 //   also move the run's phase and its counts.
-// - Its one JSON output line on stdout, read to its end and kept to 256 KiB, gives the counts; the exit status gives the outcome.
+// - Its one JSON output line on stdout, read to its end and kept to 256 KiB, gives the counts; the server reconciles them with the exit and note events.
 //   When the line is lost, the counts come from the relayed `RUN_FINISHED`.
 //
 // - SPEC-101: the run is one of two jobs. `process` is the button's; `apply` is the module's `types apply` for the owner's inbox: the
@@ -26,11 +26,13 @@
 // answer or in the log: only codes, counts, times and identifiers.
 import { Clock, Config, Context, Effect, Layer, MutableRef, Option, Ref, Schema, type Scope } from "effect"
 import { spawn, type ChildProcess } from "node:child_process"
-import { randomBytes } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { realpath, stat } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { graphInterval, scheduleGraph, type GraphTimer } from "./GraphSchedule.ts"
+import { countNames, ProcessEvidence, noteEvent } from "./GraphProcessResult.ts"
 import * as DataDir from "./DataDir.ts"
 import type { ExtractGraphJob } from "./ModelConfigCheck.ts"
 import { GraphJobCheck } from "./Pipeline.ts"
@@ -54,6 +56,7 @@ export type Phase = "starting" | "checking" | "listing" | "processing" | "applyi
 
 /** What a run does: the button's `process`, or the inbox's `types apply` (SPEC-101). */
 export type Job = "process" | "apply"
+type Trigger = "manual" | "scheduled"
 export type ApplyWay = "no_backfill" | "backfill"
 
 /** The apply job's arguments: `preview` the digest the person was shown, `by` and `basis` as the decision records them. */
@@ -73,6 +76,7 @@ export type Route = "direct" | "harness"
 export interface RunningRun {
   readonly operationId: string
   readonly job: Job
+  readonly trigger?: Trigger
   readonly way?: ApplyWay
   readonly route: Route
   readonly startedAt: string
@@ -104,6 +108,7 @@ export interface HarnessFigures {
 export interface LastRun {
   readonly operationId: string
   readonly job: Job
+  readonly trigger?: Trigger
   readonly way?: ApplyWay
   /** A `process` or an apply run that stopped early, as the module's line says (`quota_exhausted`, `harness_key_refused`, ...); `not_started` is in the counts. */
   readonly stopped?: string
@@ -117,6 +122,7 @@ export interface LastRun {
   /** Numbers only; a count the run did not give is absent. */
   readonly counts?: Readonly<Record<string, number>>
   readonly countsFrom?: "line" | "log"
+  readonly skippedReasons?: Readonly<Record<string, number>>
   readonly notDoneReasons?: Readonly<Record<string, number>>
 }
 
@@ -133,6 +139,7 @@ export interface GraphStatus {
 export class GraphRun extends Context.Service<GraphRun, {
   /** Whether the button is offered, the run in hand and the last finished run, from memory and `stat` calls. */
   readonly status: Effect.Effect<GraphStatus>
+  readonly readStatus: (client: "http" | "mcp", operationId: string) => Effect.Effect<GraphStatus>
   /** Starts one run under `operationId` (the button's `process` unless `job` says an apply); fails with `GraphRunRefused` when it does not. */
   readonly start: (operationId: string, job?: StartJob) => Effect.Effect<void, GraphRunRefused>
 }>()("knowledge-os/server/GraphRun") {
@@ -156,7 +163,7 @@ export const settings = Effect.gen(function*() {
   const graphDataDir = yield* Config.String("GRAPH_DATA_DIR").pipe(Config.withDefault(""))
   const workspace = yield* CurrentWorkspace
   return {
-    dataDir: real, graphDataDir, port, pipelineDisabled: disabled, base: workspace.base, env: workspace.env, workspace: workspace.id
+    dataDir: real, graphDataDir, port, pipelineDisabled: disabled || workspace.checkInput !== undefined, base: workspace.base, env: workspace.env, workspace: workspace.id
   } satisfies Partial<GraphRunDeps>
 })
 
@@ -177,6 +184,7 @@ export interface GraphLaunch {
     readonly data: string
     readonly mcp: string
     readonly operationId: string
+    readonly scheduled?: true
     /** The Harness route's cap as written on the command line (`--route harness --spend-cap X`); absent on the direct route. */
     readonly spendCap?: string
   }) => readonly [string, ...Array<string>]
@@ -223,10 +231,11 @@ export const defaultGraphLaunch: GraphLaunch = {
   pythonPath: graphSource.replace(/\/$/, ""),
   // The pipeline's interpreter and locked environment, not synced again (its supervisor syncs at every worker start and the
   // button is offered only while that worker is ready), and no dotenv file loaded by uv.
-  command: ({ data, mcp, operationId, spendCap }) => [
+  command: ({ data, mcp, operationId, spendCap, scheduled }) => [
     "uv", "run", "--locked", "--no-sync", "--no-env-file", "python", "-B", "-m", "kos_graph", "process",
     "--data", data, "--mcp", mcp, "--test-lake", "--all", "--passes", "staged", "--operation-id", operationId, "--log-level", "6",
-    ...(spendCap === undefined ? [] : ["--route", "harness", "--spend-cap", spendCap])
+    ...(spendCap === undefined ? [] : ["--route", "harness", "--spend-cap", spendCap]),
+    ...(scheduled ? ["--scheduled-local"] : [])
   ],
   limitMs: 120 * 60_000,
   graceMs: 10_000,
@@ -353,6 +362,7 @@ const Count = Schema.optionalKey(Schema.Number)
 // Every field is optional: a refused run's line holds only `run_id`, `command`, `outcome`, `reason` and a few others. Fields not
 // named here, each proposal's `name` among them, are not decoded and so are never kept, logged or answered.
 const OutputLine = Schema.Struct({
+  command: Schema.optionalKey(Schema.String), outcome: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
   notes: Count, done: Count, unchanged: Count, skipped: Count, not_done: Count, claims_refused: Count,
   stopped: Schema.optionalKey(Schema.String), not_started: Count, objects_created: Count, aliases_added: Count, claims: Count, refused: Count, assertions_written: Count,
@@ -404,18 +414,12 @@ export function readApplyLine(stdout: string, overflowed: boolean): ReadApply | 
   return { reason: line.reason, counts, stopped: line.stopped !== undefined && reasonCode.test(line.stopped) ? line.stopped : undefined }
 }
 
-/** The counts the module gives, by the name the page and the answer use. */
-const countNames = {
-  notes: "notes", done: "done", unchanged: "unchanged", skipped: "skipped", not_done: "notDone", claims_refused: "claimsRefused",
-  not_started: "notStarted", objects_created: "objectsCreated", aliases_added: "aliasesAdded",
-  claims: "claims", refused: "refused", assertions_written: "assertionsWritten", assertions_known: "assertionsKnown",
-  withdrawn: "withdrawn", proposals_suppressed: "proposalsSuppressed", proposals_existing_type: "proposalsExistingType"
-} as const
-
 const reasonCode = /^[a-z_]{1,40}$/
 const safeReason = (text: string | undefined) => text !== undefined && reasonCode.test(text) ? text : "unknown"
 
 export interface ReadLine {
+  readonly incomplete?: boolean
+  readonly conflicting?: boolean
   readonly reason: string | undefined
   readonly counts: Record<string, number>
   /** Why the run stopped early, when its line says (a reason code). */
@@ -427,7 +431,8 @@ export interface ReadLine {
 /** What the server keeps of the output line, or undefined for a line that is over the limit, not JSON or absent. */
 export function readOutputLine(stdout: string, overflowed: boolean): ReadLine | undefined {
   if (overflowed) return undefined
-  const text = stdout.split("\n").map((part) => part.trim()).filter((part) => part !== "").at(-1)
+  const parts = stdout.split("\n").map((part) => part.trim()).filter((part) => part !== "")
+  const text = parts.pop()
   if (text === undefined) return undefined
   const decoded = decodeLine(text)
   if (Option.isNone(decoded)) return undefined
@@ -446,6 +451,11 @@ export function readOutputLine(stdout: string, overflowed: boolean): ReadLine | 
   }
   return {
     reason: line.reason, counts, harnessCostUsd: line.harness_cost_usd,
+    ...(line.outcome !== undefined && line.outcome !== "done" ? { incomplete: true } : {}),
+    ...((line.command !== undefined && line.command !== "process") || parts.some((part) => {
+      const prior = decodeLine(part)
+      return Option.isSome(prior) && prior.value.notes !== undefined
+    }) ? { conflicting: true } : {}),
     stopped: line.stopped !== undefined && reasonCode.test(line.stopped) ? line.stopped : undefined
   }
 }
@@ -460,6 +470,7 @@ type Machine =
 interface Run {
   readonly operationId: string
   readonly job: StartJob
+  readonly trigger: Trigger
   readonly route: Route
   /** The Harness route's cap in USD, as the command line carries it. */
   readonly spendCap: string | undefined
@@ -482,9 +493,9 @@ interface Run {
   skipped: number
   notDone: number
   enriched: number
+  enrichmentReports: number
   readonly notDoneReasons: Map<string, number>
-  /** The counters of the relayed `RUN_FINISHED`, for a run whose output line was lost. */
-  runFinished: Record<string, number> | undefined
+  readonly evidence: ProcessEvidence
   group: number | undefined
   /** Why this server is stopping the run, once it has begun to. */
   ending: "host_shutdown" | "time_limit" | undefined
@@ -526,6 +537,7 @@ export interface GraphRunDeps {
   /** The `extract_graph` row of the pipeline's last models check and the model names it listed. */
   readonly check: Effect.Effect<{ readonly row: ExtractGraphJob | undefined; readonly models: ReadonlySet<string> }>
   readonly launch?: GraphLaunch
+  readonly timer?: GraphTimer
   /** The server's environment, from which the child's is built. */
   readonly env?: NodeJS.ProcessEnv
   /** At most how often the relay reports the lines it dropped: once a minute unless a test says otherwise. */
@@ -563,7 +575,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
   // The first reason of the list, or undefined when the button is offered, with the route the check row chooses. Judged from memory and
   // `stat` calls, never by spawning.
   const judge = Effect.gen(function*() {
-    const { row } = yield* deps.check
+    const { row, models } = yield* deps.check
     const route = row === undefined ? undefined : routeOf(row)
     const spendCap = route === "harness" ? row?.harness?.appSpendCap : undefined
     const reason = yield* Effect.gen(function*() {
@@ -583,7 +595,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
       if (!(yield* Effect.promise(() => isFile(join(graphDir, "graph.sqlite"))))) return "graph_not_set_up"
       return undefined
     })
-    return { reason, route, spendCap }
+    return { reason, route, spendCap, row, models }
   })
 
   // The answer is logged when the reason, the route or the cap changes, not at every `status`.
@@ -617,6 +629,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
       else if (block === "BACKFILL_SELECTED") advance(run, "backfilling")
       return
     }
+    run.evidence.observe(block, fields)
     if (block === "RUN_STARTED") advance(run, "checking")
     else if (block === "TEST_LAKE_CONFIRMED") advance(run, "listing")
     else if (block === "NOTE_RUN_STARTED") advance(run, "processing")
@@ -625,7 +638,10 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
       if (fields["reason"] === "unchanged" || fields["reason"] === "epoch_updated") run.unchanged += 1
       else run.skipped += 1
     } else if (block === "NOTE_RUN_FINISHED") {
-      if (typeof fields["enriched"] === "number") run.enriched += fields["enriched"]
+      if (typeof fields["enriched"] === "number") {
+        run.enriched += fields["enriched"]
+        run.enrichmentReports += 1
+      }
       if (typeof fields["harness_cost"] === "number") run.harness.costLog += fields["harness_cost"]
       if (fields["result"] === "done") run.done += 1
       else if (fields["result"] === "not_done") {
@@ -651,10 +667,6 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     } else if (block === "HARNESS_REFUSED") {
       const reason = typeof fields["reason"] === "string" && fields["reason"] !== "-" ? fields["reason"] : "unknown"
       run.harness.refused.set(reason, (run.harness.refused.get(reason) ?? 0) + 1)
-    } else if (block === "RUN_FINISHED" && fields["command"] === "process") {
-      const counters: Record<string, number> = {}
-      for (const [name, value] of Object.entries(fields)) if (typeof value === "number") counters[name] = value
-      run.runFinished = counters
     }
   }
 
@@ -689,23 +701,19 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
         default: [outcome, reason] = ["failed", "exited"]
       }
     }
-    // The counts: the output line's, else the relayed `RUN_FINISHED`'s (every integer of the line), cost and proposals unknown.
-    let counts: Record<string, number> | undefined
-    let countsFrom: "line" | "log" | undefined
-    // A run that read no notes (a refused one) has no counts: its line has no `notes`.
-    if (applying) {
-      if (applied !== undefined && Object.keys(applied.counts).length > 0) [counts, countsFrom] = [{ ...applied.counts }, "line"]
-    } else if (line !== undefined && line.counts["notes"] !== undefined) [counts, countsFrom] = [{ ...line.counts }, "line"]
-    else if (run.runFinished?.["notes"] !== undefined) {
-      counts = {}
-      for (const [name, as] of Object.entries(countNames)) {
-        const value = run.runFinished?.[name]
-        if (value !== undefined) counts[as] = value
-      }
-      countsFrom = "log"
+    const processResult = applying ? undefined : run.evidence.finish(line, run, outcome)
+    let counts = processResult?.counts
+    let countsFrom = processResult?.countsFrom
+    const skippedReasons = processResult?.skippedReasons
+    if (processResult !== undefined) {
+      outcome = processResult.outcome
+      reason ??= processResult.reason
+    } else if (applied !== undefined && Object.keys(applied.counts).length > 0) {
+      counts = { ...applied.counts }
+      countsFrom = "line"
     }
     // The sum of the relayed `NOTE_RUN_FINISHED` events' `enriched`, which the output line does not carry.
-    if (!applying && (counts !== undefined || run.enriched > 0)) (counts ??= {})["enriched"] = run.enriched
+    if (!applying && (counts?.notes === run.enrichmentReports || run.enriched > 0)) (counts ??= {})["enriched"] = run.enriched
     const notDoneReasons = Object.fromEntries(run.notDoneReasons)
     // The Harness figures: the cost is the output line's, else the sum of the relayed notes' (to eight places, as the log writes it).
     const harness: HarnessFigures | undefined = run.route !== "harness" || applying ? undefined : {
@@ -715,11 +723,11 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
       costFrom: line?.harnessCostUsd !== undefined ? "line" : "log",
       refused: Object.fromEntries(run.harness.refused)
     }
-    const stoppedEarly = applying ? applied?.stopped : line?.stopped
+    const stoppedEarly = applying ? applied?.stopped : processResult?.stopped
     const result: LastRun = {
       operationId: run.operationId,
       job: run.job.kind,
-      ...(run.job.kind === "apply" ? { way: run.job.way } : {}),
+      ...(run.job.kind === "apply" ? { way: run.job.way } : { trigger: run.trigger }),
       ...(stoppedEarly === undefined ? {} : { stopped: stoppedEarly }),
       route: run.route,
       ...(harness === undefined ? {} : { harness }),
@@ -730,20 +738,24 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
       exitCode: ended.code,
       ...(counts === undefined ? {} : { counts }),
       ...(countsFrom === undefined ? {} : { countsFrom }),
+      ...(skippedReasons === undefined ? {} : { skippedReasons }),
       ...(Object.keys(notDoneReasons).length === 0 ? {} : { notDoneReasons })
     }
     last = result
     MutableRef.update(state.ref, (machine): Machine => machine.tag === "closing" ? { tag: "closing", run: undefined } : { tag: "idle" })
     const ms = finishedAt - run.startedAt
     trace("GRAPH_RUN_FINISHED", {
-      operation_id: run.operationId, job: run.job.kind, outcome, reason: reason ?? "-", exit_code: ended.code, signal: ended.signal, route: run.route,
+      operation_id: run.operationId, job: run.job.kind, trigger: run.trigger, outcome, reason: reason ?? "-", exit_code: ended.code, signal: ended.signal, route: run.route,
       ...(harness === undefined ? {} : { harness_passes: harness.passes, harness_cost: harness.costUsd }),
       ...(run.job.kind === "apply"
         ? {
           way: run.job.way, max_calls: run.job.maxCalls, release: counts?.["release"], fills: counts?.["fillRuns"],
           backfill_requests: counts?.["backfillRequests"], cost_usd: counts?.["costUsd"], stopped: applied?.stopped
         }
-        : Object.fromEntries(Object.entries(counts ?? {}).map(([name, value]) => [name, value]))),
+        : {
+          ...counts, stopped: stoppedEarly, evidence_issue: processResult?.issue,
+          ...Object.fromEntries(Object.entries(skippedReasons ?? {}).map(([code, count]) => [`skipped_${code}`, count]))
+        }),
       counts_from: countsFrom ?? "-", ms
     }, 9)
     if (outcome === "failed" && (reason === "spawn_failed" || reason === "time_limit" || reason === "exited")) {
@@ -787,7 +799,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
         ...where, preview: job.preview, way: job.way, by: job.by, basis: job.basis,
         ...(job.maxCalls === undefined ? {} : { maxCalls: job.maxCalls }), ...(run.spendCap === undefined ? {} : { spendCap: run.spendCap })
       })
-      : launch.command({ ...where, ...(run.spendCap === undefined ? {} : { spendCap: run.spendCap }) })
+      : launch.command({ ...where, ...(run.trigger === "scheduled" ? { scheduled: true } : {}), ...(run.spendCap === undefined ? {} : { spendCap: run.spendCap }) })
     let child: ChildProcess
     try {
       // The Harness route's command gets a pipe it holds open for as long as this server lives (m2.6); the direct route's has none.
@@ -802,14 +814,15 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     const startedNames = run.route === "harness" ? [...names, "KOS_GRAPH_HOST_PIPE"] : names   // the log names the variables given, never a value
     child.stdin?.on("error", () => {})   // the module may end before anything is written: nothing is ever written
     trace("GRAPH_RUN_STARTED", {
-      operation_id: run.operationId, job: run.job.kind,
+      operation_id: run.operationId, job: run.job.kind, trigger: run.trigger,
       ...(run.job.kind === "apply" ? { way: run.job.way, max_calls: run.job.maxCalls } : {}), launcher_pid: child.pid, names: `[${startedNames.join(",")}]`, data: deps.graphDataDir === "" ? "default" : "set",
       route: run.route, ...(run.spendCap === undefined ? {} : { spend_cap: Number(run.spendCap) })
     })
     // A fresh token the child never sees: a line that holds it is dropped, as the pipeline's relay does.
     const relay = pipelineStderr(randomBytes(32).toString("hex"), (fn, block, fields, importance) => {
-      log(fn, block, fields, importance)
-      observe(run, block, fields)
+      const safe = run.job.kind === "process" ? noteEvent(block, fields) : fields
+      log(fn, block, safe, importance)
+      observe(run, block, safe)
     }, models, {
       operationId: run.operationId, classify: graphFields(models), ...(deps.relayEveryMs === undefined ? {} : { everyMs: deps.relayEveryMs })
     })
@@ -850,6 +863,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     })
   }
 
+  let stopSchedule: (() => void) | undefined
   const close = async () => {
     const machine = MutableRef.get(state.ref)
     if (machine.tag === "closing") {
@@ -858,6 +872,8 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     }
     const run = machine.tag === "running" ? machine.run : undefined
     MutableRef.set(state.ref, { tag: "closing", run })
+    stopSchedule?.()
+    trace("GRAPH_SCHEDULE_STOPPED", { trigger: "scheduled", enabled: stopSchedule !== undefined })
     if (run !== undefined) {
       stopRun(run, "host_shutdown")
       await Promise.race([run.settled, delay(run.graceMs + 5_000)])
@@ -877,7 +893,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
   const view = (run: Run): RunningRun => ({
     operationId: run.operationId,
     job: run.job.kind,
-    ...(run.job.kind === "apply" ? { way: run.job.way } : {}),
+    ...(run.job.kind === "apply" ? { way: run.job.way } : { trigger: run.trigger }),
     route: run.route,
     startedAt: new Date(run.startedAt).toISOString(),
     phase: run.phase,
@@ -901,13 +917,12 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     } satisfies GraphStatus
   })
 
-  const refuse = (reason: string, running?: string) => {
-    trace("GRAPH_RUN_REFUSED", { reason, running: running ?? "-" }, 9)
-    return new GraphRunRefused({ reason, ...(running === undefined ? {} : { running }) })
-  }
-
-  const start = Effect.fn("GraphRun.start")(function*(operationId: string, job: StartJob = { kind: "process" }) {
-    trace("GRAPH_RUN_REQUESTED", { operation_id: operationId }, 6)
+  const admit = Effect.fn("GraphRun.start")(function*(operationId: string, job: StartJob, trigger: Trigger) {
+    const refuse = (reason: string, running?: string) => {
+      trace("GRAPH_RUN_REFUSED", { operation_id: operationId, trigger, reason, running: running ?? "-" }, 9)
+      return new GraphRunRefused({ reason, ...(running === undefined ? {} : { running }) })
+    }
+    trace("GRAPH_RUN_REQUESTED", { operation_id: operationId, trigger }, 6)
     // A server that is stopping, and a run in hand, are answered first: neither depends on whether the module could start.
     const before = MutableRef.get(state.ref)
     if (before.tag === "closing") return yield* refuse("host_shutdown")
@@ -915,17 +930,20 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     const judged = yield* judge
     noteAvailability(judged)
     if (judged.reason !== undefined) return yield* refuse(judged.reason)
-    const { models } = yield* deps.check
+    const { row, models } = judged
+    if (trigger === "scheduled" && (judged.route !== "direct" || row?.locality !== "local" || row.egress !== "local" ||
+      (row.layer !== "synthetic" && row.layer !== "owner") || row.key !== "found" ||
+      (row.keySource !== "file" && row.keySource !== "keychain"))) return yield* refuse("scheduled_local_required")
     const route: Route = judged.route ?? "direct"
     const timing = route === "harness" ? (launch.harness ?? harnessTiming) : launch
     let settle: () => void = () => undefined
     const settled = new Promise<void>((resolve) => { settle = resolve })
     const run: Run = {
-      operationId, job, route, graceMs: timing.graceMs,
+      operationId, job, trigger, route, graceMs: timing.graceMs,
       spendCap: route === "harness" && judged.spendCap !== undefined ? spendCapText(judged.spendCap) : undefined,
       harness: { notes: 0, published: 0, passes: 0, drafts: 0, described: 0, unchanged: 0, noOutput: 0, costLog: 0, refused: new Map() },
-      startedAt: yield* Clock.currentTimeMillis, phase: "starting", done: 0, unchanged: 0, skipped: 0, notDone: 0, enriched: 0,
-      notDoneReasons: new Map(), runFinished: undefined, group: undefined, ending: undefined, settled, settle
+      startedAt: yield* Clock.currentTimeMillis, phase: "starting", done: 0, unchanged: 0, skipped: 0, notDone: 0, enriched: 0, enrichmentReports: 0,
+      notDoneReasons: new Map(), evidence: new ProcessEvidence(), group: undefined, ending: undefined, settled, settle
     }
     // The check and the take are one step, and the spawn follows in the same one.
     const refused = yield* Effect.uninterruptible(Effect.gen(function*() {
@@ -939,5 +957,29 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     if (refused !== undefined) return yield* refuse(refused.reason, refused.running)
   })
 
-  return GraphRun.of({ status, start })
+  const start = (operationId: string, job: StartJob = { kind: "process" }) => admit(operationId, job, "manual")
+
+  const schedule = graphInterval(deps.env?.["MEMORY_OS_GRAPH_INTERVAL_MINUTES"], deps.pipelineDisabled)
+  trace("GRAPH_SCHEDULE_CONFIGURED", { trigger: "scheduled", ...schedule })
+  if (schedule.minutes > 0) {
+    const runAdmission = Effect.runPromiseWith(yield* Effect.context<Scope.Scope>())
+    stopSchedule = scheduleGraph(schedule.minutes, async () => {
+      const operationId = randomUUID()
+      trace("GRAPH_SCHEDULE_DUE", { trigger: "scheduled", operation_id: operationId })
+      try {
+        // Accepted and refused operations have their own terminal events in the shared path.
+        await runAdmission(admit(operationId, { kind: "process" }, "scheduled").pipe(Effect.result))
+      } catch {
+        trace("GRAPH_SCHEDULE_FAILED", { trigger: "scheduled", operation_id: operationId, reason: "admission_failed" }, 10)
+      }
+    }, deps.timer)
+  }
+
+  const readStatus = (client: "http" | "mcp", operationId: string) => status.pipe(Effect.tap((answer) =>
+    Effect.sync(() => trace("GRAPH_RUN_STATUS", {
+      operation_id: operationId, client, available: answer.available,
+      running: answer.running?.operationId, last: answer.last?.operationId,
+      running_trigger: answer.running?.trigger, last_trigger: answer.last?.trigger
+    }, 6))))
+  return GraphRun.of({ status, readStatus, start })
 })

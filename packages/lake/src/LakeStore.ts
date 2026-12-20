@@ -13,6 +13,7 @@ import {
   type Adapter,
   computed,
   createStore,
+  EventSequenceNumber,
   type LiveQueryDef,
   type LiveStoreSchema,
   makeShutdownDeferred,
@@ -22,7 +23,7 @@ import {
   StoreInternalsSymbol
 } from "@livestore/livestore"
 import { trace } from "@opentelemetry/api"
-import { Context, Deferred, Effect, Exit, Layer, Schema, Scope } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope } from "effect"
 import { key, zero } from "./Hlc.ts"
 import { type Durability, Lake } from "./Lake.ts"
 import type { Argument, Query } from "./queries/query.ts"
@@ -62,6 +63,20 @@ export const appliedHead = Effect.gen(function*() {
   const store = yield* Store
   const state = yield* store[StoreInternalsSymbol].clientSession.leaderThread.syncState.get
   return state.upstreamHead.global
+})
+
+// A version decision needs the session, its leader and durable sync to agree.
+// A disk acknowledgment alone does not prove that the push has arrived.
+export const historyPosition = Effect.gen(function*() {
+  const session = yield* Effect.serviceOption(Store)
+  const stopped = yield* Effect.serviceOption(StoreStopped)
+  return Effect.gen(function*() {
+    if (Option.isNone(session) || Option.isNone(stopped) || stopped.value.isStopped()) return
+    const store = session.value
+    const leader = yield* store[StoreInternalsSymbol].clientSession.leaderThread.syncState.get
+    const local = EventSequenceNumber.Client.fromString(store.syncStatus().localHead).global
+    if (leader.upstreamHead.global === local) return local
+  })
 })
 
 export class LakeStore extends Context.Service<LakeStore, {

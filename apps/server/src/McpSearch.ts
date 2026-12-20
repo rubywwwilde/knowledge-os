@@ -12,6 +12,8 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { Cause, Clock, Context, Effect, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import { randomUUID } from "node:crypto"
+import { Readback } from "./KwizReadback.ts"
+import { buildWords, Reference, WordDiagnostics } from "./KwizWords.ts"
 import { reduceFileIds } from "./FileTrash.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
 import { Engines, Search, type SearchApi, SearchState, type SearchRequest } from "./Search.ts"
@@ -119,7 +121,7 @@ export type SearchInput = typeof SearchParameters.Type
 
 const Count = Schema.Int
 const ByteRange = Schema.Struct({ offset: Count, bytes: Count })
-const SourceLocation = Schema.Union([
+export const SourceLocation = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("page"), number: Count, sourceRange: ByteRange,
     bbox: Schema.optionalKey(Schema.Struct({
       origin: Schema.Literal("top_left"), unit: Schema.Literal("pt"),
@@ -181,6 +183,7 @@ const Passage = Schema.Struct({
 })
 
 const NoteHit = Schema.Struct({
+  occurrences: Schema.optionalKey(Schema.Array(Reference)),
   contentId: Schema.String.annotate({ description: "The content the note was made from; read_note takes it as contentId." }),
   note: Schema.Struct({ contentId: Schema.String, epoch: Count, bytes: Count }).annotate({
     description: "The note searched: its own content ID (read_note's noteContentId), epoch and size."
@@ -196,6 +199,7 @@ const NoteHit = Schema.Struct({
 const NoteHits = Schema.Array(NoteHit)
 
 export const SearchAnswer = Schema.Struct({
+  words: Schema.optionalKey(WordDiagnostics),
   operationId: Schema.String.annotate({ description: "This call's operation, in the server's log." }),
   search: SearchState.annotate({ description: "Whether the search module is ready. Not ready is an answer: notes is then empty." }),
   index: Schema.Struct({
@@ -273,7 +277,7 @@ const requestOf = (input: SearchInput, filters: SearchRequest["filters"] = input
  * Each call ends in exactly one event of function `McpSearch`, with the channel; no event holds the query, a passage,
  * a file name or an error's message.
  */
-const searchNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: SearchApi) =>
+const searchNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: SearchApi, readback: typeof Readback.Service) =>
 (operationId: string, input: SearchInput, channel: Channel): Effect.Effect<typeof SearchAnswer.Type, SearchFailed> => Effect.gen(function*() {
   const started = yield* clock.currentTimeMillis
   const filters = input.filters ?? {}
@@ -292,6 +296,14 @@ const searchNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
   }
   // The files in the trash are dropped from `filters.fileIds` before the child sees the request (SPEC-094).
   const reduced = reduceFileIds(store, filters)
+  if (readback?.words) {
+    const { answer } = yield* buildWords(readback.catalog, readback.view, operationId, channel, requestOf(input, reduced.filters))
+    yield* trace(answer.index.complete ? "MCP_SEARCH_READ" : "MCP_SEARCH_UNAVAILABLE", {
+      operation_id: operationId, channel, mode: "words", notes: answer.notes.length, complete: answer.index.complete,
+      reason: answer.words?.reason, build_id: answer.words?.buildId, elapsed_ms: (yield* clock.currentTimeMillis) - started
+    }, 9)
+    return answer
+  }
   if (reduced.allTrashed) {
     // Every ID given is in the trash: nothing can match, and the child is not asked (it would read an empty list as no filter).
     const progress = yield* search.progress
@@ -386,7 +398,7 @@ const searchNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
  * Lake copy, the clock and the search module.
  */
 export const makeSearch = Effect.gen(function*() {
-  return searchNotes(yield* LakeStore, yield* Clock.Clock, yield* Search)
+  return searchNotes(yield* LakeStore, yield* Clock.Clock, yield* Search, yield* Readback)
 })
 
 export const SearchToolHandlers = SearchTools.toLayer(Effect.gen(function*() {

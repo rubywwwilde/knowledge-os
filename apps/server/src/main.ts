@@ -1,6 +1,7 @@
 import { NodeHttpServer, NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Config, Layer } from "effect"
+import { Config, Effect, Layer } from "effect"
 import { createServer } from "node:http"
+import { setup } from "./KwizSetup.ts"
 import * as Workspaces from "./Workspaces.ts"
 
 // The server: every workspace of the registry built as its own stack (Workspaces.ts, SPEC-102), the default one on the
@@ -8,7 +9,7 @@ import * as Workspaces from "./Workspaces.ts"
 //
 // The listener is built only once every workspace's Lake has booted. The other way round, a request that came in while a
 // Lake booted was accepted and never answered.
-const ServerLive = Workspaces.serve(
+const ServerLive = Layer.unwrap(Effect.map(setup(process.env), (checkInput) => Workspaces.serve(
   Workspaces.app,
   NodeHttpServer.layerConfig(createServer, {
     // Only this machine can connect: there is no authentication yet.
@@ -18,7 +19,14 @@ const ServerLive = Workspaces.serve(
     // (the button that runs the graph, SPEC-069), `/workspaces` and the same under `/w/<id>/` reads the same PORT
     // (apps/web/vite.config.ts).
     port: Config.Port("PORT").pipe(Config.withDefault(8100))
-  })
-).pipe(Layer.provide(NodeServices.layer))
+  }),
+  checkInput
+))).pipe(Layer.provide(NodeServices.layer))
 
-Layer.launch(ServerLive).pipe(NodeRuntime.runMain)
+Layer.launch(ServerLive).pipe(
+  // The default reporter would include the source path in the error stack.
+  Effect.mapError((error) => error instanceof Workspaces.WorkspacesInvalid && error.reason === "profile_required"
+    ? "Profile setup refused"
+    : error),
+  NodeRuntime.runMain
+)

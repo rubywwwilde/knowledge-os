@@ -102,6 +102,26 @@ describe("Files", () => {
       assert.strictEqual((yield* fileOf(file.id))?.path, "notes.md")
     })))
 
+  it.live("distinguishes a return to the same bytes from unchanged bytes on each holder", () =>
+    inMemory(Effect.gen(function*() {
+      const file = yield* Files.record({ name: "a.txt", version: version("a") })
+      const copy = yield* Files.record({ name: "b.txt", version: version("a") })
+      const store = yield* LakeStore
+      const stamp = (id: string) => store.run(Queries.fileVersionAt, id, version("a").contentId)
+      const initial = stamp(file.id)
+      const other = stamp(copy.id)
+      assert.isDefined(initial)
+      assert.isDefined(other)
+      yield* unchanged(Files.newVersion({ id: file.id, version: version("a") }))
+      assert.strictEqual(stamp(file.id), initial)
+      yield* Files.newVersion({ id: file.id, version: version("b") })
+      assert.isUndefined(stamp(file.id))
+      yield* Files.newVersion({ id: file.id, version: version("a") })
+      assert.isDefined(stamp(file.id))
+      assert.notStrictEqual(stamp(file.id), initial)
+      assert.strictEqual(stamp(copy.id), other)
+    })))
+
   it.live("a file's media type follows its name, and no version starts when the name changes", () =>
     inMemory(Effect.gen(function*() {
       const folder = yield* watched()

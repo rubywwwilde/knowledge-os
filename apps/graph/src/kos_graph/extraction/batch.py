@@ -343,6 +343,17 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
         subject = endpoint(ikey(item))
         if subject is None or subject == mention_target or item["object_id"] == meeting_object:
             continue
+        if item["type"] == "product" or getattr(view, "registry", None) and view.registry.is_a(item["type"], "product"):
+            product = index.get(item["object_id"])
+            # Validate each offered source before de-duplication. A fresh
+            # alias from this very proposal is not an independent witness.
+            forms = product.strong_forms() if product.lake_id else [product.name]
+            text = " ".join(quotes.plain(quotes.decoded_text(_item_passage(item)[2])).casefold().split())
+            if not any(re.search(r"(?<![\w-])" + re.escape(" ".join(form.casefold().split())) + r"(?![\w-])", text)
+                       for form in forms if form.strip()):
+                log.event(7, "evidence", "CLAIM_WITHHELD", run=draft.get("run"), reason="product_not_named",
+                          **{"from": (item.get("byte_range") or [0])[0]})
+                continue
         marker = tuple(sorted(subject.items()))
         if marker in seen_subjects:
             continue

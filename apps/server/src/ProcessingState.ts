@@ -4,7 +4,7 @@
 //
 // The words a person reads for each state (labels, tooltips) belong to the web app. Here a state is
 // one of a closed list, with the reason code that explains it.
-import type { Availability, JobNotRun, NoteRead, ServiceView, VersionView } from "./PipelineView.ts"
+import { needsConversionRestart, type Availability, type JobNotRun, type NoteRead, type ServiceView, type VersionView } from "./PipelineView.ts"
 
 export const states = [
   "queued",
@@ -38,6 +38,8 @@ export type Processing = {
   // SPEC-114, S1: present (true) only on a final version whose last enrichment failed on the model's side, on its time, spend or
   // an error of ours, or hit the spend cap: the description can be run again from the stored base.
   readonly enrichAgain?: true
+  // Unreleased description starts in the observed service epoch, including a measured zero.
+  readonly descriptionAttempts?: { readonly epoch: number; readonly count: number }
   // Present (true) with `enrichAgain` on a capped description of a recording: its capped note is kept, not replaced by the plain base.
   readonly media?: true
 }
@@ -100,7 +102,8 @@ export const processingOf = (
   }
   // A pipeline switched off on this server never starts again by itself, so a version it dropped will not be
   // picked up at the next worker start: the person sees that, not a drop with no start to undo it (SPEC-051, U2).
-  if (handOff.kind === "dropped" && availability.state === "down" && availability.reason === "disabled") {
+  if (handOff.kind === "dropped" && availability.state === "down" &&
+      (availability.reason === "disabled" || needsConversionRestart(availability))) {
     return of(id, "unavailable", false, unavailableBecause(availability))
   }
   // An unknown version whose read failed goes on to the failure lines: the pipeline's state, then the failure.
@@ -131,7 +134,11 @@ export const processingOf = (
   }
   if (service === undefined) return unexpected(id)
   const answer = fromService(id, service, view.askedAgain === "describe")
-  return handingOver && answer.final ? of(id, "queued", false, "host_queue") : answer
+  if (handingOver && answer.final) return of(id, "queued", false, "host_queue")
+  // When a request is queued behind other work the row still belongs to the earlier epoch.
+  // Keep that identity intact. Never invent a zero from a placeholder, note read or missing row.
+  if (service.itemId === null || !service.attempts || answer.state === "unavailable") return answer
+  return { ...answer, descriptionAttempts: { epoch: service.epoch, count: service.attempts.describe } }
 }
 
 // A state the mapping doesn't know may be a step the service has added: it is asked again, not frozen.
@@ -175,12 +182,12 @@ const fromService = (id: string, s: Known, askedAgain: boolean): Processing => {
     // SPEC-095 part I-3: a description that may not be in the file's language is ready too, and the page says so.
     const why = describe.reason === "described_capped" || describe.reason === "described_language_remark" ? describe.reason : undefined
     const ready = of(id, "ready", s.final, why, s)
-    return s.final && describe.reason === "described_capped" ? { ...ready, enrichAgain: true, ...(s.kind === "media" ? { media: true as const } : {}) } : ready
+    return s.final && s.note !== null && describe.reason === "described_capped" ? { ...ready, enrichAgain: true, ...(s.kind === "media" ? { media: true as const } : {}) } : ready
   }
   if (describe.state === "skipped" || describe.state === "failed") {
     const base = of(id, "ready_base", s.final, describe.reason, s)
     // Offered by the reason (SPEC-114, S1): the listed ones are failures; the skips' reasons are not in the list.
-    return s.final && describe.reason !== undefined && enrichAgainReasons.has(describe.reason)
+    return s.final && s.note !== null && describe.state === "failed" && describe.reason !== undefined && enrichAgainReasons.has(describe.reason)
       ? { ...base, enrichAgain: true }
       : base
   }

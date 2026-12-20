@@ -6,17 +6,19 @@ object it picked are one individual, and checks that a "same" comes with a quote
 decides again with the confirmed picks (`matching.decide(confirmed=...)`). A request that fails, an answer that fails the check and a
 "same" with no quote found all leave revision 1's outcome (the pick refused, a new object with a pair).
 
-No word list, no branch by type or by language. No log line holds a form, a quote, a name or a label.
+Cross-source person decisions also require independent identification in both passages. No log line holds a form, a quote, a name or a label.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 
 from kos_graph import log
-from kos_graph.extraction import egress as egress_mod, model as model_mod, persist, prompt as prompt_mod, quotes
+from kos_graph.extraction import egress as egress_mod, model as model_mod, persist, prompt as prompt_mod, quotes, scriptguard
 from kos_graph.extraction.draft import MAX_QUOTE
+from kos_graph.extraction.normalize import keys_of, spelling_variant
 
 SECOND_LOOK_MAX_PAIRS = 20
 MAX_PASSAGES = 2
@@ -26,7 +28,7 @@ NO_PASSAGE = "(no passage)"
 VERSION_FLOOR = {2: (2, 5), 3: (3, 5)}      # the first version of each major part whose `model` picks passed the merge guard (revision 4: a hint form is no evidence)
 
 # the reasons of an unconfirmed pair and the outcomes, as the draft keeps them
-REASONS = ("not_same", "no_quote", "quote_too_long", "quote_not_found", "not_answered", "answer_invalid", "call_failed", "no_answer")
+REASONS = ("identity_uncertain", "not_same", "no_quote", "quote_too_long", "quote_not_found", "not_answered", "answer_invalid", "call_failed", "no_answer")
 
 
 def version_passes(version) -> bool:
@@ -206,7 +208,7 @@ def look(params, *, run, read, content_id: str, refusals: list, items: dict, ind
     an answer or a live pass, and the answer's check. `refusals` is round 1's list of `(item key, known object ID)`; `items` maps an item
     key to its item; `judged` is the egress answer's `also` (None when no egress question was asked: every passage is allowed), `listed`
     says whether the scope is `listed` (the known object's name and aliases are then filtered as the candidate block's are). Raises
-    `model_mod.QuotaExhausted` (the caller ends the note run); any other failed call makes every pair `call_failed`.
+    `QuotaExhausted` or `ScheduledRouteRefused` to end the note run. Other failed calls make every pair `call_failed`.
     Revision 4: `labels` maps the run's labels to object IDs (the candidate block's, or a backfill's `known` block): a pair is shown under
     the label of the object asked about, and an object with none is `not_shown`, except a spelling variant's, shown under a label minted for this look; with None the item's `match` is the label. `causes` is
     round 1's `(item key, object ID) -> cause`."""
@@ -217,6 +219,7 @@ def look(params, *, run, read, content_id: str, refusals: list, items: dict, ind
     counted: set = set()
     minted: dict = {}
     blocks = []
+    people = {}
     for n, (ident, object_id) in enumerate(refusals):
         item = items[ident]
         known = index.get(object_id)
@@ -236,6 +239,9 @@ def look(params, *, run, read, content_id: str, refusals: list, items: dict, ind
         out.passages_shown += len(texts)
         out.objects_without_passage += 0 if texts else 1
         pair = Pair(f"P{len(out.pairs) + 1}", ident, object_id, item, cause=out.causes.get((ident, object_id)))
+        if (not known.owner and scriptguard.is_person(getattr(params, "registry", None), known.type_key)
+                and index.made_by_content(object_id) != content_id):
+            people[pair.id] = known, texts
         out.pairs.append(pair)
         blocks.append(_render(pair.id, item, label, known, texts))
     out.text = "\n\n".join(blocks)
@@ -259,21 +265,65 @@ def look(params, *, run, read, content_id: str, refusals: list, items: dict, ind
         source.run, source.eligible_sha256 = run, read.eligible.sha256
     try:
         record = model_mod.ask_once(source, number, rendered, stage=STAGE, system_line=prompt_mod.SYSTEM_LINES[STAGE])
-    except model_mod.QuotaExhausted:
+    except (model_mod.QuotaExhausted, model_mod.ScheduledRouteRefused):
         raise
     except model_mod.ModelUnavailable as error:        # a 403, a timeout after the transport's retries, an unreachable host
         out.calls = list(getattr(error, "calls", []))
         for p in out.pairs:
             p.outcome, p.reason = "refused", "call_failed"
         return out
-    out.calls = [record]
+    out.calls = record.sends()
     if record.finish == "length":              # amendment 31: a truncated answer is an invalid whole answer; not asked again
         record.rejection = "answer_truncated"
         for p in out.pairs:
             p.outcome, p.reason = "refused", "answer_invalid"
         return out
     check_answer(record.answer_text, out.pairs, read)
+    # Apply before either consumer (ordinary extraction or backfill) can restore a pick.
+    for pair in out.pairs:
+        if pair.confirmed and pair.id in people:
+            known, texts = people[pair.id]
+            if not _identified(pair, known, texts, index, getattr(params, "registry", None)):
+                pair.confirmed, pair.outcome, pair.reason = False, "refused", "identity_uncertain"
     return out
+
+
+def _identified(pair, known, texts, index, registry):
+    """A shared, distinctive full form must occur in the cited item and the
+    known object's independently allowed evidence. Hints are never proof."""
+    def words(s):
+        return _collapse(quotes.plain(quotes.decoded_text(s))).casefold()
+
+    # Also accept a longer quote explicitly identifying the item, when
+    # the quote finder verifies containment at this occurrence.
+    lo, hi = pair.found.byte_range
+    start, end = pair.item["byte_range"]
+    if not (start <= lo < hi <= end or lo <= start < end <= hi):
+        return False
+    for form in known.strong_forms():
+        name = words(form)
+        if len({w for w in name.split() if sum(c.isalpha() for c in w) > 1}) < 2:
+            continue
+        matches = re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)").search
+        given = words(pair.item["name"])
+        passage = words(pair.found.text or pair.quote)
+        # A nearby mention of the person in an unrelated sentence is
+        # insufficient. Require either the full item name or an explicit
+        # introduction of its short name or role next to the full form.
+        introduced = re.search(r"(?<!\w)" + re.escape(name) + r"\s*[(—,:-]\s*" + re.escape(given) + r"(?!\w)", passage)
+        if not any(matches(words(t)) for t in texts) or index.strong_hits(known.type_key, form) != [known.object_id]:
+            continue
+        if matches(passage) and (name == given or introduced):
+            return True
+        # Preserve the existing full-name spelling variant rule, requiring
+        # the spelling in each passage and only one compatible identity.
+        if (pair.cause == "spelling_variant" and registry and len(given.split()) >= 2
+                and re.search(r"(?<!\w)" + re.escape(given) + r"(?!\w)", passage)):
+            latin = keys_of(given)[1]
+            hits = {person.object_id for person in index.persons(registry) if not person.owner
+                    and any(spelling_variant(latin, keys_of(f)[1]) for f in person.forms)}
+            return hits == {known.object_id}
+    return False
 
 
 def _collapse(text: str) -> str:
@@ -334,7 +384,8 @@ def finish(looked: Looked, items: dict, decisions: dict, refusals2: list, *, run
               not_same=tally["not_same"], no_quote=tally["no_quote"], quote_not_found=tally["quote_not_found"],
               not_answered=tally["not_answered"], answer_invalid=tally["answer_invalid"], call_failed=tally["call_failed"],
               cost=model_mod.cost_text(t["cost"], t["cost_unknown"], t["calls"]), quote_too_long=tally["quote_too_long"],
-              no_answer=tally["no_answer"], unused=tally["unused"])
+              no_answer=tally["no_answer"], unused=tally["unused"],
+              positive=sum(p.same is True for p in looked.pairs), identity_uncertain=tally["identity_uncertain"])
     counts = {"second_look_asked": asked, "second_look_same": same, "second_look_refused": asked - same}
     stat = {**model_mod.pass_stat(looked.calls), "pairs": asked, "same": same} if asked else None
     return counts, stat

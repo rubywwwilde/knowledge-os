@@ -12,9 +12,8 @@ export class Caller extends Context.Service<Caller, {
   // The ID of the person the change is made by or for. An agent acting for a
   // person gives that person.
   readonly person: string
-  // The ID of the run the change is part of, shared by every operation of that run. For now only
-  // the channel "folder" has runs: one run is one pass of the folder watch over the watched
-  // folder. Null for "ui" and "mcp".
+  // One pass of a folder watch, or a keyed upload's versioned receipt tag
+  // on the server UI channel. Null for other operations.
   readonly run: string | null
 }>()("knowledge-os/lake/Caller") {}
 

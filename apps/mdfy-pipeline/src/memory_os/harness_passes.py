@@ -16,6 +16,7 @@ from bisect import bisect_right
 from time import monotonic
 
 from . import harness_enrich, harness_sections, harness_validation, harness_worker
+from .tool_inventory import BLOCKS, fingerprint
 from .harness_broker import PASS_LIMIT_MAX, PASSES_MAX_MESSAGES, PASSES_MAX_REQUESTS, PASSES_REQUEST_MAX_BYTES
 from .harness_note_reader import MODEL_BANNED
 from .harness_validation import (
@@ -1210,7 +1211,16 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
         keeper.put("prompt.txt", prompt)
         for name, data in extra.items():
             keeper.put(name, data)
-        trace(8, "HARNESS_PASS_STARTED", harness_attempt=number, mode=mode, ceiling_left_usd=harness_enrich._money(ceiling),
+        digest = sha256()
+
+        def scoped(block, **facts):
+            if block in BLOCKS:
+                fingerprint(digest, block, facts)
+            if block == "HARNESS_PASS_ENDED":
+                facts["progress_sha256"] = digest.hexdigest()
+            trace(8, block, **facts)
+
+        scoped("HARNESS_PASS_STARTED", harness_attempt=number, mode=mode, ceiling_left_usd=harness_enrich._money(ceiling),
               cap_left_usd=harness_enrich._money(cap_left), seconds_left=int(left), class_contract_sha256=CLASS_CONTRACT_SHA256)
         cost, invalid, report = [0.], [None], {}
 
@@ -1219,7 +1229,7 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
                 cost[0] += harness_enrich._cost(facts)
             if name == "harness_proposal_invalid":
                 invalid[0] = facts.get("check")
-            trace(8, name.upper(), harness_attempt=number, **facts)
+            scoped(name.upper(), harness_attempt=number, **facts)
 
         outcome, reason, changed = "no_output", "-", "absent" if review else "-"
         checked = markdown = None
@@ -1315,7 +1325,7 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
             uncertain = int(bool(report.get("uncertain")))
             booked = report.get("booked")
             described += cost[0] if booked is None else booked     # E1: the pass's booking, which the ceiling also holds
-            trace(8, "HARNESS_PASS_ENDED", harness_attempt=number, outcome=outcome, reason=reason, changed=changed,
+            scoped("HARNESS_PASS_ENDED", harness_attempt=number, outcome=outcome, reason=reason, changed=changed,
                   uncertain=uncertain, budget_permanent=int(bool(report.get("budget_permanent"))),
                   settled_usd=harness_enrich._money(cost[0]))
             keeper.close(number)

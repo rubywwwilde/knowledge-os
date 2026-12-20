@@ -220,17 +220,36 @@ test("a click expands, filters and the date range narrow the view, and the layou
   await drawn(page, total)
   await stopped(page)
   const whole = (await counts(page))!
-  // Filters: Person off removes every Person and its edges, on restores them.
+  // Geometry determines which node is easy to click, never its type.
   const persons = world.expected.candidatesByType["Person"]!
-  org = (await roomiest(page))[0]!
-  await clickNode(page, org)
-  await expect.poll(() => selected(page)).toBe(org)
-  await check(page, "Person", false)
-  await drawn(page, total - persons)
-  expect((await counts(page))!.edges).toBeLessThan(whole.edges)
-  expect(await selected(page)).toBe(org)
-  await check(page, "Person", true)
-  await expect.poll(() => counts(page)).toEqual(whole)
+  const ops = world.stages.flat()
+  const types = new Map(ops.filter((op) => op.op === "type").map((op) => [op.key, op.name]))
+  const byId = new Map<string, string>()
+  for (const op of ops) {
+    if (op.op === "object" && ids.has(op.key)) byId.set(ids.get(op.key)!, types.get(op.type)!)
+  }
+  const details = page.getByRole("complementary", { name: "Details" })
+  for (const personSelected of [true, false]) {
+    await test.step(personSelected ? "Keep the selected Person" : "Hide all Persons with another type selected", async () => {
+      await stopped(page)
+      const chosen = (await roomiest(page)).find((id) => byId.has(id) && (byId.get(id) === "Person") === personSelected)
+      expect(chosen).toBeDefined()
+      const id = chosen!
+      await clickNode(page, id)
+      await expect.poll(() => selected(page)).toBe(id)
+      await expect(details.locator(".gv-type")).toHaveText(byId.get(id)!)
+      await check(page, "Person", false)
+      await drawn(page, total - persons + (personSelected ? 1 : 0))
+      expect((await counts(page))!.edges).toBeLessThan(whole.edges)
+      expect(await selected(page)).toBe(id)
+      const visible = await page.evaluate(() => (window as any).__kosGraphView.nodeIds() as Array<string>)
+      expect(visible).toContain(id)
+      expect(visible.filter((key) => byId.get(key) === "Person")).toEqual(personSelected ? [id] : [])
+      await check(page, "Person", true)
+      await expect.poll(() => counts(page)).toEqual(whole)
+      expect(await selected(page)).toBe(id)
+    })
+  }
   // Member of off removes exactly its edges.
   await check(page, "Member of", false)
   await expect.poll(async () => (await counts(page))!.edges).toBe(whole.edges - world.expected.relationEdgesByLink["Member of"]!)

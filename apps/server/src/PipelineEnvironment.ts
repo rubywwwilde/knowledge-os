@@ -30,7 +30,8 @@ const excludedUvNames = new Set(["UV_ENV_FILE", "UV_PROJECT_ENVIRONMENT"])
 const isUvSetting = (name: string) =>
   name.startsWith("UV_") && !excludedUvNames.has(name) && !name.startsWith("UV_PUBLISH_") && !/PASSWORD|TOKEN/.test(name)
 // The door token is the host's to set for `serve`, never a value taken from the host's own environment.
-const isPipelineSetting = (name: string) => name.startsWith("MEMORY_OS_") && name !== "MEMORY_OS_DOOR_TOKEN"
+const isPipelineSetting = (name: string) => name.startsWith("MEMORY_OS_") && name !== "MEMORY_OS_DOOR_TOKEN" &&
+  name !== "MEMORY_OS_GRAPH_INTERVAL_MINUTES"
 
 /** The base alone: where programs and the home are, the user, the temporary folder and the locale. Nothing else of the host's. */
 export function baseEnvironment(source: NodeJS.ProcessEnv): Record<string, string> {

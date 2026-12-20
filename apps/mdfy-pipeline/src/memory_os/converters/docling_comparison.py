@@ -307,6 +307,9 @@ def render(items, directory_name, *, office_blocks=None):
         record = {"id": key, "kind": kind, "location": location, "start_byte": offset,
                   "end_byte": offset + len(block.encode("utf-8")),
                   "headings": [value for _, value in stack]}
+        if item.get("contributors"):
+            from .scan_merge import source_spans
+            record["location"] = dict(location, source_spans=source_spans(item["contributors"], text, offset))
         if kind == "table":
             record["rows"] = item["rows"]
         if item.get("supplement") is True:
@@ -1039,10 +1042,11 @@ def prepare_office(
             else None
         )
         scan_facts = {}
+        decisions = {}
         try:
             local = granite.read() if granite is not None else None
             before = items
-            items, replaced, scan_facts = office.keep_one_reading(before, kind, admission, local)
+            items, replaced, scan_facts = office.keep_one_reading(before, kind, admission, local, readings=readings, decisions=decisions)
             try:
                 body, records, assets = office.render_office(
                     items, kind, admission, readings, directory
@@ -1053,7 +1057,7 @@ def prepare_office(
                 # A defect the validation missed: render again without any Granite item, and go on (part 3 step 7).
                 granite.fail("granite_reply_invalid")
                 local = {}
-                items, replaced, scan_facts = office.keep_one_reading(before, kind, admission, local)
+                items, replaced, scan_facts = office.keep_one_reading(before, kind, admission, local, readings=readings, decisions=decisions)
                 body, records, assets = office.render_office(
                     items, kind, admission, readings, directory
                 )
@@ -1067,6 +1071,15 @@ def prepare_office(
                 trace(8, "DOCLING_SCAN_OCR_DROPPED", **scan_facts)
         # SPEC-117 parts 2 and 4, once per conversion, after the last `keep_one_reading`: the locations become the
         # original's, and the unread crops are counted (a scan whose page has no text is counted `no_ocr`).
+        if scan_facts:
+            from . import scan_merge
+            for scan in office.scans_by_number(items).values():
+                page = scan["location"]["page"]
+                if page in decisions:
+                    trace(8, "SCAN_RECONCILED", page=page, **decisions[page])
+                else:
+                    scan_merge.trace_single(trace, [i for i in items if i["location"].get("page") == page],
+                                            "page", page, page in (local or {}))
         office.to_original_points(admission, records, reply["metrics"])
         note_unread_crops(
             trial, kind, unread, office.scans_without_text(items, admission) if kind == "pdf" else frozenset()
@@ -1142,6 +1155,8 @@ def prepare_office(
         page_of = {item["id"]: item["location"].get("page") for item in before}
         page_of.update({ref: page for page, reading in (local or {}).items() for ref in reading.ids})
         proposals = granite_route.rewrite_proposals(proposals, replaced, local or {}, page_of)
+    from .scan_merge import remap
+    proposals = remap(records, proposals)
     chunks = None
     reason = None
     try:
@@ -1197,6 +1212,8 @@ def prepare_office(
             "pruned": admission.pruned,
         },
     }
+    if scan_facts:
+        report["scan_merge"] = 1
     if granite is not None and (granite.pages or granite.kept_ocr or granite.worked):
         report["office"]["granite"] = granite.receipt("pages")
     encoded = json.dumps(report, ensure_ascii=False, allow_nan=False).encode()

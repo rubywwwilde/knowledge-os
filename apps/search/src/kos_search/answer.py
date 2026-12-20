@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from kos_search import log
+from kos_search import claim_evidence, log
 from kos_search.graph import GraphOutcome, GraphReader, empty_graph, select_by_code, select_facts
 from kos_search.jobs import (DEFAULT_SETTLED_COST, REFUSAL, SESSION_HEADER_FORM, USAGE_PATH_FORM, CloudJob, Job, Outcome, Secret, Timing,
                              _strings, format_number, rotated_routing)
@@ -29,7 +29,7 @@ from kos_search.rank import TEXT_CHARS, Malformed, check_request, log_entry
 from kos_search.spend import Ledger, today
 from kos_search.textproc import query_stems, stems_of
 
-PROMPT_VERSION = "a8"
+PROMPT_VERSION = "a9"
 ROUTE_VERSION = "r1"
 CHECK_VERSION = "c2"
 KINDS = ("decision", "commitment", "date", "sum", "assignee", "attribution")
@@ -65,6 +65,7 @@ Rules:
 - When a later message or note corrects or replaces an earlier one (a new date, a new price, a correction), give the later value as the present one; give the earlier value only when the question asks about the change or the past, and then say that it was replaced.
 - Say who said, wrote, proposed or decided what you state, as the passage names the speaker. In a conversation with an AI assistant (a speaker such as Claude, ChatGPT or Grok), the assistant's words are its advice, not the user's own rule, decision or words; the user's own words are those of the other side of the conversation.
 - Words of a passage in another script than the question's (a name, a time, a figure) may stand only inside double quotation marks, copied exactly.
+- Copy every quotation exactly as one continuous span from a cited passage, including names and headings even in the same script or language. Keep independent facts in separate statements.
 - Give each fact once. When several passages say the same thing, write one statement citing all of them.
 - A passage whose header ends with `part` continues in the note; do not say that the rest of it is missing.
 - Tag each statement in `kinds`: `decision` (something was decided, approved, rejected or postponed), `commitment` (someone promised, agreed or must do something), `date`, `sum` (money, a price, a share), `assignee` (who does or answers for something), `attribution` (who said, proposed or wrote something); an empty list when none fits.
@@ -106,7 +107,7 @@ def other_script(passages: list[dict], script: str | None) -> bool:
 
 
 def system_prompt(links: bool = False, script: str | None = None, other: bool = True) -> str:
-    """a8 (SPEC-106 Amendment 7; a7 plus a6's count line, "2 to 5 short statements"): the rules with the language rule; the link rules stand only when the block of links is sent; the quoting rule stands
+    """a9 adds the universal quotation rule to a8 (SPEC-106 Amendment 7; a7 plus a6's count line, "2 to 5 short statements"): the rules with the language rule; the link rules stand only when the block of links is sent; the quoting rule stands
     unless the question has a script and no passage is in another; the script instruction is the last line."""
     instruction = script_instruction(script, other)
     head = PROMPT_HEAD if (other or not script) else PROMPT_HEAD.replace(QUOTE_RULE, "")
@@ -459,7 +460,7 @@ def passages_of(result: dict, transcripts: bool) -> tuple[list[dict], int]:
                    "unitId": unit["unitId"], "anchor": unit.get("anchor"), "range": unit["range"],
                    "fileIds": list(note.get("fileIds") or []), "kind": note.get("kind") or "unknown",
                    "topic": note.get("topic"), "origin": "search", "objects": [], "author": None}
-        for key in ("page", "time", "slide", "sheet"):
+        for key in ("page", "time", "slide", "sheet", "locations", "sourceRange"):
             if key in unit:
                 passage[key] = unit[key]
         passage.update(context=unit["context"], text=unit["text"], truncated=bool(unit["truncated"]))
@@ -744,7 +745,7 @@ def tagged(text: str, kinds: list[str]) -> list[str]:
     return out
 
 
-def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = None, meaning=None) -> dict:
+def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = None, meaning=None, evidence=None, diagnostics=None) -> dict:
     """The model's answer against the passages sent: the kept statements, `missing`, the counts by reason, and the state.
 
     `facts` maps the number of each link sent to its passage's number. `meaning(kept)`, when given, is the meaning check
@@ -759,14 +760,17 @@ def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = N
     kept: list[dict] = []
     removed = {"uncited": 0, "passage": 0, "quote": 0, "fact": 0, "markup": 0, "long": 0, "meaning": 0}
     quotes = found = chars = uncited_facts = 0
-    for statement in parsed["statements"]:
+    failures = {}
+    for ordinal, statement in enumerate(parsed["statements"], 1):
         text = html.unescape(statement["text"])
         cites = statement["cites"]
         listed = statement.get("facts", []) if facts else []
         if not cites:
+            failures[ordinal] = ("citation", "uncited")
             removed["uncited"] += 1
             continue
         if len(set(cites)) != len(cites) or any(not 1 <= c <= count for c in cites):
+            failures[ordinal] = ("citation", "passage")
             removed["passage"] += 1
             continue
         missing_quote, own = False, 0
@@ -781,15 +785,23 @@ def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = N
                 missing_quote = True
         found += own
         if missing_quote:
+            failures[ordinal] = ("citation", "quote")
             removed["quote"] += 1
             continue
         if len(set(listed)) != len(listed) or any(number not in facts for number in listed):
+            failures[ordinal] = ("citation", "fact")
+            removed["fact"] += 1
+            continue
+        if evidence and not claim_evidence.supported_citations(text, listed, cites, evidence, forms):
+            failures[ordinal] = ("citation", "fact")
             removed["fact"] += 1
             continue
         if MARKUP.search(text):
+            failures[ordinal] = ("citation", "markup")
             removed["markup"] += 1
             continue
         if len(text) > STATEMENT_CHARS or len(kept) >= MAX_STATEMENTS or chars + len(text) > ANSWER_CHARS:
+            failures[ordinal] = ("citation", "long")
             removed["long"] += 1
             continue
         uncited_facts += sum(1 for number in listed if facts[number] not in cites)
@@ -813,18 +825,26 @@ def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = N
     shown = " ".join(without_quotes(s["text"]) for s in kept) + " " + without_quotes(missing or "")
     got = script_of(shown, answer=True)
     wrong = bool(wanted and got and wanted != got and (kept or not parsed["answerable"]))
+    survivors = set(range(1, given + 1)) - failures.keys()
     if wrong:
+        failures.update({n: ("language", "wrong_language") for n in survivors})
         kept = [] if parsed["answerable"] else kept
     # `answerable: false` with statements that survive the citation check is a half-answer (SPEC-106 Amendment 3): with the meaning
     # check available every surviving statement goes to it and what is supported is answered.
     overruled = bool(not parsed["answerable"] and kept and meaning is not None and not wrong)
     if meaning is not None and (parsed["answerable"] or overruled) and kept and not wrong:
         before = len(kept)
+        for item, n in zip(kept, sorted(survivors)):
+            item["_ordinal"] = n
         kept, summary = meaning(kept, True) if overruled else meaning(kept)
+        failures.update({n: ("meaning", "meaning") for n in survivors - {item.get("_ordinal") for item in kept}})
         removed["meaning"] = before - len(kept)
         chars = sum(len(item["text"]) for item in kept)
     for item in kept:
+        item.pop("_ordinal", None)
         item.pop("_code", None)
+    if diagnostics is not None:
+        diagnostics.extend((n, *failures[n]) for n in sorted(failures))
     result = {"kept": kept, "missing": missing, "removed": removed, "removedTotal": sum(removed.values()), "given": given,
               "quotes": quotes, "quotesFound": found, "chars": chars, "missingOutcome": outcome, "missingParts": len(parsed.get("missing_parts") or []),
               "partsCovered": 0, "partsForeign": 0, "factsUncited": uncited_facts, "meaning": summary}
@@ -1221,8 +1241,15 @@ class Answerer:
             facts = {fact["n"]: fact["passage"] for fact in graph.facts} if graph else {}
 
             def judge(data):
-                return check(data, passages, request["query"], facts,
+                failures = []
+                result = check(data, passages, request["query"], facts, diagnostics=failures,
+                             evidence={f["n"]: f for f in graph.facts if f.get("verified")} if graph else None,
                              meaning=lambda kept, everything=False: self.meaning_check(run, kept, passages, everything))
+
+                for ordinal, stage, category in failures:
+                    log.event(9, "answer", "ANSWER_REMOVAL", operation_id=run.operation_id,
+                              candidate=ordinal, stage=stage, category=category, writer_attempt=1 + int(bool(run.retried)))
+                return result
 
             checked, requests = judge(outcome.data), outcome.requests
             if checked["state"] == "rejected" and checked["reason"] == "wrong_language":
@@ -1376,6 +1403,9 @@ class Answerer:
         cited = {c for s in kept for c in s["cites"]}
         cited_facts = {number for s in kept for number in s["facts"]}
         shown = [{**{k: v for k, v in p.items() if not k.startswith("_")}, "cited": p["n"] in cited} for p in passages]
+        for article, passage in zip(shown, passages):
+            if passage.get("kind") in ("pdf", "docx", "image", "text") and "_model" in passage:
+                article["sentText"] = _model_text(passage)
         statements = [{"id": f"s{number}", "text": item["text"], "cites": item["cites"], "facts": item["facts"],
                        "kinds": item["kinds"], "check": item.get("check", "not_needed"), "links": None}
                       for number, item in enumerate(kept, 1)]
@@ -1383,6 +1413,13 @@ class Answerer:
         missing = checked["missing"] if checked else None
         day_total = run.day_total if run.day_total is not None else self.ledger.day()[0]
         own = graph.facts if graph else []
+        public_graph = graph.public(cited_facts) if graph else None
+        if graph:
+            claim_evidence.qualify_dates(statements, graph)
+            claim_evidence.trace(run.operation_id, graph, statements)
+            sums = claim_evidence.calculations(statements, {p["n"]: _model_text(p) for p in passages})
+            if sums:
+                public_graph["calculations"] = sums
         searched = [p for p in passages if p.get("origin", "search") == "search"]
         graph_cited = [p for p in passages if p.get("origin") == "graph" and p["n"] in cited]
         log.event(9, "answer", "ANSWER_PASSAGES", operation_id=run.operation_id,
@@ -1420,7 +1457,7 @@ class Answerer:
                           withheld=run.withheld, statements=statements, missing=missing,
                           removed=checked["removedTotal"] if checked else 0, model=run.common["model"],
                           removed_meaning=counts["meaning"], meaning=meaning,
-                          graph=graph.public(cited_facts) if graph else None, graph_state=run.graph_state)
+                          graph=public_graph, graph_state=run.graph_state)
 
 
 @dataclass

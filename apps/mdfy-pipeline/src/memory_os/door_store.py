@@ -389,9 +389,13 @@ class DoorStore:
             units.append(entry)
         return units
 
-    def due(self) -> sqlite3.Row | None:
+    def waiting_media(self) -> dict[str, int]:
+        return dict(self.db.execute("SELECT item_id, epoch FROM items WHERE convert = 'waiting' AND kind = 'media'"))
+
+    def due(self, *, hold_media: bool = False) -> sqlite3.Row | None:
+        eligible = " AND NOT (convert = 'waiting' AND kind = 'media')" if hold_media else ""
         return self.db.execute(
-            f"SELECT * FROM items WHERE {DUE} ORDER BY receipt LIMIT 1",
+            f"SELECT * FROM items WHERE {DUE}{eligible} ORDER BY receipt LIMIT 1",
         ).fetchone()
 
     def due_count(self) -> int:

@@ -1,3 +1,4 @@
+import { CurrentWorkspace } from "./Workspace.ts"
 // The MCP tool `answer` (SPEC-091, DEC-367): a short answer written by one model call from the best passages the search
 // found, every statement citing numbered passages with their place in the note, readable with `read_note`. The tool takes
 // `search`'s input and runs the same search; `search` itself is unchanged.
@@ -8,13 +9,17 @@
 // agent knows to use `search`; every other state is an answer, and a rejected, timed out, unavailable or failed one still carries
 // the passages. Each call is one operation in the server's log, function `McpAnswer`; a line holds identifiers, counts, states
 // and reason codes, never the query, a passage, a statement, a file name or an error's message.
+import { ClaimDetails, type ClaimEvidence, EvidenceStatus, ReviewDetails } from "./ClaimEvidence.ts"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import * as Queries from "@knowledge-os/lake/queries"
 import { Cause, Clock, Context, Effect, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import { randomUUID } from "node:crypto"
-import { type Channel, SearchParameters, trimQuery } from "./McpSearch.ts"
-import { reduceFileIds } from "./FileTrash.ts"
+import { type Channel, SearchParameters, SourceLocation, trimQuery } from "./McpSearch.ts"
+import { citationTrace, issueCitation } from "./CitationPreview.ts"
+import { Destination, resolver } from "./Citation.ts"
+import { PipelineView } from "./PipelineView.ts"
+import { contentIdForm, reduceFileIds } from "./FileTrash.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
 import { Engines, Search, type SearchApi, SearchState, type AnswerRequest } from "./Search.ts"
 
@@ -77,10 +82,17 @@ const Author = Schema.Struct({
 const ReservedAuthor = Schema.NullOr(Author).annotate({ description: reserved })
 
 export const AnswerPassage = Schema.Struct({
+  sourceReference: Schema.optionalKey(Schema.String.annotate({
+    description: "After all statements are removed, inspect this retrieved passage via read_citation. This is not a citation or a checked statement. Use read_note with its pinned note and range."
+  })),
+  sourceUnavailable: Schema.optionalKey(Schema.String),
   n: Schema.Int.annotate({ description: "The passage's number, as the statements cite it: 1 to the number of passages." }),
   cited: Schema.Boolean.annotate({ description: "True when a kept statement cites it." }),
   contentId: Schema.String.annotate({ description: "The content the note was made from; read_note takes it as contentId." }),
   note: Schema.Struct({ contentId: Schema.String, epoch: Count }),
+  sourceRange: Schema.optionalKey(ByteRange),
+  locations: Schema.optionalKey(Schema.Array(SourceLocation)),
+  sentText: Schema.optionalKey(Schema.String),
   unitId: Schema.String,
   anchor: Schema.NullOr(Schema.String),
   range: ByteRange.annotate({ description: "UTF-8 bytes of the note: read_note's offset, and the passage's size." }),
@@ -130,9 +142,16 @@ export const AnswerStatement = Schema.Struct({
   kinds: Schema.Array(Schema.String).annotate({
     description: "The checked kinds the statement holds: decision, commitment, date, sum, assignee, attribution."
   }),
-  check: Schema.Literals(["supported", "not_needed"]).annotate({
-    description: "supported: checked against its cited passages by a second model call. not_needed: no checked kind in it."
+  qualifier: Schema.optionalKey(Schema.Struct({
+    reason: Schema.Literal("date_conflict"), alternatives: Schema.Array(Schema.String), passages: Schema.Array(Count)
+  })),
+  evidenceStatus: EvidenceStatus,
+  check: Schema.Literals(["supported", "not_needed", "unresolved", "unavailable"]).annotate({
+    description: "supported: checked against its cited passages by a second model call. not_needed: no checked kind in it. unresolved: report the disputed date with all qualifier alternatives. unavailable: the source changed or could not be rechecked. Do not present this statement as verified."
   }),
+  destinations: Schema.optionalKey(Schema.Array(Destination).annotate({
+    description: "In cites order. A time identifies one transcript row. Read its noteRange with read_note pinned to the passage note. A page is one-based. Pass reference to read_citation for the original fragment and verified location. If choices are returned, pass the one-based choice too."
+  })),
   links: ReservedLinks
 })
 
@@ -149,6 +168,7 @@ export const MeaningCheck = Schema.Struct({
 })
 
 export const GraphFact = Schema.Struct({
+  ...ClaimDetails,
   n: Count.annotate({ description: "The number the model saw (G1, G2, ...)." }),
   subject: ObjectRef,
   relation: Schema.String.annotate({ description: "The registry key, such as assigned_to." }),
@@ -159,7 +179,7 @@ export const GraphFact = Schema.Struct({
   validTo: Schema.NullOr(Schema.String),
   timeKind: Schema.String,
   current: Schema.Boolean.annotate({
-    description: "False when the link or value ended or was replaced: it is no longer the present state, and the answer says so."
+    description: "False when evidenceStatus indicates missing current proof, or the link or value ended or was replaced: it is no longer the present state, and the answer says so."
   }),
   passage: Count.annotate({ description: "The number of the passage that holds the fact's quote." }),
   quote: Schema.String,
@@ -174,6 +194,7 @@ export const GraphState = Schema.Literals([
 ])
 
 export const AnswerGraph = Schema.Struct({
+  ...ReviewDetails,
   state: GraphState.annotate({
     description: "used: at least one link was sent. off: the graph was not used: the request, the router or the default said so. " +
       "not_read: the request asked for the graph and the answer stopped before the read. " +
@@ -279,12 +300,164 @@ const noPassages = (graph: boolean | undefined): AnswerBody => ({
   passages: [], passagesWithheld: 0, model: null
 })
 
+// A graph statement identifies a specific holder. Never replace that
+// holder with a surviving duplicate, even when the original bytes match.
+export function selectedHolder(statement: Pick<typeof AnswerStatement.Type, "facts">,
+  p: Pick<typeof AnswerPassage.Type, "fileIds" | "n">,
+  facts: ReadonlyArray<{ n: number; passage: number; evidence?: { fileId: string } | null }>) {
+  const holders = new Set(facts.flatMap(f => f.passage === p.n && statement.facts.includes(f.n) && f.evidence
+    ? [f.evidence.fileId] : []))
+  if (holders.size === 0) return p.fileIds[0]
+  return holders.size === 1 ? p.fileIds.find(id => holders.has(id)) : undefined
+}
+
+// The child can have an older holder list, or list copies outside the requested scope.
+// Intersect at both ends of the bounded reads, retaining only the original candidate IDs.
+const withDestinations = Effect.fnUntraced(function*(
+  store: LakeStore["Service"], view: PipelineView["Service"], clock: Clock.Clock, body: AnswerBody,
+  filters: NonNullable<AnswerInput["filters"]>, operationId: string, channel: Channel, workspaceId: string
+) {
+  const current = (p: typeof AnswerPassage.Type) => ({
+    ...p,
+    fileIds: p.fileIds.filter((id) =>
+      (filters.fileIds === undefined || filters.fileIds.includes(id)) &&
+      (filters.contentIds === undefined || filters.contentIds.includes(p.contentId)) &&
+      contentIdForm.test(p.contentId) && store.run(Queries.object, id)?.trashed === false &&
+      store.run(Queries.file, id)?.version?.contentId === p.contentId)
+  })
+  const candidates = body.passages.map(current)
+  const cited = new Set(body.statements.flatMap((statement) => statement.cites))
+  const contents = new Set(candidates.filter((p) => cited.has(p.n) && p.fileIds.length).map((p) => p.contentId))
+  // The index can still describe a previous publication while the note
+  // reader already has a new epoch. Recheck uncited proofs too. Preserve
+  // citation priority and share the same time budget and one read per note.
+  const proofs = [...body.graph.facts, ...(body.graph.review ?? [])]
+    .flatMap(item => item.evidence ? [{ passage: item.passage, data: item.evidence }] : [])
+  const inspect = body.state === "rejected" && body.reason === "all_statements_removed" && body.statements.length === 0
+  const retrieved = new Map<number, Destination>()
+  const needed = new Set(cited)
+  if (inspect) for (const p of candidates) needed.add(p.n)
+  const versions = new Map<string, string | undefined>()
+  for (const { passage, data } of proofs) {
+    needed.add(passage)
+    versions.set(data.fileId, store.run(Queries.fileVersionAt, data.fileId, data.contentId))
+  }
+  for (const p of candidates) if (needed.has(p.n) && p.fileIds.length) contents.add(p.contentId)
+  const observations = new Map<number, "matched" | "changed" | "unavailable">()
+  const resolved = body.statements.map(() => new Map<number, Destination>())
+  const deadline = (yield* clock.currentTimeMillis) + 2000
+  for (const contentId of contents) {
+    const matching = candidates.filter((p) => p.contentId === contentId && needed.has(p.n) && current(p).fileIds.length)
+    if (!matching.length) continue
+    const remaining = deadline - (yield* clock.currentTimeMillis)
+    const read = remaining <= 0 ? undefined : yield* view.note(contentId).pipe(
+      Effect.timeout(remaining), Effect.result
+    )
+    const note = read?._tag === "Success" && read.success.found ? read.success : undefined
+    const locate = note ? resolver(contentId, note) : undefined
+    const limited = !read || (read._tag === "Failure" && read.failure._tag === "TimeoutError")
+    for (const p of matching) {
+      observations.set(p.n, !locate ? "unavailable" : !locate.matches(p) ? "changed" : note?.final ? "matched" : "unavailable")
+      if (inspect && locate && note?.final) retrieved.set(p.n, locate(p, undefined, []))
+      for (const [i, statement] of body.statements.entries()) {
+        if (!statement.cites.includes(p.n)) continue
+        resolved[i]!.set(p.n, locate ? locate(p, statement, body.graph.facts) : limited
+          ? { passage: p.n, kind: "passage", reason: "limit" }
+          : { passage: p.n, kind: "unavailable", reason: "unreadable" })
+      }
+    }
+  }
+  const passages = candidates.map(current)
+  type Status = "unavailable" | "changed"
+  const statusOf = (passage: number, data: typeof ClaimEvidence.Type): Status | undefined => {
+    const p = passages.find(each => each.n === passage)
+    const stamp = versions.get(data.fileId)
+    if (!p?.fileIds.includes(data.fileId) || !stamp || p.contentId !== data.contentId ||
+      p.note.epoch !== data.epoch || p.note.contentId !== data.noteContentId ||
+      store.run(Queries.fileVersionAt, data.fileId, data.contentId) !== stamp) return "changed"
+    const observed = observations.get(passage) ?? "unavailable"
+    return observed === "matched" ? undefined : observed
+  }
+  const blocked = new Map<number, Status>()
+  const checkProof = (passage: number, data: typeof ClaimEvidence.Type) => {
+    const issue = statusOf(passage, data)
+    if (issue) {
+      if (blocked.get(passage) !== "changed") blocked.set(passage, issue)
+      citationTrace("CLAIM_PROOF_UNAVAILABLE", { operation_id: operationId, channel, passage,
+        epoch: data.epoch, reason: issue, fallback: true })
+    }
+    return issue
+  }
+  const facts = body.graph.facts.map(fact => {
+    const evidenceStatus = fact.evidence && checkProof(fact.passage, fact.evidence)
+    return evidenceStatus ? { ...fact, verified: false, current: false, evidenceStatus } : fact
+  })
+  const review = body.graph.review?.map(item => {
+    const evidenceStatus = checkProof(item.passage, item.evidence)
+    return evidenceStatus ? { ...item, evidenceStatus } : item
+  })
+  const graph = { ...body.graph, facts, ...(review ? { review } : {}) }
+  const issueFor = (s: typeof AnswerStatement.Type, n: number) => {
+    // A reused search can predate publication even when the current
+    // graph read already excludes the earlier facts. Only a confirmed
+    // version mismatch disqualifies a text-only citation here.
+    if (observations.get(n) === "changed") return "changed" as const
+    const direct = facts.filter(f => f.passage === n && s.facts.includes(f.n) && f.evidence)
+    if (!direct.length) return blocked.get(n)
+    return direct.find(f => f.evidenceStatus === "changed")?.evidenceStatus ??
+      direct.find(f => f.evidenceStatus)?.evidenceStatus
+  }
+  const qualification = (s: typeof AnswerStatement.Type) => {
+    // Keep the text and the original model verdict counts. Only the
+    // affected claims lose their present source confirmation.
+    const issues = s.cites.map(n => issueFor(s, n))
+    const evidenceStatus = issues.includes("changed") ? "changed" : issues.includes("unavailable") ? "unavailable" : undefined
+    return evidenceStatus ? { check: "unavailable", evidenceStatus } as const : {}
+  }
+  const statements = body.statements.map((statement, i) => ({
+    ...statement, ...qualification(statement),
+    destinations: statement.cites.map((passage): Destination => {
+      const p = passages.find((each) => each.n === passage)
+      const holder = p && selectedHolder(statement, p, body.graph.facts)
+      const target = holder ? resolved[i]!.get(passage) : undefined
+      const issue = issueFor(statement, passage)
+      const result: Destination = target && issue && target.kind !== "unavailable" &&
+        !(target.kind === "passage" && target.reason === "limit")
+        ? { passage, kind: "unavailable", reason: issue === "changed" ? "changed" : "unreadable" }
+        : target ?? { passage, kind: "unavailable", reason: "no_current_file" }
+      citationTrace("CITATION_RESOLVED", {
+        operation_id: operationId, channel, statement: `s${i + 1}`, passage,
+        note_sha256: p && contentIdForm.test(p.note.contentId) ? p.note.contentId.slice(7) : undefined,
+        epoch: p?.note.epoch, kind: result.kind, reason: "reason" in result ? result.reason : undefined,
+        segment: result.kind === "time" ? result.segment : undefined
+      })
+      return p && holder ? issueCitation(store, clock, channel, operationId, statement, p, result, workspaceId, holder) : result
+    })
+  }))
+  // Extended rendered prefixes stay server-side. Keep the public passage excerpt bounded.
+  const published = passages.map(p => {
+    const { sentText: _private, sourceReference: _untrusted, sourceUnavailable: _reason, ...article } = p
+    if (!inspect) return article
+    const file = p.fileIds[0]
+    const target = retrieved.get(p.n)
+    const destination = file && target && !blocked.has(p.n)
+      ? issueCitation(store, clock, channel, operationId, undefined, p, target, workspaceId, file)
+      : undefined
+    const reference = destination?.reference
+    const reason = !file ? "no_current_file" : blocked.get(p.n) ??
+      (target && "reason" in target ? target.reason : observations.get(p.n) === "changed" ? "changed" : "unreadable")
+    if (!reference) citationTrace("SOURCE_UNAVAILABLE", { operation_id: operationId, channel, passage: p.n, reason })
+    return reference ? { ...article, sourceReference: reference } : { ...article, sourceUnavailable: reason }
+  })
+  return { ...body, graph, passages: published, statements }
+})
+
 /**
  * The answer function: the one place an answer is made, called by the MCP tool and by `POST /notes/answer` (SearchRoutes.ts).
  * It takes the call's operation ID, the decoded request and the channel, and returns the answer or an `AnswerFailed`.
  * The call ends in exactly one event of function `McpAnswer`, with the channel.
  */
-const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: SearchApi) =>
+const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: SearchApi, view: PipelineView["Service"], workspaceId: string) =>
 (operationId: string, input: AnswerInput, channel: Channel, searchOperationId?: string):
   Effect.Effect<typeof AnswerAnswer.Type, AnswerFailed> => Effect.gen(function*() {
   const started = yield* clock.currentTimeMillis
@@ -366,9 +539,12 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
     return yield* new AnswerFailed({ message: `The search module couldn't answer. Operation ${operationId}.`, kind: "module" })
   }
   const child = answered.success
-  const body = yield* Schema.decodeUnknownEffect(AnswerBody)(child.answer).pipe(Effect.orDie)
+  const decoded = yield* Schema.decodeUnknownEffect(AnswerBody)(child.answer).pipe(Effect.orDie)
+  const body = yield* withDestinations(store, view, clock, decoded, reduced.filters, operationId, channel, workspaceId)
   // The returned `index` and the log line agree: the server's progress, and the child's own pending passages, decide.
-  const complete = progress.complete && (child.index?.pendingVectors ?? 0) === 0
+  const changed = [...body.statements, ...body.graph.facts, ...(body.graph.review ?? [])]
+    .some(item => item.evidenceStatus === "changed")
+  const complete = !changed && progress.complete && (child.index?.pendingVectors ?? 0) === 0
   yield* trace("MCP_ANSWER_READ", {
     operation_id: operationId, channel, query_chars: queryChars, in_trash: reduced.dropped, state: body.state, reason: body.reason, complete, passages: body.passages.length,
     kept: body.statements.length, removed: body.removed, graph: body.graph.state, facts: body.graph.facts.length,
@@ -401,7 +577,9 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
 
 /** The answer function bound to the services it reads, built once by a layer (the tool's, the route's). */
 export const makeAnswer = Effect.gen(function*() {
-  return answerNotes(yield* LakeStore, yield* Clock.Clock, yield* Search)
+  const workspace = yield* CurrentWorkspace
+  return answerNotes(yield* LakeStore, yield* Clock.Clock, yield* Search, yield* PipelineView,
+    workspace.id)
 })
 
 /** The message of a tool error for an answer this instance cannot give: its code first, then one plain sentence. */

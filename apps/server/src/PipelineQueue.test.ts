@@ -1322,3 +1322,35 @@ describe("reprocess is bounded in time", () => {
     })
   })
 })
+
+describe("delivery of describe-only requests", () => {
+  for (const reason of ["request_timeout", "transport_failed", "invalid_response", "child_exited"]) {
+    it(`keeps a lost acknowledgement uncertain without a second dispatch (${reason})`, async () => {
+      const time = new Time()
+      const fake = fakeClient(time, {})
+      let sent = 0
+      let release!: () => void
+      const reply = new Promise<void>((resolve) => { release = resolve })
+      fake.client.again = async (ctx) => {
+        ctx.markBaseline(0)
+        sent++
+        await reply
+        const refused = { ok: false as const, digest: ctx.digest, reason, retryable: true, baseline: 0 }
+        return Object.assign(async () => refused, { refused })
+      }
+      const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+      queue.ready(connect)
+      const result = queue.reprocess(contentOf(1), "describe")
+      await time.settle()
+      expect(await queue.reprocess(contentOf(1), "describe")).toMatchObject({ ok: false, reason: "digest_busy" })
+      if (reason === "child_exited") {
+        queue.exited("fictional")
+        queue.ready(connect)
+      }
+      release()
+      await time.settle()
+      expect(sent).toBe(1)
+      expect(await result).toEqual({ ok: false, reason: "not_acknowledged", retryable: true })
+    })
+  }
+})

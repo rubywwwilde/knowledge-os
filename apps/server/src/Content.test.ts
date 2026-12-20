@@ -24,6 +24,11 @@ const servedFrom = Effect.fnUntraced(function*(mode: number) {
   yield* fs.writeFile(source, page)
   yield* fs.chmod(source, mode)
   const blobs = BlobStore.layer(path.join(directory, "blobs")).pipe(Layer.provide(NodeServices.layer))
+  // The route's own store is built with the handler. This one only puts the bytes where that
+  // one reads them: both are the same directory of plain files.
+  // The store keeps a file only if it still looks as it did when it was listed (Look.ts).
+  const listed = Look.of(yield* Effect.promise(() => lstat(source, { bigint: true })))
+  const stored = yield* BlobStore.use((store) => store.put(source, listed)).pipe(Effect.provide(blobs))
   const { handler } = yield* Effect.acquireRelease(
     Effect.sync(() =>
       HttpRouter.toWebHandler(
@@ -33,16 +38,11 @@ const servedFrom = Effect.fnUntraced(function*(mode: number) {
     ),
     (web) => Effect.promise(() => web.dispose())
   )
-  // The route's own store is built with the handler. This one only puts the bytes where that
-  // one reads them: both are the same directory of plain files.
-  // The store keeps a file only if it still looks as it did when it was listed (Look.ts).
-  const listed = Look.of(yield* Effect.promise(() => lstat(source, { bigint: true })))
-  const stored = yield* BlobStore.use((store) => store.put(source, listed)).pipe(Effect.provide(blobs))
   const get = (address: string, headers: Record<string, string> = {}) =>
     Effect.promise(() =>
       handler(new Request(`http://127.0.0.1${address}`, { headers: { host: "127.0.0.1:8100", ...headers } }))
     )
-  return { id: stored.contentId, get }
+  return { id: stored.contentId, get, root: path.join(directory, "blobs") }
 })
 const served = servedFrom(0o644)
 
@@ -112,6 +112,7 @@ describe("Content", () => {
       const whole = yield* get(`/content/${id}`)
       assert.strictEqual(whole.headers.get("accept-ranges"), "bytes")
 
+      assert.deepStrictEqual(yield* bytes(whole), page)
       const start = yield* get(`/content/${id}`, { range: "bytes=0-7" })
       assert.strictEqual(start.status, 206)
       assert.strictEqual(start.headers.get("content-range"), `bytes 0-7/${size}`)
@@ -161,6 +162,58 @@ describe("Content", () => {
     assert.strictEqual(partOf("bytes=-", 10), "whole")
     assert.strictEqual(partOf("bytes=a-b", 10), "whole")
   })
+
+  it.live("checks the whole file before a range and keeps the verified descriptor through delivery", () =>
+    live(Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const { get, id, root } = yield* served
+      const file = `${root}/${id.slice(7)}`
+      const request = get(`/content/${id}`, { range: "bytes=0-3" })
+      const verified = yield* request
+      yield* fs.rename(file, `${file}.original`)
+      const wrong = page.slice()
+      wrong[0] = 0xff
+      yield* fs.writeFile(file, wrong)
+      assert.deepStrictEqual(yield* bytes(verified), page.slice(0, 4))
+      assert.equal((yield* request).status, 404)
+      yield* fs.remove(file)
+      const tail = page.slice()
+      tail[tail.length - 1] = 0xff
+      yield* fs.writeFile(file, tail)
+      assert.equal((yield* request).status, 404)
+      yield* fs.remove(file)
+      yield* fs.symlink(`${file}.original`, file)
+      assert.equal((yield* request).status, 404)
+      yield* fs.remove(file)
+      assert.equal((yield* request).status, 404)
+      yield* fs.rename(`${file}.original`, file)
+      yield* fs.rename(root, `${root}.detached`)
+      yield* fs.makeDirectory(`${root}/incoming`, { recursive: true })
+      yield* fs.writeFile(file, page)
+      assert.equal((yield* request).status, 404)
+      yield* fs.rename(root, `${root}.other`)
+      yield* fs.rename(`${root}.detached`, root)
+      assert.deepStrictEqual(yield* bytes(yield* request), page.slice(0, 4))
+    })))
+
+  it.live("returns a unique operation for every handled response", () =>
+    live(Effect.gen(function*() {
+      const { get, id } = yield* served
+      const seen = new Set<string>()
+      for (const response of [
+        yield* get(`/content/${id}`),
+        yield* get(`/content/${id}`, { range: "bytes=0-7" }),
+        yield* get(`/content/${id}`, { range: "bytes=9999-" }),
+        yield* get(`/content/${id}?type=text/html`),
+        yield* get("/content/invalid")
+      ]) {
+        const operation = response.headers.get("X-Operation-Id") ?? ""
+        assert.match(operation, /^[0-9a-f-]{36}$/)
+        assert.isFalse(seen.has(operation))
+        seen.add(operation)
+        yield* bytes(response)
+      }
+    })))
 
   it.live("answers only the owner's devices", () =>
     live(Effect.gen(function*() {

@@ -334,7 +334,7 @@ def test_a_cited_answer_is_written_from_the_passages_and_the_call_is_exactly_wha
     for event in ("ANSWER_JOB_CONFIGURED", "ANSWER_JOB_READY", "PROVIDER_CALL", "ANSWER_WRITTEN"):
         assert event in err, event
     written = next(line for line in err.splitlines() if "ANSWER_WRITTEN" in line)
-    for part in ("state=answered", "kept=1", "passages_sent=2", "search_reused=false", "prompt_version=a8", "cost=0.0008", "reason=-"):
+    for part in ("state=answered", "kept=1", "passages_sent=2", "search_reused=false", "prompt_version=a9", "cost=0.0008", "reason=-"):
         assert part in written, part
     assert "job=answer" in next(line for line in err.splitlines() if "PROVIDER_CALL" in line) and "out_tokens=40" in err
     for secret in ("swimming", "Wednesday", "pool opens", stub.key, "Lunch", "Camp week", "Schedule"):
@@ -883,3 +883,33 @@ def test_the_log_names_the_eight_passages_sent_in_their_order_right_before_the_a
     assert "requests=1" in written and len(named) <= 4096
     for word in ("Invented", "pool", "Camp", "Wednesday"):
         assert word not in named, word
+
+
+def test_locations_reach_the_reader_without_entering_the_writer_prompt():
+    span = {"offset": 75, "bytes": 25}
+    locations = [{"kind": "page", "number": 8, "sourceRange": span}]
+    result = fake_search([unit(1, "Перенос на пятницу", sourceRange=span, locations=locations)], [])
+    shown, _ = passages_of(result, False)
+    assert shown[0]["locations"] == locations and shown[0]["sourceRange"] == span
+    assert "sourceRange" not in str(messages_for("Когда?", shown))
+
+
+@pytest.mark.parametrize("category,text,cites", [
+    ("uncited", "Missing source.", []), ("passage", "Beyond.", [99]),
+    ("quote", 'It says "Wednesday" and "unlisted day".', [1]),
+    ("markup", "See [here](inside).", [1]), ("long", "A" * 401, [1])])
+def test_rejection_traces_one_candidate_without_a_new_request(rig, capfd, category, text, cites):
+    made, stub = rig(lambda body: {"answerable": True, "missing": "", "statements": [{"text": text, "cites": cites}]})
+    answer = made.ask()["answer"]
+    assert answer["reason"] == "all_statements_removed" and answer["removed"] == 1
+    assert answer["meaningCheck"]["state"] == "not_run" and not answer["statements"]
+    assert all(not p["cited"] for p in answer["passages"])
+    writer, = stub.of("/chat/completions")
+    assert "one continuous span" in writer["body"]["messages"][0]["content"]
+    log = capfd.readouterr().err
+    assert text not in log
+    event, = [line for line in log.splitlines() if "ANSWER_REMOVAL" in line]
+    assert "candidate=1" in event and "stage=citation" in event and f"category={category}" in event
+    assert f"removed_{category}=1" in log
+    if category == "quote":
+        assert "quotes=2" in log and "quotes_found=1" in log

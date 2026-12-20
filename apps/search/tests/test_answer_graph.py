@@ -121,8 +121,8 @@ def test_the_answer_schema_and_validator_carry_facts_and_kinds():
             validate(chat({"answerable": True, "statements": [bad], "missing": ""}))
 
 
-def test_the_prompt_is_a8_and_the_link_rules_stand_only_with_the_block():
-    assert answer_module.PROMPT_VERSION == "a8" and answer_module.CHECK_VERSION == "c2"
+def test_the_prompt_is_a9_and_the_link_rules_stand_only_with_the_block():
+    assert answer_module.PROMPT_VERSION == "a9" and answer_module.CHECK_VERSION == "c2"
     plain, linked = system_prompt(False), system_prompt(True)
     assert "decision" in plain and "Links from the graph" not in plain and "Links from the graph" in linked
     assert linked.replace(answer_module.PROMPT_LINKS + "\n", "") == plain
@@ -269,7 +269,7 @@ def test_links_reach_the_model_each_with_its_passage_and_no_text_leaves_the_log(
     assert graph_facts and all(f["author"] is None for f in graph_facts) and got["answer"]["statements"][0]["facts"] == [1]
     assert graph_facts[0]["cited"] is True and all(p["author"] is None for p in got["answer"]["passages"])
     line = written(err)
-    assert line["graph"] == "used" and line["prompt_version"] == "a8" and int(line["facts_sent"]) == len(graph_facts)
+    assert line["graph"] == "used" and line["prompt_version"] == "a9" and int(line["facts_sent"]) == len(graph_facts)
     assert line["statements_with_facts"] == "1" and line["facts_cited"] == "1" and int(line["graph_passages"]) >= 1
     for word in ("Timur", "Bekov", "parser", "Dauren", "pilot", "Monday", "retro", "tasks", "1500"):
         assert word not in err, word

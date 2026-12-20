@@ -21,6 +21,7 @@
 import { Events, makeSchema, State } from "@livestore/livestore"
 import { Schema } from "effect"
 import { key, Timestamp } from "./Hlc.ts"
+export { key as clockKey } from "./Hlc.ts"
 import { isStoredKey } from "./Order.ts"
 import { SystemTypeId } from "./SystemObjects.ts"
 

@@ -79,6 +79,13 @@ def _duplicate_readings(report):
     # SPEC-115: the label and the list of uncertain words that mark a local model's reading are not description
     # source on any kind: the list holds the OCR's alternatives, some of them look-alike noise.
     masked = {item["id"] for item in items if (item.get("location") or {}).get("granite_note")}
+    if report.get("scan_merge") == 1:
+        # New receipts already align the approved readings before rendering. Do not
+        # suppress unmatched local evidence. Older receipts keep their original masks.
+        masked.update(row["id"] for row in items
+                      if (row.get("location") or {}).get("origin") in {"generated", "layout"})
+        if report.get("kind") == "image":
+            return masked
     if report.get("kind") == "image":
         scanned = {(item.get("location") or {}).get("picture") for item in items
                    if (item.get("location") or {}).get("origin") == "page_model" and (item.get("location") or {}).get("mode") == "scan"}
@@ -96,6 +103,7 @@ def _duplicate_readings(report):
                 if item["kind"] == "picture" and (item.get("location") or {}).get("picture") in read}
     scanned_pages = {(item.get("location") or {}).get("page") for item in items
                      if item["kind"] == "picture" and item["id"].startswith("full-page-scan:")
+                     and not item["location"].get("scan_asset")
                      and (item.get("location") or {}).get("picture") in read}
     for item in items:
         if item["kind"] == "picture":

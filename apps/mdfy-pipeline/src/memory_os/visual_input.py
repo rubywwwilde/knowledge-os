@@ -392,7 +392,7 @@ def read_visual(unit: str, ordinal: int, picture: NormalizedPicture, native_text
         try:
             validate_visual_shape(reply)
             reply, recovered, cut = complete_text(reply, native_text,
-                                                  min(MAX_PAGE_ANSWER, max(0, MAX_ADDITIONS - session.additions)))
+                                                  min(MAX_PAGE_ANSWER, max(0, MAX_ADDITIONS - session.additions)), scan=mode == "scan")
             evidence = validate_visual_answer(reply, mixed=mode == "mixed", allow_ungrounded=True)
         except ValueError:
             raise PdfReadError("invalid_page_answer") from None

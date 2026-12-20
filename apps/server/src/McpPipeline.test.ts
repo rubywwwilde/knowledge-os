@@ -1234,6 +1234,20 @@ describe("enrich_again (SPEC-114, AC-8)", () => {
       yield* h.invalid("enrich_again", { fileId: created.id, contentId: "sha256:short" })
     })), 60_000)
 
+  it.live("checks the file again when the worker returns an offer after a move to the trash", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const h = yield* harness(pipeline, { page: enrichOn() })
+      const created = yield* h.file(idOf("a"))
+      const contentId = idOf("a")
+      const liveClock = yield* Clock.Clock
+      pipeline.states = () => h.copy.run(Objects.trash({ id: created.id })).pipe(Effect.provideService(Clock.Clock, liveClock), Effect.orDie,
+        Effect.as({ availability: { state: "ready" }, versions: [{ contentId, ...offered() }] })
+      )
+      assert.include(yield* h.refused("enrich_again", { fileId: created.id, contentId }), "file_trashed")
+      assert.isEmpty(pipeline.reprocessed)
+    })), 60_000)
+
   it.live("is accepted for an offered version when the setting is on, with the epoch and whether it was acknowledged", () =>
     live(Effect.gen(function*() {
       const pipeline = fake()
@@ -1353,3 +1367,28 @@ describe("enrich_again (SPEC-114, AC-8)", () => {
       assert.deepStrictEqual(column.versions.map((version: any) => version.enrichAgain), answer.versions.map((version: any) => version.enrichAgain))
     })), 60_000)
 })
+
+it.live("projects description starts by file and content exactly as the HTTP reader does", () =>
+  live(Effect.gen(function*() {
+    const pipeline = fake()
+    const h = yield* harness(pipeline)
+    const file = yield* h.file(idOf("a"))
+    for (const [epoch, count] of [[0, 3], [12, 0], [18, 1]] as const) {
+      pipeline.views[idOf("a")] = withService(known({
+        convert: { state: "done" }, final: true, note: { sha256: "c".repeat(64), bytes: 9 }, epoch, attempts: { convert: 2, describe: count },
+        describe: count === 0 ? { state: "skipped", reason: "egress_not_allowed" } :
+          count === 1 ? { state: "done", reason: "described_capped" } : { state: "failed", reason: "attempts_exhausted" }
+      }))
+      for (const response of [
+        yield* h.processing({ fileIds: [file.id] }),
+        yield* h.processing({ contentIds: [idOf("a")] }),
+        yield* h.column([{ fileId: file.id, contentId: idOf("a") }])
+      ]) {
+        const version = response.versions[0]
+        assert.deepStrictEqual(version.descriptionAttempts, { epoch, count })
+        assert.strictEqual(version.enrichAgain, count === 0 ? undefined : true)
+        assert.strictEqual(version.state, count === 1 ? "ready" : "ready_base")
+      }
+    }
+    assert.isEmpty(pipeline.reprocessed)
+  })), 60_000)

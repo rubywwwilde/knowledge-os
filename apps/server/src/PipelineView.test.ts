@@ -138,7 +138,7 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
     const worker = snapshot.workers?.[0]
     const running = snapshot.item_id !== null && worker?.item === snapshot.item_id && worker.step !== undefined ? worker.step : null
     return {
-      item_id: snapshot.item_id, sha256: digest, kind: snapshot.kind, epoch: snapshot.epoch, received_at: snapshot.item_id === null ? null : "2026-11-24T10:00:00.000000+00:00",
+      item_id: snapshot.item_id, sha256: snapshot.sha256, kind: snapshot.kind, epoch: snapshot.epoch, received_at: snapshot.item_id === null ? null : "2026-11-24T10:00:00.000000+00:00",
       final: snapshot.final, state: snapshot.state, stage: snapshot.stage, reason: snapshot.reason, stages: snapshot.stages,
       activity: snapshot.item_id === null ? "queued" : running !== null ? "running" : snapshot.final ? "idle" : "waiting",
       running, position: null, attempts: { convert: 0, describe: 0 }, lost: 0,
@@ -360,7 +360,7 @@ describe("AC-3 the hand-off view", () => {
       const ready = await read()
       expect(submissions).toEqual([false, true])
       expect(ready.slice(0, 2)).toEqual(Array.from({ length: 2 }, () => ({
-        contentId, state: "ready", final: true, note: true, noteSha256: sha(markdown)
+        contentId, state: "ready", final: true, note: true, noteSha256: sha(markdown), descriptionAttempts: { epoch: 5, count: 0 }
       })))
     } finally {
       h.queue.close("host_shutdown")
@@ -641,6 +641,26 @@ describe("AC-4 answers are mapped without bodies, and failures stay per version"
     h.script.delete(hex(1))
     const refused = await h.states(["f3", 3])
     expect(refused.versions[0]!.failure).toEqual({ reason: "invalid_response", retryable: false })
+  })
+
+  it("discards the old worker's reply after a replacement", async () => {
+    const h = setup()
+    h.script.set(hex(1), async () => {
+      h.queue.exited("fictional")
+      h.queue.ready(connect)
+      return finalSnapshot(hex(1))
+    })
+    const row = (await h.states(["f1", 1])).versions[0]!
+    expect(row.failure).toEqual({ reason: "pipeline_unavailable", retryable: true })
+    expect(row.service).toBeUndefined()
+  })
+
+  it("does not borrow another digest's description status from a displaced lookup row", async () => {
+    const h = setup()
+    h.script.set(hex(1), finalSnapshot(hex(2)))
+    const answer = await h.states(["f1", 1])
+    expect(answer.versions[0]!.failure).toEqual({ reason: "invalid_response", retryable: false })
+    expect(answer.versions[0]!.service).toBeUndefined()
   })
 
   it("fails one unreadable row of the lookup by itself, as invalid_response, and answers the others", async () => {

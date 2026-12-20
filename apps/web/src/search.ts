@@ -10,6 +10,7 @@
 // The words of the state line are written in the specification's table, "Words for the states".
 // The console keeps its own copy (apps/server/src/SearchCommand.ts); a test here requires an entry
 // for every code of `Engines` and `SearchState` in apps/server/src (Search.ts).
+import { ClaimDetails, EvidenceStatus, ReviewDetails } from "./ClaimEvidence.ts"
 import { Option, Schema } from "effect"
 import { api } from "./workspace.ts"
 
@@ -43,7 +44,41 @@ export const requestOf = (query: string) => ({ query, limit: 20, unitsPerNote: 3
 const Count = Schema.Int
 const Range = Schema.Struct({ first: Count, last: Count })
 
+const NoteRange = Schema.Struct({ offset: Schema.Int, bytes: Schema.Int })
+const Row = Schema.Struct({ startMs: Schema.Int, endMs: Schema.Int, segment: Schema.Int, noteRange: NoteRange })
+export const Box = Schema.Struct({
+  origin: Schema.Literal("top_left"), unit: Schema.Literal("pt"),
+  left: Schema.Finite, top: Schema.Finite, right: Schema.Finite, bottom: Schema.Finite,
+  pageWidth: Schema.Finite, pageHeight: Schema.Finite
+})
+const Identity = {
+  fileId: Schema.optionalKey(Schema.String), contentId: Schema.optionalKey(Schema.String),
+  noteContentId: Schema.optionalKey(Schema.String), epoch: Schema.optionalKey(Schema.Int)
+}
+export const Destination = Schema.Union([
+  Schema.Struct({ ...Identity, passage: Schema.Int, reference: Schema.optionalKey(Schema.String), kind: Schema.Literal("time"), ...Row.fields }),
+  Schema.Struct({ ...Identity, passage: Schema.Int, reference: Schema.optionalKey(Schema.String), kind: Schema.Literal("page"), number: Schema.Int, bbox: Schema.optionalKey(Box) }),
+  Schema.Struct({ ...Identity, passage: Schema.Int, reference: Schema.optionalKey(Schema.String), kind: Schema.Literal("text"), noteRange: NoteRange }),
+  Schema.Struct({
+    ...Identity, passage: Schema.Int, reference: Schema.optionalKey(Schema.String), kind: Schema.Literal("passage"),
+    reason: Schema.Literals(["ambiguous", "no_location", "invalid_location", "limit"]),
+    choices: Schema.optionalKey(Schema.Array(Row))
+  }),
+  Schema.Struct({
+    ...Identity, passage: Schema.Int, reference: Schema.optionalKey(Schema.String), kind: Schema.Literal("unavailable"),
+    reason: Schema.Literals(["changed", "no_current_file", "unreadable"])
+  })
+])
+export type Destination = typeof Destination.Type
+
+const Locations = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("page"), number: Count, sourceRange: NoteRange, bbox: Schema.optionalKey(Box) }),
+  Schema.Struct({ kind: Schema.Literals(["time", "sheet", "slide"]) })
+])
+
 const Passage = Schema.Struct({
+  sourceRange: Schema.optionalKey(NoteRange),
+  locations: Schema.optionalKey(Schema.Array(Locations)),
   unitId: Schema.String,
   family: Schema.String,
   anchor: Schema.NullOr(Schema.String),
@@ -87,6 +122,10 @@ const SearchStateAnswer = Schema.Union([
 ])
 
 export const SearchAnswer = Schema.Struct({
+  words: Schema.optionalKey(Schema.Struct({
+    mode: Schema.Literal("words"), reason: Schema.String, eligible: Count, indexed: Count, excluded: Count,
+    limits: Schema.Struct({ contents: Count, bytes: Count })
+  })),
   operationId: Schema.String,
   search: SearchStateAnswer,
   index: Schema.Struct({
@@ -172,7 +211,7 @@ const had = new Map<string, Answer>()
 export const keptAnswers = 20
 
 export const remember = (query: string, answer: Answer): void => {
-  if (answer.search.state !== "ready") return
+  if (answer.words || answer.search.state !== "ready") return
   had.delete(query)
   had.set(query, answer)
   while (had.size > keptAnswers) had.delete(had.keys().next().value!)
@@ -241,6 +280,11 @@ export const counted = (count: number, one: string, many: string): string =>
 // The state line above the results: what the module could do, in the table's words, joined by " · ".
 export const stateLine = (answer: Answer): string => {
   const { search } = answer
+  if (answer.words) {
+    const { eligible, indexed, excluded, reason, limits } = answer.words
+    const status = answer.index.complete ? "Verified" : "Incomplete · " + reason.replaceAll("_", " ")
+    return `Local word search · ${status} · ${indexed}/${eligible} indexed · ${excluded} excluded · Limit ${limits.contents} contents, ${limits.bytes / 1048576} MiB`
+  }
   if (search.state === "down") return downWords(search.reason)
   if (search.state !== "ready") return stateWords[search.state]
   const engines = answer.engines
@@ -321,6 +365,13 @@ export const twoDecimals = (value: number): string => value.toFixed(2)
 export const endsWithQuestion = (query: string): boolean => /[?？؟]$/u.test(trimQuery(query))
 
 const WrittenPassage = Schema.Struct({
+  text: Schema.optionalKey(Schema.String),
+  sourceReference: Schema.optionalKey(Schema.String),
+  sourceUnavailable: Schema.optionalKey(Schema.String),
+  unitId: Schema.optionalKey(Schema.String),
+  page: Schema.optionalKey(Range),
+  slide: Schema.optionalKey(Count),
+  sheet: Schema.optionalKey(Schema.Struct({ number: Count, name: Schema.NullOr(Schema.String) })),
   n: Schema.Int,
   cited: Schema.Boolean,
   contentId: Schema.String,
@@ -335,6 +386,7 @@ const WrittenPassage = Schema.Struct({
 })
 
 const WrittenStatement = Schema.Struct({
+  destinations: Schema.optionalKey(Schema.Array(Destination)),
   id: Schema.String,
   text: Schema.String,
   cites: Schema.Array(Count),
@@ -342,7 +394,11 @@ const WrittenStatement = Schema.Struct({
   // links between statements, reserved and always null for now.
   facts: Schema.Array(Count),
   kinds: Schema.Array(Schema.String),
-  check: Schema.Literals(["supported", "not_needed"]),
+  qualifier: Schema.optionalKey(Schema.Struct({
+    reason: Schema.Literal("date_conflict"), alternatives: Schema.Array(Schema.String), passages: Schema.Array(Count)
+  })),
+  evidenceStatus: EvidenceStatus,
+  check: Schema.Literals(["supported", "not_needed", "unresolved", "unavailable"]),
   links: Schema.NullOr(Schema.Unknown)
 })
 
@@ -368,7 +424,15 @@ const WrittenAnswerBody = Schema.Struct({
     removedMeaning: Count,
     // Display-only states, so a state a later version adds is shown as the failure line only when it is one of the known ones.
     meaningCheck: Schema.Struct({ state: Schema.String }),
-    graph: Schema.Struct({ state: Schema.String, facts: Schema.Array(Schema.Struct({ n: Count })) }),
+    graph: Schema.Struct({
+      ...ReviewDetails,
+      state: Schema.String,
+      facts: Schema.Array(Schema.Struct({
+        ...ClaimDetails,
+        n: Count, passage: Schema.optionalKey(Count), current: Schema.optionalKey(Schema.Boolean),
+        relation: Schema.optionalKey(Schema.String)
+      }))
+    }),
     passages: Schema.Array(WrittenPassage)
   })
 })
@@ -493,9 +557,15 @@ export const linksOf = (written: Written): number | undefined =>
 // The marks of one statement, plain text: through the graph, and checked against its source.
 export const joinedWords = "joined through the graph"
 export const checkedWords = "checked against the source"
+export const proofWords = (status?: "changed" | "unavailable") =>
+  status === "changed" ? "Source changed · request a fresh answer" : "Source could not be verified"
+
 export const marksOf = (statement: Written["answer"]["statements"][number]): ReadonlyArray<string> => [
   ...(statement.facts.length > 0 ? [joinedWords] : []),
-  ...(statement.check === "supported" ? [checkedWords] : [])
+  ...(statement.check === "unavailable" ? [proofWords(statement.evidenceStatus)] : []),
+  ...(statement.check === "unresolved" || statement.qualifier
+    ? [statement.qualifier ? "Unresolved date · " + statement.qualifier.alternatives.join(" / ") : "Unresolved date"]
+    : statement.check === "supported" ? [checkedWords] : [])
 ]
 
 // What a state of the answer says in the block, or undefined when it says nothing (and the Try again button, when it shows).

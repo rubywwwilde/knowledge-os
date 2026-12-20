@@ -1,0 +1,69 @@
+// A saved folder can point somewhere else after a restart, or between two passes.
+// Check the whole root before opening a watch and again before listing. Only a
+// confirmed conflict at startup skips a watch until the next restart.
+import { Config, Crypto, Effect, Path } from "effect"
+import * as fs from "node:fs/promises"
+import { BlobStore } from "./BlobStore.ts"
+import * as DataDir from "./DataDir.ts"
+import { isInside, overlaps } from "./Inside.ts"
+import { pipelineTrace } from "./PipelineProcess.ts"
+import { attempt, Unreadable } from "./Unreadable.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
+
+// One policy for admission, resumption, native watch setup and each scan.
+export const storageConflict = Effect.fnUntraced(function*(root: string, mode: "admission" | "automatic") {
+  const blocked = (yield* CurrentWorkspace).checkInput?.(root)
+  if (blocked) return blocked
+  const directory = yield* attempt(() => fs.stat(root))
+  if (!directory.isDirectory()) return yield* new Unreadable({ code: "ENOTDIR", reason: "It isn't a folder." })
+
+  yield* attempt(() => fs.access(root, fs.constants.R_OK | fs.constants.X_OK))
+  const path = yield* Path.Path
+  const data = yield* DataDir.dataDir
+  // Explain a whole data directory first to a person. Keep the established
+  // order of checks on saved watches, including in case of lookup failure.
+  const holdsData = isInside(data, root)
+  if (mode === "admission" && (yield* holdsData)) return "data_overlap" as const
+  const graph = yield* Config.String("GRAPH_DATA_DIR").pipe(Config.withDefault(""))
+  const graphStore = graph === "" ? data + path.sep + "graph" : graph
+  if (yield* overlaps(root, (yield* BlobStore).directory)) return "blob_overlap" as const
+  // As in GraphRun, a relative setting cannot designate a graph store.
+  if ((graph === "" || path.isAbsolute(graph)) && (yield* overlaps(root, graphStore))) return "graph_overlap" as const
+  if (mode === "automatic" && (yield* holdsData)) return "data_overlap" as const
+  for (const other of (yield* CurrentWorkspace).apart) {
+    if (yield* overlaps(root, other)) return "workspace_overlap" as const
+  }
+  return undefined
+})
+
+export const checkStorage = Effect.fnUntraced(function*(
+  root: string, folderId: string, step: "resume" | "watch" | "scan"
+) {
+  const run = yield* (yield* Crypto.Crypto).randomUUIDv7().pipe(Effect.orDie)
+  const phase = step === "resume" ? "resume" : "pass"
+  const decision = yield* storageConflict(root, "automatic").pipe(Effect.match({
+    onSuccess: (overlap) => ({
+      outcome: overlap ? "blocked" : "clear",
+      reason: overlap ?? "clear",
+      state: overlap ? (phase === "resume" ? "skipped" : "pending") : "resumed",
+      problem: overlap === "profile_lookup_failed" ? "The server could not verify the inventory." : overlap ? "The folder overlaps protected storage." : null,
+      error_class: undefined
+    }),
+    onFailure: (error) => {
+      const code = error._tag === "Unreadable" ? error.code : null
+      const missing = code === "ENOENT"
+      const denied = code === "EACCES" || code === "EPERM"
+      return {
+        outcome: "failed", state: "pending",
+        reason: missing ? "missing_root" : denied ? "access_denied" : "check_failed",
+        problem: missing ? "It isn't there." : "The server can't check this folder against its storage.",
+        error_class: missing || denied ? code : error._tag
+      }
+    }
+  }))
+  pipelineTrace("FolderWatch", "WATCH_STORAGE_CHECK", {
+    operation_id: run, folder_id: folderId, phase, step,
+    outcome: decision.outcome, reason: decision.reason, state: decision.state, error_class: decision.error_class
+  })
+  return { run, state: decision.state, problem: decision.problem }
+})

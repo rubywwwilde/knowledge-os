@@ -7,7 +7,7 @@ import type { FileFacts } from "@knowledge-os/lake/queries"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { type HandOffRules } from "./FolderWatch.ts"
 import { makePipelineQueue, noStatusReads, type PipelineClientLike, type Registration } from "./PipelineQueue.ts"
-import { fileName, makeUploadHandoff, makeUploadNames, uploadRegistrations, type Timer } from "./UploadNames.ts"
+import { fileName, protectedUploadNames, makeUploadHandoff, makeUploadNames, uploadRegistrations, type Timer } from "./UploadNames.ts"
 
 // A clock of the waits that a test moves by hand.
 class Clock {
@@ -227,6 +227,26 @@ const contentOf = (n: number) => `sha256:${n.toString(16).padStart(64, "0")}`
 const otherRules: HandOffRules = { text: [".zzz"], media: /\.qqq$/, formats: [] }
 
 describe("AC-9 one rule for the upload hand-off and reconciliation", () => {
+  it("classifies protected uploads by file ID and creation name even with a missing or stale name record", () => {
+    const cache = open(new Clock(), { missing: "display.bin", unnamed: "later.txt" })
+    put(cache, "stale", "wrong.bin")
+    const { names, load } = protectedUploadNames(cache)
+    const files = new Map([["missing", { original: "first.txt" }], ["stale", { original: "second.txt" }], ["unnamed", { original: "" }]])
+    expect(load(files)).toEqual({ uploads: 3, missing: 2, stale: 1 })
+    const seen: Array<Registration> = []
+    const handOff = makeUploadHandoff({ names, enqueue: (registration) => { seen.push(registration) } })
+    Effect.runSync(handOff({ revision: true, fileId: "stale", contentId: contentOf(2), name: "second.txt" }))
+    expect(seen[0]?.textCandidate).toBe(true)
+    const walked = uploadRegistrations({ names, files: () => [upload("missing", 1), upload("stale", 2), upload("unnamed", 3)] })
+    expect(walked.byCurrentName).toBe(0)
+    expect(walked.registrations.map((r) => [r.fileId, r.contentId, r.textCandidate])).toEqual([
+      ["missing", contentOf(1), true], ["stale", contentOf(2), true], ["unnamed", contentOf(3), false]
+    ])
+    expect(rowsInFile()).toEqual([{ file_id: "stale", name: "wrong.bin" }])
+    expect(cache.nameFor("missing")).toBe("display.bin")
+    expect(cache.nameFor("stale")).toBe("wrong.bin")
+  })
+
   it("hands over and walks uploads with the rules it is given, by the recorded name", () => {
     const names = open(new Clock(), { cur: "cur.txt", noname: "noname.txt" })
     const seen: Array<{ registration: Registration; origin: string }> = []

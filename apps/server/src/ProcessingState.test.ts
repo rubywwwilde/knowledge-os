@@ -51,6 +51,8 @@ const rows: Array<Row> = [
     { state: "down", reason: "startup_timeout" }, { state: "not_handed_over", why: "not_offered", final: false, note: false }],
   ["3 dropped while the pipeline is switched off, whatever the reason", { contentId: id, handOff: { kind: "dropped", reason: "overflow" } },
     { state: "down", reason: "disabled" }, { state: "unavailable", why: "pipeline_down", final: false, note: false }],
+  ["3 dropped with no further automatic starts", { contentId: id, handOff: { kind: "dropped", reason: "overflow" } },
+    { state: "down", reason: "conversion_restart_required_child_exited" }, { state: "unavailable", why: "pipeline_down", final: false, note: false }],
   ["4 starting", given(known()), { state: "starting" }, { state: "unavailable", why: "pipeline_starting", final: false, note: false }],
   ["4 down", given(known()), { state: "down", reason: "x" }, { state: "unavailable", why: "pipeline_down", final: false, note: false }],
   ["4 stopping", given(known()), { state: "stopping" }, { state: "unavailable", why: "pipeline_stopping", final: false, note: false }],
@@ -298,5 +300,32 @@ describe("SPEC-114 AC-5 enrichAgain is offered exactly for the outcomes S1 names
     const got = processingOf({ contentId: id, handOff: { kind: "held", where: "submitting" }, service: old }, ready, undefined, 0)
     assert.strictEqual(got.state, "queued")
     assert.isFalse("enrichAgain" in got)
+  })
+})
+
+describe("counted description starts", () => {
+  const failed = { state: "failed", reason: "attempts_exhausted" } as const
+  const observed = { final: true, epoch: 0, attempts: { convert: 2, describe: 3 } }
+  const view = given(done(failed, observed))
+  it("reports only this step in the observed epoch including epoch zero", () => {
+    const row = processingOf(view, ready, undefined, 0)
+    assert.deepStrictEqual(row.descriptionAttempts, { epoch: 0, count: 3 })
+    assert.strictEqual(row.enrichAgain, true)
+    const waiting = given(done(failed, { ...observed, final: false }))
+    const pending = processingOf({ ...waiting, askedAgain: "describe" }, ready, undefined, 0)
+    assert.strictEqual(pending.why, "enrich_again_waiting")
+    assert.deepStrictEqual(pending.descriptionAttempts, { epoch: 0, count: 3 })
+    assert.isUndefined(pending.enrichAgain)
+  })
+
+  it("omits unknown, placeholder and stale counts, and never offers a missing note", () => {
+    for (const v of [
+      given(done(failed)), given(known({ ...observed, itemId: null })),
+      { ...view, awaitingHandoff: true as const }, given(undefined)
+    ]) assert.isFalse("descriptionAttempts" in processingOf(v, ready, undefined, 0))
+    assert.isFalse("descriptionAttempts" in processingOf(view, { state: "starting" }, undefined, 0))
+    for (const stage of [failed, { state: "done", reason: "described_capped" } as const]) {
+      assert.isUndefined(processingOf(given(done(stage, { ...observed, note: null })), ready, undefined, 0).enrichAgain)
+    }
   })
 })

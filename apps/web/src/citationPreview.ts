@@ -1,0 +1,51 @@
+import { Option, Schema } from "effect"
+import type { Citation } from "./citation.ts"
+import { Box } from "./search.ts"
+import { api } from "./workspace.ts"
+
+const Page = Schema.Struct({ kind: Schema.Literal("page"), number: Schema.Int, bbox: Box })
+const Frame = Schema.Struct({ kind: Schema.Literal("frame"), number: Schema.Int })
+const Paragraph = Schema.Struct({ kind: Schema.Literal("paragraph"), paragraph: Schema.Int })
+const Time = Schema.Struct({ kind: Schema.Literal("time"), segment: Schema.Int, startMs: Schema.Int, endMs: Schema.Int })
+const Preview = Schema.Union([
+  Schema.Struct({ ...Frame.fields, data: Schema.String }),
+  Schema.Struct({ ...Page.fields, data: Schema.String }),
+  Schema.Struct({ ...Paragraph.fields, text: Schema.String, before: Schema.String, after: Schema.String }),
+  Schema.Struct({ ...Time.fields, data: Schema.String,
+    transcriptStartMs: Schema.Int, transcriptEndMs: Schema.Int, sampleCount: Schema.Int,
+    mode: Schema.Literals(["exact", "context"]), audioStream: Schema.optionalKey(Schema.Int),
+    contextReference: Schema.optionalKey(Schema.String), contextUnavailable: Schema.optionalKey(Schema.String) }),
+  Schema.Struct({ kind: Schema.Literal("text"), text: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("passage"),
+    reason: Schema.Literals(["no_witness", "no_original_match", "missing_geometry", "render_failed", "invalid_location", "invalid_choice",
+      "no_location", "ambiguous", "limit"]),
+    choices: Schema.optionalKey(Schema.Array(Schema.Union([Page, Frame, Paragraph, Time])))
+  })
+])
+export type Preview = typeof Preview.Type
+const decode = Schema.decodeUnknownOption(Schema.Struct({
+  operationId: Schema.String, answerOperationId: Schema.String, statement: Schema.optionalKey(Schema.String),
+  purpose: Schema.Literals(["citation", "passage"]), passage: Schema.Int,
+  fileId: Schema.String, contentId: Schema.String, noteContentId: Schema.String, epoch: Schema.Int, preview: Preview
+}))
+
+export async function readPreview(c: Citation, signal: AbortSignal, choice?: number) {
+  const response = await fetch(api("/notes/citation"), {
+    method: "POST", headers: { "content-type": "application/json" }, signal, cache: "no-store", redirect: "error",
+    body: JSON.stringify({ reference: c.target.reference, choice })
+  })
+  const readId = response.headers.get("x-operation-id") ?? undefined
+  if (!response.ok) return { readId, reason: "reference_unavailable" } as const
+  const result = decode(await response.json())
+  if (Option.isNone(result)) return { readId, reason: "invalid_preview" } as const
+  const v = result.value
+  if (v.operationId !== readId || v.answerOperationId !== c.operationId || v.statement !== c.statement ||
+    v.purpose !== (c.statement ? "citation" : "passage") ||
+    (v.preview.kind === "time" && v.preview.mode !== (c.context ? "context" : "exact")) ||
+    v.passage !== c.passage.n || v.fileId !== c.fileId || v.contentId !== c.passage.contentId ||
+    v.noteContentId !== c.passage.note.contentId || v.epoch !== c.passage.note.epoch) {
+    return { readId, reason: "changed" } as const
+  }
+  return { readId, preview: v.preview } as const
+}

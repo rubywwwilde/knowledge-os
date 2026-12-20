@@ -287,7 +287,7 @@ GENERAL = {
     "bytes", "call_failed", "calls", "candidates", "checking", "claim", "claims", "classes", "command", "complete", "conflict",
     "content_id", "cost", "count", "created", "date", "dated", "dates", "dates_kept", "doc_type", "document", "draft_id",
     "dropped", "eligible_chars", "eligible_sha256", "enriched", "entries", "entries_withheld", "epoch", "failures", "final",
-    "finish", "form_weak", "forms", "forms_withheld", "found", "from", "hint_pairs", "injected", "instances", "items", "job",
+    "finish", "form_weak", "positive", "identity_uncertain", "forms", "forms_withheld", "found", "from", "hint_pairs", "injected", "instances", "items", "job",
     "kept", "key_ungrounded", "known_cut", "line", "link", "link_classes", "links", "links_self", "live_pass", "locality",
     "marker", "meeting", "members", "mentions", "merged", "merges_hint_only", "merges_unquoted", "mode", "modified", "ms",
     "near", "no_answer", "no_quote", "not_answered", "not_asked", "not_found", "not_same", "not_started", "note_epoch",

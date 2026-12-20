@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process"
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process"
 import { constants as osConstants } from "node:os"
 import { randomBytes, randomUUID } from "node:crypto"
 import { mkdir, realpath, stat } from "node:fs/promises"
@@ -9,6 +9,8 @@ import { promisify } from "node:util"
 import { Schema } from "effect"
 import { checkOutputLimit, decodeModelConfigCheck, type ExtractGraphJob, type ModelsCheck } from "./ModelConfigCheck.ts"
 import { stepEnvironment, type Step, type StepExtras } from "./PipelineEnvironment.ts"
+import { conversionRestartPrefix } from "./PipelineView.ts"
+import type { Conversion } from "./KwizConversion.ts"
 import { runningWorkspaceId } from "./Workspace.ts"
 
 const ps = promisify(execFile)
@@ -61,10 +63,11 @@ const digests = new Set(["config_sha256", "request_sha256", "sha256", "verified"
   // The Harness describe route (SPEC-081): the candidate, the conversion and the class contract, by digest.
   "candidate_sha256", "class_contract_sha256", "conversion_sha256", "new_candidate_sha256", "old_candidate_sha256", "source_sha256",
   // The long-source input and the attempt's archive (SPEC-081, part A).
-  "view_sha256", "overlay_sha256"])
+  "view_sha256", "overlay_sha256", "progress_sha256"])
 const calendarOutcomes = new Set(["rendered", "no_events", "omitted_limit", "malformed"])
 const calendarFields = new Set(["operation_id", "sha256", "reader", "events", "outcome"])
 const counters = new Set([
+  "local_lines", "scan_lines", "paired", "paired_local", "paired_scan", "retained", "alignment_limited",
   "events",
   "call", "window", "candidates", "sections", "total_sections", "source_characters", "stream_start", "stream_end", "assets", "chunks",
   "claims", "credits", "dropped_claims", "dropped_credits", "grounded_credits", "grounded_claims",
@@ -138,6 +141,10 @@ const counters = new Set([
   "compactions_done", "compactions_failed", "prunes", "retries", "failed_attempts",
   // Every block the Harness route writes reaches the host (SPEC-081 amendment 3, part 6): the progress counters, the
   // attempt's turn and step, the structured windows' bytes, the proposal's shape and the reviewer's refs.
+  "ordinal", "progress_events", "observed_calls", "observed_results", "pairs_completed",
+  "pairs_failed", "pairs_cancelled", "pairs_unknown", "gap_missing_id", "gap_conflict",
+  "gap_overflow", "gap_unverified", "gap_duplicate", "gap_missing_result", "gap_orphan",
+  "mirror_gaps", "lineage_gaps",
   "tool_calls", "tool_results", "delegations", "turn", "step", "view_bytes", "keys", "refs_outside_anchors",
   "window_start", "window_end", "window_bytes",
   // The repairs of amendment 4 (SPEC-081): what a repair kept of the previous proposal, who decided each refusal, how a
@@ -256,12 +263,14 @@ const keyForms: Readonly<Record<string, RegExp>> = {
   tool_calls_child: /^(?:[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}(?:,[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}){0,63}|-)$/,
   read_calls: /^(?:[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}(?:,[A-Za-z0-9_.\/+-]{1,64}:\d{1,12}){0,63}|-)$/,
   block_bytes: /^\d{1,9}(?:,\d{1,9}){0,255}$/,
-  session_id: /^(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,
+  session_id: /^(?:(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|-)$/,
   // The progress lines of the Harness route (SPEC-081 amendment 3, part 6): a child, its parent, a tool call, a
   // structured window's block, the starts of its edges, the keys a proposal carried and how a spill was detected.
-  child_id: /^(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,
-  parent_session_id: /^(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,
-  call_id: /^(?:call(?:_[A-Za-z0-9]{1,64}|-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})|None|-)$/,
+  child_id: /^(?:(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|-)$/,
+  parent_session_id: /^(?:(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|-)$/,
+  tool_name: /^(?:read|bash|grep|glob|write|workflow|subagent|subagent_fork|other)$/,
+  identity_gap: /^(?:missing_id|conflict|overflow|unverified|-)$/,
+  call_id: /^(?:pair_[a-f0-9]{32}|None|-)$/,
   block_id: /^(?:[A-Za-z0-9_.-]{1,40}|-)$/,
   window_edges: /^\d{1,9}(?:,\d{1,9}){0,255}$/,
   levels: /^\d{1,9}(?:,\d{1,9}){0,255}$/,
@@ -305,6 +314,9 @@ function pipelineFields(configuredModels: ReadonlySet<string>): FieldClassifier 
       return value
     } else if (key === "stage" && /^speech_description_(?:authorization|base|discovery|synthesis|packaging|final_identity)$/.test(value)) {
       return value
+    } else if (key === "call_id" && /^call(?:_[A-Za-z0-9]{1,64}|-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(value)) {
+      // An older child can still report progress. Never forward its original tool identifier.
+      return "-"
     } else if (Object.hasOwn(keyForms, key) && keyForms[key]!.test(value)) {
       return value
     } else if (key === "route" && value === "docling-comparison") {
@@ -743,7 +755,54 @@ export type StartLaunch =
   | { readonly child?: undefined; readonly launch?: Launch }
   | { readonly child: ChildKind; readonly launch: Launch | ChildLaunch }
 
+const installedPython = join(moduleDir, ".venv/bin/python")
+const isolated = ["-I", "-B"] as const
+
+// Lock the three open directories in place. The server retains the
+// descriptors, and the lock, after the isolated helper exits.
+export function runStoreLock(files: ReadonlyArray<number>): void {
+  execFileSync(installedPython, ["-IB", "-c", "import fcntl; [fcntl.flock(fd, fcntl.LOCK_EX|fcntl.LOCK_NB) for fd in (3,4,5)]"], {
+    env: {}, stdio: ["ignore", "ignore", "pipe", ...files], timeout: 30000
+  })
+}
+
+// Run the installed graph setup helper before building the workspace.
+// No shell, ambient environment, caller-supplied command or Python switches.
+// The caller validates the private JSON response and suppresses raw failures.
+export function runSetupGraph(input: string): string {
+  const script = fileURLToPath(new URL("KwizGraph.py", import.meta.url))
+  return execFileSync(installedPython, [...isolated, script], {
+    input, env: {}, encoding: "utf8", stdio: "pipe", timeout: 30000, maxBuffer: 16 * 1024 * 1024
+  })
+}
+
+// Isolated rendering for an already validated citation. Use the installed interpreter,
+// a fixed module path and the caller's cancellation signal. Return no raw worker error.
+export function runCitationPreview(request: object, bytes: Buffer, path: string | undefined, signal: AbortSignal) {
+  const script = join(moduleDir, "src/memory_os/citation.py")
+  return new Promise<string | undefined>((resolve) => {
+    const worker = execFile(installedPython, [...isolated, script],
+      { signal, timeout: 8_000, maxBuffer: 6_000_000, env: { PATH: path }, encoding: "utf8" },
+      (error, output) => resolve(error ? undefined : output))
+    worker.stdin?.on("error", () => resolve(undefined))
+    worker.stdin?.write(JSON.stringify(request) + "\n")
+    worker.stdin?.end(bytes)
+  })
+}
+
+function localLaunch(): Launch {
+  const cli = (...args: string[]): readonly [string, ...Array<string>] =>
+    [installedPython, ...isolated, "-m", "memory_os.cli", ...args]
+  return {
+    ...defaultLaunch,
+    check: cli("config", "check", "--json", "--defer-env-keys"),
+    migrate: (instance) => cli("migrate", "--instance", instance),
+    serve: (instance) => cli("serve", "--instance", instance)
+  }
+}
+
 export function startPipelineProcess(options: StartLaunch & {
+  readonly conversion?: Conversion | undefined
   readonly dataDir: string
   readonly blobDir: string
   /** The models file's check has been read at a start: whether a page or text job is configured (the queue's document limit). */
@@ -773,7 +832,8 @@ export function startPipelineProcess(options: StartLaunch & {
   readonly workspace?: string
 }): PipelineProcess {
   const now = options.now ?? (() => performance.now())
-  const launch: Launch | ChildLaunch = options.launch ?? defaultLaunch
+  const conversion = options.conversion
+  const launch: Launch | ChildLaunch = conversion ? localLaunch() : options.launch ?? defaultLaunch
   const kind = options.child ?? pipelineChild
   if (kind.steps.includes("config_check") && launch.check === undefined) throw new Error("a child with a config_check step needs a launch with the check")
   const readyLine = readyLineFor(kind.contract)
@@ -786,6 +846,15 @@ export function startPipelineProcess(options: StartLaunch & {
     log("PipelineProcess", block, {
       operation_id: operationId, ...(kind.label === undefined ? {} : { child: kind.label }), ...fields
     }, importance)
+  let policyRefused = false
+  const verify = (step: Parameters<Conversion["verify"]>[0]) => {
+    try {
+      conversion?.verify(step)
+    } catch {
+      policyRefused = true
+      throw new Error("worker_binding")
+    }
+  }
   const groups = new Map<number, Promise<void>>()
   // The process groups that run now: shutdown stops them.
   const live = new Set<number>()
@@ -831,6 +900,17 @@ export function startPipelineProcess(options: StartLaunch & {
 
   // One named environment per step, from the child's kind; the names it holds, never a value, go to the log.
   const environment = (step: Step, extras: StepExtras = {}) => {
+    if (conversion) {
+      const env: Record<string, string> = {
+        MEMORY_OS_KWIZ_OFFLINE: "1", MEMORY_OS_KWIZ_TEXT_SHA256: conversion.hash, KOS_MODELS_CONFIG: conversion.config
+      }
+      if (step === "serve") {
+        env.MEMORY_OS_DOOR_TOKEN = extras.doorToken!
+        env.MEMORY_OS_EXIT_WITH_HOST = "1"
+      }
+      trace("STEP_ENVIRONMENT", { step, names: `[${Object.keys(env).sort().join(",")}]` })
+      return env
+    }
     const given = kind.environment(step, options.env ?? process.env, extras)
     const env = step === "serve" && kind.exitWithHostVariable !== undefined ? { ...given.env, [kind.exitWithHostVariable]: "1" } : given.env
     trace("STEP_ENVIRONMENT", { step, names: `[${Object.keys(env).sort().join(",")}]` })
@@ -917,7 +997,7 @@ export function startPipelineProcess(options: StartLaunch & {
         seenExit()
         if (code === 0) return void drained.then(() => resolve(undefined))
         // The models file's check says why in its own relayed lines; the tail of its stderr is not logged.
-        syncDetail = step.name === "CONFIG_CHECK" ? undefined : syncReason(tail)
+        syncDetail = conversion || step.name === "CONFIG_CHECK" ? undefined : syncReason(tail)
         trace(`${step.name}_EXIT`, { launcher_pid: group, exit_code: code, signal, detail: syncDetail }, 10)
         resolve(code !== null ? step.byStatus?.[code] ?? step.failed : step.failed)
       })
@@ -961,6 +1041,7 @@ export function startPipelineProcess(options: StartLaunch & {
     // The model names the relay may show: what the check of this start said, none before it.
     let models: ReadonlySet<string> = new Set()
     try {
+      verify("check")
       const instancePath = join(await realpath(options.dataDir), kind.directory)
       const blobDir = await realpath(options.blobDir)
       // Resolve before creation to catch a blob store that owns the proposed instance path.
@@ -969,7 +1050,7 @@ export function startPipelineProcess(options: StartLaunch & {
         reason = "overlapping_storage"
         throw new Error(reason)
       }
-      await mkdir(instancePath, { recursive: true })
+      if (!conversion) await mkdir(instancePath, { recursive: true })
       const instance = await realpath(instancePath)
       if (await contains(blobDir, instance) || await contains(instance, blobDir)) {
         reason = "overlapping_storage"
@@ -979,7 +1060,7 @@ export function startPipelineProcess(options: StartLaunch & {
       // What the models file says, read by the pipeline itself (SPEC-064): exit 2 is a refusal of the file, which the
       // step's relayed stderr has already named; any other failure, or an answer that is not the one JSON object, is
       // `model_config_check_failed`. The host never parses the file and never resolves a key.
-      const configPath = join(await realpath(options.dataDir), "models.toml")
+      const configPath = conversion?.config ?? join(await realpath(options.dataDir), "models.toml")
       // A child without the step (the search module reads the file itself, through `model_config.py`) goes straight to its
       // preparation; both children get the same `configPath`.
       let envNames: ReadonlyArray<string> = []
@@ -1000,6 +1081,12 @@ export function startPipelineProcess(options: StartLaunch & {
           reason = "model_config_check_failed"
           options.checkFailed?.(reason === "invalid_model_config" ? "invalid_model_config" : "model_config_check_failed", new Date())
           trace("CONFIG_CHECK_INVALID", { reason }, 10)
+          throw new Error(reason)
+        }
+        if (conversion && (checked.page.sha256 !== conversion.hash || checked.envNames.length > 0 ||
+            checked.page.layer !== "owner" || !checked.page.nothingLeaves)) {
+          reason = "invalid_model_config"
+          options.checkFailed?.("invalid_model_config", new Date())
           throw new Error(reason)
         }
         models = checked.models
@@ -1028,19 +1115,22 @@ export function startPipelineProcess(options: StartLaunch & {
         if (probe.failed === undefined) capabilities = probe.stdout
       }
       stop.signal.throwIfAborted()
+      verify("migrate")
       const migration = await runStep({
         command: options.migration === undefined ? launch.migrate(instance) : await options.migration(instance, capabilities),
         limitMs: launch.migrateLimitMs, name: "MIGRATE", done: "MIGRATED", env: environment("migrate"),
         failed: "migration_failed", timedOut: "migration_timeout", byStatus: { 3: "instance_in_use" }, relay: true
       })
       if (migration.failed !== undefined) {
-        reason = migration.failed
+        reason = conversion && migration.exit.exitCode === 6 ? "invalid_model_config" : migration.failed
         exitedWith = migration.exit
         throw new Error(reason)
       }
+      verify("migrated")
       startup = AbortSignal.any([stop.signal, AbortSignal.timeout(launch.startupMs)])
       reason = "spawn_failed"
       // A separate POSIX process group lets us stop both uv and its Python descendants.
+      verify("serve")
       const [command, ...args] = launch.serve(instance)
       const child: ChildProcess = spawn(command, args, {
         cwd: launch.cwd,
@@ -1089,7 +1179,8 @@ export function startPipelineProcess(options: StartLaunch & {
         const record = readyLine(JSON.parse(await line))
         const port = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(record.url)?.[1]
         if (port === undefined || Number(port) > 65535 || group === undefined ||
-          !await ownsProcess(record.pid, group, startup)) throw new Error("invalid_ready")
+          // The direct interpreter is itself the process-group leader.
+          (conversion ? record.pid !== child.pid : !await ownsProcess(record.pid, group, startup))) throw new Error("invalid_ready")
         startup.throwIfAborted()
         workerPid = record.pid
         trace("READY_VALIDATED", { launcher_pid: group, worker_pid: workerPid, port: Number(port) })
@@ -1128,6 +1219,7 @@ export function startPipelineProcess(options: StartLaunch & {
         options.exited(reason)
       }
     } catch {
+      if (policyRefused) reason = "worker_binding"
       if (startup.aborted && !stop.signal.aborted) reason = "startup_timeout"
       if (!stopping) {
         phase = { state: "down", reason }
@@ -1137,6 +1229,8 @@ export function startPipelineProcess(options: StartLaunch & {
         if (exitedWith === undefined && group !== undefined && exitedSeen !== undefined) await awaitExit(exitedSeen)
       }
       if (!stopping) {
+        if (conversion && (reason === "invalid_model_config" || reason === "instance_in_use" ||
+            exitedWith?.exitCode === 6)) policyRefused = true
         note("start_failed", { reason, ...(exitedWith ?? noExit) })
         trace("STARTUP_FAILED", { reason, launcher_pid: group, worker_pid: workerPid }, 10)
         options.exited(reason)
@@ -1153,11 +1247,12 @@ export function startPipelineProcess(options: StartLaunch & {
   // Start, and start again after every failed start or exit, with a wait that doubles up to a limit.
   const supervise = async () => {
     let wait = backoff.firstMs
+    let failures = 0
     while (!stopping) {
       starts += 1
       trace("START_BEGUN", { start: starts })
       note("start_began")
-      const { failed, exit } = await syncEnvironment()
+      const { failed, exit } = conversion ? { failed: undefined, exit: noExit } : await syncEnvironment()
       let readyFor: number | undefined
       if (failed === undefined) readyFor = await startService()
       else if (!stopping) {
@@ -1167,7 +1262,18 @@ export function startPipelineProcess(options: StartLaunch & {
         options.exited(failed)
       }
       if (stopping) return
-      if (readyFor !== undefined && readyFor >= backoff.stableMs) wait = backoff.firstMs
+      if (readyFor !== undefined && readyFor >= backoff.stableMs) {
+        failures = 0
+        wait = backoff.firstMs
+      } else failures++
+      if (conversion && (policyRefused || failures >= 3)) {
+        const reason = phase.state === "down" ? phase.reason : "child_exited"
+        phase = { state: "down", reason: conversionRestartPrefix + reason }
+        trace("CONVERSION_STOPPED", {
+          reason, failures, policy_refused: policyRefused, recovery: "Restore the installed worker and matching store, then restart the app."
+        }, 10)
+        return
+      }
       trace("CHILD_RESTART_SCHEDULED", { delay_ms: wait, start: starts })
       try {
         await sleep(wait, stop.signal)

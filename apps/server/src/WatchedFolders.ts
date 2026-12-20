@@ -155,7 +155,7 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
           const forgotten = listed.filter((entry) => !inLake.some((folder) => folder.id === entry.folderId))
           for (const entry of forgotten) {
             yield* Effect.logWarning(
-              `Folder watch: its list names ${entry.folderId} at ${entry.path}, which is no folder in the Lake. It is forgotten.`
+              `Folder watch: its list names ${entry.folderId}, which is no folder in the Lake. It is forgotten.`
             )
           }
           const kept = listed.filter((entry) => !forgotten.includes(entry))
@@ -187,10 +187,10 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
           const others = known.filter((entry) => entry !== found)
           if (found !== undefined) {
             if (found.path !== seen.path) {
-              yield* Effect.logInfo(`Folder watch: the folder that was at ${found.path} is at ${seen.path} now.`)
+              yield* Effect.logInfo(`Folder watch: folder ${found.folderId} moved.`)
             } else if (found.directory !== seen.directory && found.directory !== null && seen.directory !== null) {
               yield* Effect.logWarning(
-                `Folder watch: another directory is at ${seen.path} than when the server last watched it. ` +
+                `Folder watch: another directory replaced folder ${found.folderId}. ` +
                   "It is taken for the same folder, as one restored from a backup is."
               )
             }
@@ -203,14 +203,12 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
           // writing it to the list records the folder once more when it starts, and leaves one
           // folder without files behind.
           yield* save(others)
-          yield* Effect.logInfo(
-            `Folder watch: the server hasn't watched ${seen.path} before. It is a new folder in the Lake.`
-          )
           // The directory's name always makes a name for an object (Name.ts, `ObjectName`).
           const folder = yield* Folders.record({ name: path.basename(seen.path) }).pipe(
             reportingStoreErrors(store, { via: "watch", tool: "folder_watch", operation: "Folders.record" }),
             Effect.orDie
           )
+          yield* Effect.logInfo(`Folder watch: new folder ${folder.id} in the Lake.`)
           yield* save([...others, { folderId: folder.id, ...seen }])
           return folder.id
         }, one.withPermit)

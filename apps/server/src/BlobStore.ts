@@ -3,8 +3,8 @@
 // (docs/architecture.md, "Blob store"). Nothing is deleted from it: the bytes of every version
 // of every file stay.
 //
-// A file's bytes are copied in first, and the copy is what is hashed, so a blob's name matches
-// its bytes even when the file changes meanwhile.
+// A source, its staged copy and the final file are independently verified.
+// A file is recorded only while the verified entry remains in the bound store.
 //
 // The copy is a clone where the file system can make one, as APFS can within one volume: the
 // clone shares the file's blocks, so it takes no time and no room, and when the file is written
@@ -40,11 +40,13 @@
 // It calls Node's file system itself: Effect's FileSystem has no cloning copy.
 import { contentHash, contentId } from "@knowledge-os/lake/File"
 import { Config, Context, Effect, Layer, Option, Path, Predicate, Result, Schema, Semaphore } from "effect"
-import { createHash, randomUUID } from "node:crypto"
-import { constants, createReadStream } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { constants, type BigIntStats } from "node:fs"
 import * as fs from "node:fs/promises"
 import { constants as system } from "node:os"
-import { pipeline } from "node:stream/promises"
+import { bind, cleanup, failure, type Guard, hashFile, Intake, unchanged } from "./Intake.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
+import { makeReader } from "./BlobReader.ts"
 import * as DataDir from "./DataDir.ts"
 import * as Look from "./Look.ts"
 import { attempt, Unreadable } from "./Unreadable.ts"
@@ -75,12 +77,6 @@ const notLoaded = (cause: unknown): string =>
   (Predicate.hasProperty(cause, "message") && Predicate.isString(cause.message) ? cause.message : String(cause))
     .split("\n")[0] ?? ""
 
-const sha256 = async (path: string): Promise<string> => {
-  const hash = createHash("sha256")
-  await pipeline(createReadStream(path), hash)
-  return hash.digest("hex")
-}
-
 // The file no longer looked as it did when it was listed, once its bytes were copied: a program
 // wrote to it meanwhile, or put another file in its place. Nothing of it was stored. `now` is how
 // it looks.
@@ -90,12 +86,16 @@ export class Changed extends Schema.TaggedError<Changed>()("Changed", {
 
 export class BlobStore extends Context.Service<BlobStore, {
   readonly directory: string
+  readonly open: Effect.Success<ReturnType<typeof makeReader>>
   // Stores the bytes of the file at `source`, which looked as `listed` says, and says which
   // content they are. Bytes the store already has are stored once.
   readonly put: (
     source: string,
-    listed: Look.Look
+    listed: Look.Look,
+    op?: Intake
   ) => Effect.Effect<{ readonly contentId: string; readonly size: number }, Unreadable | Changed>
+  readonly guard: Guard
+  readonly confirm: (op: Intake, id: string) => Guard
   // Whether the store has the bytes of this content.
   readonly has: (contentId: string) => Effect.Effect<boolean>
   // The plain file with the bytes of this content; undefined when the ID isn't a content ID.
@@ -108,7 +108,7 @@ export class BlobStore extends Context.Service<BlobStore, {
     directory: string,
     library: () => Promise<CloneLibrary> = () => import("@reflink/reflink"),
     publish: (copy: string, blob: string) => Promise<void> = fs.rename,
-    readDigest: (file: string) => Promise<string> = sha256
+    readDigest: (file: string) => Promise<string> = async (file) => (await hashFile(file)).hash
   ) =>
     Layer.effect(
       BlobStore,
@@ -134,6 +134,10 @@ export class BlobStore extends Context.Service<BlobStore, {
             `Blob store: the copies left in ${incoming} can't be removed (${emptied.failure.code}). They stay there.`
           )
         }
+
+        const workspace = yield* CurrentWorkspace
+        const guard = yield* bind([root, incoming, ...(workspace.dataDir ? [workspace.dataDir] : [])], !!workspace.checkInput)
+        const check = (op: Intake) => Effect.andThen(guard, op.additional)
 
         // Makes `copy` a clone of the file at `source`, or says why it didn't, in words for the
         // log that are the same for every such file.
@@ -166,11 +170,12 @@ export class BlobStore extends Context.Service<BlobStore, {
         // Copies the file's bytes to `copy`: a clone, or a full copy where there is no clone. When
         // the full copy fails too, as for a file that is gone or can't be read, that failure is
         // the answer.
-        const copyIn = Effect.fnUntraced(function*(source: string, copy: string) {
+        const copyIn = Effect.fnUntraced(function*(source: string, copy: string, op: Intake) {
           const whyNot = yield* cloned(source, copy)
           if (whyNot === undefined) return
-          yield* attempt(() => fs.copyFile(source, copy))
-          if (said.has(whyNot)) return
+          yield* check(op)
+          yield* attempt(() => fs.copyFile(source, copy, constants.COPYFILE_EXCL))
+          if (said.has(whyNot) || workspace.checkInput) return
           said.add(whyNot)
           yield* Effect.logInfo(
             `Blob store: ${JSON.stringify(source)} was copied in full, not cloned: ${whyNot}. A full copy takes the ` +
@@ -197,48 +202,86 @@ export class BlobStore extends Context.Service<BlobStore, {
           Effect.catchIf((error) => error.code === "ENOENT", () => Effect.void)
         )
 
-        const put = Effect.fnUntraced(function*(source: string, listed: Look.Look) {
+        const inspect = (file: string) => attempt(() => fs.lstat(file, { bigint: true }))
+        const confirm = Effect.fnUntraced(function*(op: Intake, id: string) {
+          op.stage = "commit"
+          yield* check(op)
+          const target = pathOf(id)
+          if (!target) return yield* failure("FINAL_MISMATCH")
+          // A wrapper may not have retained the entry. In that case only a
+          // fresh verification can authorize this version.
+          if (!op.proof) {
+            const current = yield* attempt(() => hashFile(target))
+            if (contentId(current.hash) !== id) return yield* failure("FINAL_MISMATCH")
+            op.proof = current.before
+            op.digest = current.hash
+          }
+          const entry = yield* inspect(target)
+          if (op.digest !== contentHash(id) || !unchanged(op.proof, entry)) return yield* failure("FINAL_MISMATCH")
+          yield* check(op)
+        })
+
+        const put = Effect.fnUntraced(function*(source: string, listed: Look.Look, op = new Intake()) {
           const copy = path.join(incoming, randomUUID())
-          // `recursive`, because a clone of a directory is a directory: one can be put in the
-          // file's place after the file was listed.
-          yield* Effect.addFinalizer(() =>
-            attempt(() => fs.rm(copy, { recursive: true, force: true })).pipe(
-              Effect.catch((error) =>
-                Effect.logWarning(`Blob store: ${copy}, a copy that wasn't kept, can't be removed (${error.code}). It stays there.`)
-              )
-            )
-          )
-          yield* copyIn(source, copy)
-          // After the copy and before the copy gets its name: a copy that is dropped here was
-          // never a blob. `lstat`, as the listing asks, so a link put in the file's place isn't
-          // taken for the file.
-          const now = Look.of(yield* attempt(() => fs.lstat(source, { bigint: true })))
-          if (!Look.same(listed, now)) return yield* new Changed({ now })
-          const { blob, hash, size } = yield* attempt(async () => {
-            const hash = await readDigest(copy)
-            const { size } = await fs.stat(copy)
-            return { blob: path.join(root, hash), hash, size }
-          })
+          let owned: BigIntStats | undefined
+          op.stage = "before_copy"
+          yield* check(op)
+          op.stage = "source"
+          const original = yield* attempt(() => hashFile(source))
+          const currentSource = yield* inspect(source)
+          const now = Look.of(currentSource)
+          if (!Look.same(listed, now) || !unchanged(original.before, currentSource)) return yield* new Changed({ now })
+          const { hash } = original
+          if (op.digest !== undefined && hash !== op.digest) return yield* failure("STAGING_MISMATCH")
+          op.digest = hash
+          const size = Number(listed.size)
+          const blob = path.join(root, hash)
+          op.stage = "copy"
+          yield* check(op)
+          yield* Effect.addFinalizer(() => cleanup(guard, copy, () => owned))
+          yield* copyIn(source, copy, op)
+          yield* check(op)
+          const staged = yield* inspect(copy)
+          owned = staged
+          const after = yield* inspect(source)
+          if (!unchanged(original.before, after)) return yield* new Changed({ now: Look.of(after) })
+          if (!staged.isFile() || staged.size !== listed.size) return yield* failure("COPY_MISMATCH")
+          const copied = yield* attempt(() => readDigest(copy))
+          if (copied !== hash || !unchanged(staged, yield* inspect(copy))) return yield* failure("COPY_MISMATCH")
+          op.log()
+
+          op.stage = "publication"
           let settled = false
           while (!settled) {
+            yield* check(op)
             const before = yield* lookAt(blob)
             let existingDigest: string | void
-            if (before?.size === BigInt(size)) {
+            if (before?.size === listed.size) {
               existingDigest = yield* attempt(() => readDigest(blob)).pipe(
                 Effect.catchIf((error) => error.code === "ENOENT", () => Effect.void)
               )
               if (existingDigest === undefined) continue
             }
-            // Hashing a blob can take time, so only the identity check and publication hold the permit.
-            // If another arrival repaired it in the meantime, check its new bytes outside the permit.
-            // Reusing an intact blob keeps the file a running conversion may still be reading (SPEC-021).
+            // Keep the long reads outside the permit. If a concurrent
+            // arrival won the race, verify its publication before reuse.
             settled = yield* publishing.withPermits(1)(Effect.uninterruptible(Effect.gen(function*() {
+              yield* check(op)
               const current = yield* lookAt(blob)
               if (current !== undefined && (before === undefined || !Look.same(before, current))) return false
+              if (!unchanged(staged, yield* inspect(copy))) return yield* failure("COPY_MISMATCH")
               if (current === undefined || existingDigest !== hash) yield* attempt(() => publish(copy, blob))
               return true
             })))
           }
+          op.stage = "final"
+          yield* check(op)
+          const final = yield* attempt(() => hashFile(blob))
+          if (final.hash !== hash || final.before.size !== listed.size || !unchanged(final.before, yield* inspect(blob))) {
+            return yield* failure("FINAL_MISMATCH")
+          }
+          yield* check(op)
+          op.proof = final.before
+          op.log()
           return { contentId: contentId(hash), size }
         }, Effect.scoped)
 
@@ -249,7 +292,8 @@ export class BlobStore extends Context.Service<BlobStore, {
             : attempt(() => fs.stat(blob)).pipe(Effect.as(true), Effect.orElseSucceed(() => false))
         }
 
-        return BlobStore.of({ directory: root, put, has, pathOf })
+        const open = yield* makeReader(root, pathOf)
+        return BlobStore.of({ directory: root, guard, confirm, put, has, pathOf, open })
       })
     )
 

@@ -348,19 +348,26 @@ LINKS = [link("l1", "assigned_to", "o11", "K-0000", S1), link("l2", "about", "o9
          *[link(f"d{n}", "assigned_to", f"o{n}", "K-0000", S1) for n in (1, 2, 3, 8, 9, 10, 12, 13)]]      # SPEC-103: a Task has a doer
 
 
-def start(tmp_path, capsys, staged):
+def start(tmp_path, capsys, staged, *, duties=False):
     env = Env(tmp_path, level=4)
     with env.store.tx():
         ObjectIndex(env.store).add_object("person", "Берик Нурланов", ["я"], run=None, owner=True)
     reader = StubReader()
-    raw = make_note(reader, "l1", L1, doc_type="note")
+    statements = [f"Берик Нурланов должен {item['name']}." for item in loop_items()[:3]]
+    proposed = LINKS
+    if duties:
+        # Keep the original looping roots and references. Each link now
+        # cites its own explicit assignment to the actual owner.
+        proposed = [{**link, "quote": statements[i]} if i is not None else link
+                    for link, i in zip(LINKS, [0, None, 0, 1, 2, 0, 1, 2, 1, 2], strict=True)]
+    raw = make_note(reader, "l1", L1 + (" " + " ".join(statements) if duties else ""), doc_type="note")
     log.setup("00000000-0000-7000-8000-000000000001", 4, "test")
     capsys.readouterr()
     if staged:
         p, outcome = staged_note(env, reader, raw, "sha256:" + "5" * 64,
-                                 {"roots": roots(*loop_items()), "links": links(*LINKS)})
+                                 {"roots": roots(*loop_items()), "links": links(*proposed)})
     else:
-        p = params(env.store, model_mod.InjectedSource([answer(*loop_items(), *LINKS)]), reader)
+        p = params(env.store, model_mod.InjectedSource([answer(*loop_items(), *proposed)]), reader)
         outcome = run_mod.process_note(p, content_id="sha256:" + "5" * 64, note=raw, epoch=1, file="F",
                                        modified_at="2026-11-03T12:00:00.000Z")
     return env, p, outcome
@@ -368,7 +375,7 @@ def start(tmp_path, capsys, staged):
 
 @pytest.mark.parametrize("staged", [True, False])
 def test_the_loop_collapses_to_its_kept_items_and_nothing_is_written_for_a_repeat(tmp_path, capsys, staged):
-    env, p, outcome = start(tmp_path, capsys, staged)
+    env, p, outcome = start(tmp_path, capsys, staged, duties=True)
     err = capsys.readouterr().err
     items = {i["id"]: i for i in outcome.draft["items"] if i["kind"] == "object"}
     names = ("o8", "o9", "o10", "o11", "o12", "o13")
@@ -401,6 +408,17 @@ def test_the_loop_collapses_to_its_kept_items_and_nothing_is_written_for_a_repea
     by = {i["id"]: i for i in export["items"] if i["kind"] == "object"}
     for n in names:
         assert by[n]["merged_by"] == "repeat" and by[n]["resolved_to"] == by[first[n]]["resolved_to"]
+
+
+@pytest.mark.parametrize("staged", [True, False])
+def test_the_original_log_has_no_individual_assignments(tmp_path, capsys, staged):
+    env, p, outcome = start(tmp_path, capsys, staged)
+    assert outcome.counts["repeats"] == 6
+    assert not any(c["relation"] == "assigned_to" for c in outcome.batch["claims"])
+    assert any(r["reason"] == "actor_uncertain" and r["evidence"]["quote"] == S1
+               for r in outcome.draft["claimEvidence"]["review"])
+    hand_off(env, p, outcome)
+    assert not env.store.q("SELECT key FROM asrt_assertions WHERE relation_key='assigned_to'")
 
 
 def test_the_loop_in_a_looping_answer_leaves_a_second_look_no_repeat_passage(tmp_path, capsys):

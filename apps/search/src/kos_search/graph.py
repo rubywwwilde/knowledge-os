@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import html
 import importlib.util
+import json
 import os
 import re
 import sqlite3
@@ -20,7 +21,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kos_search import log
+from kos_search import claim_evidence, log
 from kos_search.cut import unit_form
 from kos_search.jobs import format_number
 from kos_search.normal import check_form
@@ -158,6 +159,7 @@ class Loaded:
     members: dict[str, str]                     # registry member's Lake ID -> its key
     trashed: set[str]
     by_object_id: dict[str, str]                # object_id -> Lake ID
+    review: list[dict] = field(default_factory=list)
 
 
 def load(path: Path, end: float) -> Loaded:
@@ -197,8 +199,9 @@ def load(path: Path, end: float) -> Loaded:
         if db.execute("PRAGMA table_info(asrt_emptied)").fetchall():
             trashed = {row[0] for row in db.execute("SELECT lake_id FROM asrt_emptied WHERE lake_marker = ? AND trashed_at IS NOT NULL "
                                                    "AND restored_at IS NULL", (marker,))}
+        review = claim_evidence.load(db, assertions)
         db.execute("COMMIT")
-        return Loaded(version, assertions, objects, keys, runs, members, trashed, by_object_id)
+        return Loaded(version, assertions, objects, keys, runs, members, trashed, by_object_id, review)
     except GraphFault:
         raise
     except sqlite3.Error:
@@ -227,6 +230,7 @@ class GraphOutcome:
     objects: dict[int, list[dict]] = field(default_factory=dict)   # passage number -> its objects
     selected_by: str = "-"                                   # who chose the facts: `rerank` or a `code_*` fallback (SPEC-106)
     select_cost: float | None = None
+    review: list[dict] = field(default_factory=list)
 
     def public(self, cited: set[int] | None = None) -> dict:
         """The `graph` object of the answer's shape."""
@@ -235,7 +239,8 @@ class GraphOutcome:
                  for fact in self.facts]
         return {"state": self.state, "seeds": {"named": self.counters["seeds_named"], "owner": self.owner_seed,
                                                "passages": 0},
-                "objectsVisited": self.counters["objects_visited"], "facts": facts}
+                "objectsVisited": self.counters["objects_visited"], "facts": facts,
+                **({"review": self.review} if self.review else {})}
 
 
 def empty_graph(state: str) -> dict:
@@ -419,6 +424,7 @@ class GraphReader:
     @staticmethod
     def fault(outcome: GraphOutcome, state: str, reason: str) -> None:
         outcome.state, outcome.reason = state, reason
+        outcome.review = []
         outcome.facts, outcome.passages, outcome.lines, outcome.objects = [], [], [], {}
 
     @staticmethod
@@ -615,6 +621,14 @@ class _Run:
         stale = a["note_epoch"] != epoch
         units = self.notes.of(content_id)
         needles = needle_forms(a["quote"])
+        ev = a.get("evidence")
+        if ev:
+            if not claim_evidence.version_matches(ev, note):
+                return _Joined("none")
+            for unit in units:
+                if claim_evidence.inside(ev, unit) and self.holds(needles, self.notes.form(content_id, unit)):
+                    return _Joined("joined", unit, "unit", False)
+            return _Joined("none")
         span = _RANGE.fullmatch(a["byte_range"] or "")
         start, stop = (int(span[1]), int(span[2])) if span else (None, None)
         label, _, number = (a["unit"] or "").partition(":")
@@ -808,9 +822,30 @@ class _Run:
 
     # -- the candidates (one step from the seeds) ----------------------------------------------------------------------------
 
+    def collect_review(self, passages):
+        for item in self.loaded.review:
+            self.tick()
+            if len(self.out.review) >= MAX_FACTS:
+                break
+            ev = item["evidence"]
+            cid = ev["contentId"]
+            if not self.notes.ok(cid) or not claim_evidence.version_matches(ev, self.notes.note(cid)):
+                continue
+            for p in passages:
+                if not claim_evidence.matches_passage(ev, p):
+                    continue
+                if not self.transcripts and (self.is_speech(p) or self.digest(cid) in self.recordings()):
+                    continue
+                if not self.holds(needle_forms(ev["quote"]), check_form(self.model_text(p))):
+                    continue
+                if any(u["unit_id"] == p["unitId"] and claim_evidence.inside(ev, u) for u in self.notes.of(cid)):
+                    self.out.review.append({**item, "passage": p["n"]})
+                    break
+
     def read(self) -> None:
         loaded, counters, out = self.loaded, self.counters, self.out
         counters["assertions"], counters["objects"] = len(loaded.assertions), len(loaded.objects)
+        self.collect_review(self.passages)
         self.seeds = self.find_seeds()
         self.by_passage, self.sourced = self.passage_objects()
         order = self.seeds.order
@@ -887,6 +922,8 @@ class _Run:
             if value in self.loaded.objects:
                 return "object", self.loaded.objects[value]["name"], value
             return None
+        if kind == "date" and "evidence" in a:
+            value = next((d["written"] for d in a["evidence"]["dates"] if d["kind"] == "value"), value)
         if kind in ("date", "number", "text"):
             return kind, value[:FACT_TEXT_CHARS], None
         return None
@@ -934,6 +971,9 @@ class _Run:
             else:
                 full = row["text"]
                 text = self.cut_at(full, full[:TEXT_CHARS], GRAPH_PASSAGE_BYTES)
+            if passage and "evidence" in a and not claim_evidence.matches_passage(a["evidence"], passage):
+                counters["facts_no_source"] += 1
+                continue
             if not self.holds(needle_forms(a["quote"]), check_form(text)):
                 counters["facts_beyond_text"] += 1
                 continue
@@ -945,6 +985,8 @@ class _Run:
                 counters["facts_value_withheld"] += 1
                 continue
             dates = self.dates_of(a, text)
+            if "evidence" in a and not any(d["kind"] != "value" and not d["inferred"] for d in a["evidence"]["dates"]):
+                dates = (None, None)
             recording = (self.is_speech(dict(family=row["family"], anchor=row["anchor"]))
                          or self.digest(a["content_id"]) in self.recordings())
             self.sendable.append(self.candidate(fact, key, passage, text, dates, joined.stale, len(self.sendable), recording))
@@ -1055,6 +1097,11 @@ class _Run:
                    "unitId": row["unit_id"], "anchor": row["anchor"],
                    "range": {"offset": row["note_start"], "bytes": row["note_end"] - row["note_start"]},
                    "fileIds": list(note["file_ids"]), "kind": note["row"]["kind"] or "unknown", "topic": note["row"]["topic"]}
+        if "semantic" in row.keys() and row["semantic"] is not None:
+            fields = json.loads(row["semantic"])
+            for key in ("locations", "sourceRange"):
+                if key in fields:
+                    passage[key] = fields[key]
         if row["page_first"] is not None:
             passage["page"] = {"first": row["page_first"], "last": row["page_last"]}
         if row["start_ms"] is not None:
@@ -1073,6 +1120,7 @@ class _Run:
                 "value": candidate.value, "valueKind": candidate.valueKind, "validFrom": candidate.validFrom,
                 "validTo": candidate.validTo, "timeKind": candidate.timeKind, "passage": passage["n"],
                 "quote": unit_form(a["quote"]), "assertion": candidate.key,
+                "verified": "evidence" in a, **({"evidence": a["evidence"]} if "evidence" in a else {}),
                 "origin": "code" if a["origin"] == "code" else "model", "author": None, "current": candidate.current}
 
     def line(self, fact: dict, dates: tuple) -> str:
@@ -1094,6 +1142,9 @@ class _Run:
                 body = f"{name(a['subject'])} — {relation}: " + (one_line(self.loaded.objects[other]["name"])[:cut] if other
                                                                   else one_line(text)[:VALUE_TEXT_CHARS if kind == "text" else FACT_TEXT_CHARS])
             line = f"{body} | {self.moment(a, dates)} | {'current' if fact['current'] else 'no longer current'}"
+            if "evidence" in a:
+                ev = a["evidence"]
+                line = f'{ev["kind"]} ({ev["basis"]}) | {line}'
             if len(line.encode("utf-8")) <= room or cut <= 8:
                 return line
             cut -= 8

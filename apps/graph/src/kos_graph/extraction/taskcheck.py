@@ -200,6 +200,21 @@ def check(items: list, *, ranges: dict, registry, labels: dict, index, eligible,
         turn = chat.at(place[0]) if (place is not None and chat.has) else None
         return turn is not None and (role is None or turn[1] == role)
 
+    def named_turn(link, forms):
+        # Let the later actor check evaluate a first-person statement
+        # even when the extracted quote omitted the turn's speaker.
+        from kos_graph.extraction import evidence, quotes
+
+        lo, hi = ranges[ikey(link)]
+        for seg in eligible.segments:
+            if not seg.byte_lo <= lo <= hi <= seg.byte_lo + len(seg.text.encode()):
+                continue
+            prefix = seg.text.encode()[:lo-seg.byte_lo].decode().split("\n")[-1]
+            turn = evidence.SPEAKER.match(quotes.decoded_text(prefix))
+            return bool(turn and any(evidence._word(turn[1]) == evidence._word(f) for f in forms)
+                        and evidence.FIRST.search(link.get("quote", "")))
+        return False
+
     # rule 1: the doer is grounded
     for link in links:
         token = _ref(link, "to")
@@ -225,6 +240,8 @@ def check(items: list, *, ranges: dict, registry, labels: dict, index, eligible,
         if any(_meets(i.get("quote", ""), form) for i in quoted for form in forms):
             continue
         if chat.has and any(lies_in(i) for i in quoted) and any(_speaker_meets(s, forms) for s in chat.speakers()):
+            continue
+        if named_turn(link, forms):
             continue
         dropped[ikey(link)] = NOT_IN_QUOTE
 

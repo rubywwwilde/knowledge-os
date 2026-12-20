@@ -10,6 +10,7 @@ export interface WorkspaceEntry {
   readonly address: string
   // Where its MCP endpoint is: `/mcp` or `/w/<id>/mcp`.
   readonly mcp: string
+  readonly fileVersions?: boolean
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
@@ -20,7 +21,7 @@ const entryOf = (value: unknown): WorkspaceEntry | undefined => {
   if (typeof id !== "string" || typeof name !== "string" || typeof address !== "string" || typeof mcp !== "string") {
     return undefined
   }
-  return { id, name, default: value["default"] === true, address, mcp }
+  return { id, name, default: value["default"] === true, address, mcp, ...(value["fileVersions"] === true ? { fileVersions: true } : {}) }
 }
 
 // The server's workspaces, the default first, or undefined when the answer can't be read.

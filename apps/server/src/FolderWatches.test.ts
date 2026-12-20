@@ -10,13 +10,18 @@ import { Reads } from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { inMemory, type Provided } from "@knowledge-os/lake/testing"
 import { MaterializeError, SqliteError, UnknownError } from "@livestore/common"
-import { Context, type Crypto, Duration, Effect, FileSystem, Fiber, Layer, Logger, Path, type Scope, Stream } from "effect"
+import { ConfigProvider, Context, type Crypto, Duration, Effect, FileSystem, Fiber, Layer, Logger, Path, type Scope, Stream } from "effect"
 import { HttpRouter } from "effect/http"
 import { createHash } from "node:crypto"
+import { statSync } from "node:fs"
 import { vi } from "vitest"
 import { BlobStore } from "./BlobStore.ts"
+import * as FolderWatch from "./FolderWatch.ts"
+import * as FolderListing from "./FolderListing.ts"
+import { overlaps } from "./Inside.ts"
 import { FolderRoutes } from "./FolderRoutes.ts"
 import { PipelineHandoff, PipelineReoffer } from "./FolderWatch.ts"
+import { checkStorage } from "./FolderWatchStorage.ts"
 import { FolderWatches } from "./FolderWatches.ts"
 import { eventually } from "./testing.ts"
 import { WatchedFiles } from "./WatchedFiles.ts"
@@ -212,7 +217,7 @@ describe("The folders the server watches", () => {
       const id = yield* Effect.scoped(Effect.gen(function*() {
         const watches = yield* started
         const added = yield* watches.add(library)
-        yield* eventually(Effect.map(pathsIn(added.folderId), (paths) => paths.length === 1))
+        yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1))
         return added.folderId
       }))
 
@@ -243,7 +248,7 @@ describe("The folders the server watches", () => {
       assert.include(yield* message(watches.add(`${library}/books/Dune.md`)), "It isn't a folder.")
       // The folder that holds the blob store: the server would take in its own files.
       const around = (yield* Path.Path).dirname(yield* fs.realPath(blobs.directory))
-      assert.include(yield* message(watches.add(around)), "blob store is inside the watched folder")
+      assert.include(yield* message(watches.add(around)), "overlaps the server's blob store")
       assert.include(yield* message(watches.stop("no-such-folder")), "no such folder")
       assert.deepStrictEqual(yield* folderNames, [])
       assert.deepStrictEqual(yield* watches.list, [])
@@ -273,6 +278,7 @@ describe("The folders the server watches", () => {
         ),
         (web) => Effect.promise(() => web.dispose())
       )
+      const operations: Array<string> = []
       const ask = (address: string, body?: unknown, headers: Record<string, string> = {}) =>
         Effect.promise(async () => {
           const response = await handler(
@@ -283,6 +289,8 @@ describe("The folders the server watches", () => {
             })
           )
           // The answers are read as they come: these tests are what checks their shape.
+          const operation = response.headers.get("x-operation-id")
+          if (operation) operations.push(operation)
           const json: any = await response.json().catch(() => undefined)
           return { status: response.status, json }
         })
@@ -317,13 +325,15 @@ describe("The folders the server watches", () => {
       // A page of another site, open in a browser on this machine, is refused.
       const other = yield* ask("/folders", { path: library }, { origin: "https://example.com" })
       assert.strictEqual(other.status, 403)
+      assert.lengthOf(operations, 2)
+      assert.strictEqual(new Set(operations).size, 2)
     }))
 })
 
 // A watch outlives a failed pass and says so (SPEC-100, amendment of 2026-12-15; T-150). The Lake and the file system are
 // given faults by flags a test flips, and the watches wait 200 milliseconds, not a minute, before they try again.
 describe("A folder watch that fails", () => {
-  const fault: { commits: boolean; stopped: boolean; handoff: boolean; reofferNever: boolean; watch: false | "throw" | "interrupt" | "free text" } = {
+  const fault: { commits: boolean; stopped: boolean; handoff: boolean; reofferNever: boolean; watch: false | "throw" | "delayed" | "interrupt" | "free text" | "quiet" } = {
     commits: false,
     stopped: false,
     handoff: false,
@@ -339,14 +349,16 @@ describe("A folder watch that fails", () => {
   // What the pipeline is offered: each hand-off that was made, and each offer of a folder again.
   const handedOff: Array<string> = []
   const reoffered: Array<string> = []
+  const passRuns: Array<string> = []
   let offersInterrupted = 0
+  let nativeStarts = 0
 
   const faulty = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.updateContext(effect, (context: Context.Context<R>) =>
-      Context.makeUnsafe(new Map([[PipelineHandoff.key, (registration: { readonly path?: string }) =>
+      Context.makeUnsafe(new Map([[PipelineHandoff.key, (registration: { readonly fileId: string; readonly run: string }) =>
         fault.handoff
           ? Effect.die(new Error("invented hand-off failure"))
-          : Effect.sync(() => { handedOff.push(String((registration as { fileId: string }).fileId)) })],
+          : Effect.sync(() => { handedOff.push(registration.fileId); passRuns.push(registration.run) })],
       [PipelineReoffer.key, (folderId: string) =>
         Effect.sync(() => { reoffered.push(folderId) }).pipe(Effect.andThen(fault.reofferNever
           ? Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => { offersInterrupted += 1 })))
@@ -371,12 +383,18 @@ describe("A folder watch that fails", () => {
           ? {
             ...(service as FileSystem.FileSystem),
             watch: (...args: Parameters<FileSystem.FileSystem["watch"]>) => {
+              nativeStarts += 1
               if (fault.watch === "throw") throw new Error("invented watch failure with a secret message")
+              if (fault.watch === "delayed") {
+                return Stream.fromEffect(Effect.sleep(Duration.millis(10)).pipe(
+                  Effect.andThen(Effect.die(new Error("invented delayed failure")))
+                ))
+              }
               // A defect whose name is free text, as a library may throw.
               if (fault.watch === "free text") throw { name: "Failed to open /private/invented/path: secret message" }
               // An inner cause that is interruption only (a child that was interrupted and joined), the watch's own fiber not interrupted.
-              // The watch builds its stream once and runs it every round, so the fault is read when the stream runs.
               const real = (service as FileSystem.FileSystem).watch(...args)
+              if (fault.watch === "quiet") return real.pipe(Stream.filter(() => false))
               if (fault.watch === "interrupt") {
                 const interrupted = Stream.fromEffect(Effect.gen(function*() {
                   const child = yield* Effect.forkChild(Effect.never)
@@ -385,7 +403,7 @@ describe("A folder watch that fails", () => {
                 }))
                 return Stream.suspend(() => fault.watch === "interrupt" ? interrupted : real) as never
               }
-              return (service as FileSystem.FileSystem).watch(...args)
+              return real
             }
           }
           : service
@@ -413,8 +431,10 @@ describe("A folder watch that fails", () => {
           fault.handoff = false
           fault.reofferNever = false
           handedOff.length = 0
+          passRuns.length = 0
           reoffered.length = 0
           offersInterrupted = 0
+          nativeStarts = 0
           written.length = 0
           logged.length = 0
           return vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
@@ -425,6 +445,275 @@ describe("A folder watch that fails", () => {
         () => body(parent).pipe(Effect.provide(Logger.layer([Logger.make((options) => { logged.push(String(options.message)) })]))),
         (spy) => Effect.sync(() => spy.mockRestore())
       ))
+
+  const checks = (id: string) => lines("WATCH_STORAGE_CHECK").filter((line) => line.folder_id === id)
+  const configured = (data: string, graph = "") => startedFaulty.pipe(
+    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: data, GRAPH_DATA_DIR: graph })))
+  )
+
+  faultyServer("refuses storage before registration, native watch setup, listing or copying", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const folders = yield* WatchedFolders
+      const blobs = yield* BlobStore
+      const graph = yield* folder(parent, "graph", { "probe.md": "graph probe" })
+      const child = yield* folder(blobs.directory, "nested", { "probe.md": "blob probe" })
+      const alias = parent + "/private-alias"
+      yield* fs.symlink(graph, alias)
+      const watches = yield* configured(parent)
+      const spies = [
+        vi.spyOn(folders, "folderAt"), vi.spyOn(folders, "setAsked"),
+        vi.spyOn(FolderListing, "list"), vi.spyOn(blobs, "put")
+      ]
+      try {
+        for (const root of [graph, alias, child, blobs.directory, parent]) {
+          const refusal = yield* message(watches.add(root))
+          assert.include(refusal, "Choose a separate folder")
+          assert.notInclude(refusal, root)
+        }
+        yield* Effect.flip(watches.add(parent + "/missing"))
+        yield* Effect.flip(watches.add("not-absolute"))
+        for (const spy of spies) assert.isEmpty(spy.mock.calls)
+        assert.strictEqual(nativeStarts, 0)
+        assert.deepStrictEqual(yield* watches.list, [])
+        assert.deepStrictEqual(yield* folderNames, [])
+        assert.deepStrictEqual(handedOff, [])
+        assert.isEmpty(lines("WATCH_STORAGE_CHECK"))
+        const events = lines("FOLDER_ADMISSION")
+        assert.deepStrictEqual(events.map((event) => event.reason), [
+          "graph_overlap", "graph_overlap", "blob_overlap", "blob_overlap", "data_overlap", "missing_root", "relative_path"
+        ])
+        assert.isTrue(events.every((event) => event.outcome === "refused" && !event.folder_id))
+        assert.deepInclude(events[5], { step: "resolve", error_class: "ENOENT" })
+        assert.notInclude(everything(), parent)
+        assert.notInclude(everything(), blobs.directory)
+      } finally {
+        for (const spy of spies) spy.mockRestore()
+      }
+    }))
+
+  faultyServer("rechecks roots redirected into graph or blobs after admission but before the first watch", (parent) =>
+    Effect.gen(function*() {
+      const blobs = yield* BlobStore
+      const graph = yield* folder(parent, "graph", { "probe.md": "graph probe" })
+      const child = yield* folder(blobs.directory, "nested", { "probe.md": "blob probe" })
+      const fs = yield* FileSystem.FileSystem
+      const firstRoot = yield* folder(parent, "first")
+      const secondRoot = yield* folder(parent, "second")
+      const sibling = yield* folder(parent, "graph-files", { "normal.md": "allowed" })
+      const folders = yield* WatchedFolders
+      const save = folders.setAsked
+      const redirect = vi.spyOn(folders, "setAsked")
+      for (const [root, target] of [[firstRoot, graph], [secondRoot, child]] as const) {
+        redirect.mockImplementationOnce((id, asked) => save(id, asked).pipe(
+          Effect.andThen(fs.rename(root, root + "-saved")), Effect.andThen(fs.symlink(target, root)), Effect.orDie
+        ))
+      }
+      const watches = yield* configured(parent)
+      const list = vi.spyOn(FolderListing, "list")
+      const put = vi.spyOn(blobs, "put")
+      try {
+        const first = yield* watches.add(firstRoot)
+        const second = yield* watches.add(secondRoot)
+        yield* eventually(Effect.map(watches.list, (all) => all.every((row) => row.problem !== null)))
+        assert.deepInclude(checks(first.folderId)[0], { phase: "pass", reason: "graph_overlap", state: "pending" })
+        assert.deepInclude(checks(second.folderId)[0], { phase: "pass", reason: "blob_overlap", state: "pending" })
+        assert.strictEqual(nativeStarts, 0)
+        assert.strictEqual(list.mock.calls.length, 0)
+        assert.strictEqual(put.mock.calls.length, 0)
+        assert.deepStrictEqual(handedOff, [])
+        // Exercise just the initial scan. A native event can legitimately trigger a second
+        // read of this freshly written file under WatchedFiles.whyRead.
+        fault.watch = "quiet"
+        const allowed = yield* watches.add(sibling)
+        yield* eventually(Effect.map(watches.list, (all) => all.find((row) => row.folderId === allowed.folderId)?.lastPass?.files === 1))
+        assert.isNotEmpty(list.mock.calls)
+        assert.isTrue(list.mock.calls.every(([root]) => root === sibling))
+        assert.strictEqual(nativeStarts, 1)
+        assert.strictEqual(put.mock.calls.length, 1)
+        assert.lengthOf(passRuns, 1)
+        assert.strictEqual(put.mock.calls[0]?.[0], sibling + "/normal.md")
+        assert.strictEqual(put.mock.calls[0]?.[2]?.folder, allowed.folderId)
+        assert.strictEqual(put.mock.calls[0]?.[2]?.run, passRuns[0])
+        assert.deepStrictEqual(yield* pathsIn(allowed.folderId), ["normal.md"])
+        assert.isTrue(checks(allowed.folderId).some((line) => line.step === "scan" && line.operation_id === passRuns[0]))
+        assert.deepStrictEqual(yield* pathsIn(first.folderId), [])
+        assert.deepStrictEqual(yield* pathsIn(second.folderId), [])
+      } finally {
+        redirect.mockRestore()
+        list.mockRestore()
+        put.mockRestore()
+      }
+    }))
+
+  faultyServer("checks both spellings of an external graph and a future target behind a trailing slash", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const root = yield* folder(parent, "input")
+      const other = yield* folder(parent, "other")
+      yield* folder(root, "child")
+      yield* folder(other, "child")
+      yield* fs.symlink(root + "/child", other + "/alias")
+      yield* fs.symlink(other + "/child", root + "/alias")
+      yield* fs.symlink("input/future", parent + "/link")
+      for (const graph of [other + "/alias/../graph", root + "/alias/../graph", parent + "/link/"]) {
+        const watches = yield* configured(parent, graph)
+        assert.include(yield* message(watches.add(root)), "graph store")
+        assert.deepStrictEqual(yield* watches.list, [])
+        const check = yield* checkStorage(root, "retained", "watch").pipe(
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: parent, GRAPH_DATA_DIR: graph })))
+        )
+        assert.strictEqual(check.state, "pending")
+        assert.strictEqual(checks("retained").at(-1)?.reason, "graph_overlap")
+        assert.isFalse(yield* fs.exists(graph))
+      }
+      assert.isTrue(yield* overlaps(root, parent + "/link/"))
+      assert.strictEqual(nativeStarts, 0)
+    }))
+
+  faultyServer("refuses an indeterminate storage lookup, then admits the disjoint sibling", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const root = yield* folder(parent, "graph-files")
+      const graph = parent + "/graph"
+      yield* fs.symlink("graph", graph)
+      const watches = yield* configured(parent, graph)
+      assert.include(yield* message(watches.add(root)), "Restore access and try again")
+      assert.deepInclude(lines("FOLDER_ADMISSION")[0], {
+        outcome: "refused", reason: "check_failed", step: "storage", error_class: "ELOOP"
+      })
+      assert.deepStrictEqual(yield* watches.list, [])
+      assert.strictEqual(nativeStarts, 0)
+      yield* fs.remove(graph)
+      const added = yield* watches.add(root)
+      assert.deepInclude(lines("FOLDER_ADMISSION")[1], { outcome: "accepted", reason: "new", folder_id: added.folderId })
+      assert.isFalse(yield* fs.exists(graph))
+    }))
+
+  faultyServer("checks before restarting an ended watch, then recognizes a repeat, move and replacement", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const root = yield* folder(parent, "first-location")
+      const graph = parent + "/graph"
+      const watches = yield* configured(parent)
+      const watch = vi.spyOn(FolderWatch, "watch").mockReturnValueOnce(Effect.void)
+      try {
+        const first = yield* watches.add(root)
+        yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem?.includes("stopped") === true))
+        yield* fs.symlink(root, graph)
+        assert.include(yield* message(watches.add(root)), "graph store")
+        assert.lengthOf(watch.mock.calls, 1)
+        yield* fs.remove(graph)
+        assert.strictEqual((yield* watches.add(root)).folderId, first.folderId)
+        yield* fs.symlink(root, parent + "/alias")
+        assert.strictEqual((yield* watches.add(parent + "/alias")).folderId, first.folderId)
+        assert.lengthOf(watch.mock.calls, 2)
+        yield* watches.stop(first.folderId)
+        // A rename is identifiable only on a filesystem that provides birth times.
+        if (statSync(root, { bigint: true }).birthtimeNs === 0n) return
+        const moved = parent + "/second-location"
+        yield* fs.rename(root, moved)
+        assert.strictEqual((yield* watches.add(moved)).folderId, first.folderId)
+        yield* watches.stop(first.folderId)
+        yield* fs.rename(moved, moved + "-saved")
+        yield* fs.makeDirectory(moved)
+        assert.strictEqual((yield* watches.add(moved)).folderId, first.folderId)
+        assert.include(everything(), `folder ${first.folderId} moved`)
+        assert.include(everything(), `another directory replaced folder ${first.folderId}`)
+        assert.notInclude(everything(), parent)
+        const events = lines("FOLDER_ADMISSION")
+        assert.deepStrictEqual(events.map((line) => line.reason), [
+          "new", "graph_overlap", "restarted", "already_running", "restarted", "restarted"
+        ])
+        assert.strictEqual(new Set(events.map((line) => line.operation_id)).size, events.length)
+      } finally {
+        watch.mockRestore()
+      }
+    }))
+
+  faultyServer("skips a saved alias at startup but retries a missing root through an unsafe return", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const root = yield* folder(parent, "Inbox", { "one.md": "original" })
+      const graph = yield* folder(parent, "graph", { "probe.md": "must stay out" })
+      const id = yield* Effect.scoped(Effect.gen(function*() {
+        const watches = yield* configured(parent)
+        const added = yield* watches.add(root)
+        yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1))
+        return added.folderId
+      }))
+      yield* fs.rename(root, root + "-away")
+      yield* fs.symlink(graph, root)
+      yield* Effect.scoped(Effect.gen(function*() {
+        const watches = yield* configured(parent)
+        assert.isFalse((yield* watches.list)[0]?.watched)
+        assert.deepInclude(checks(id).at(-1), { phase: "resume", state: "skipped", reason: "graph_overlap" })
+      }))
+      yield* fs.remove(root)
+      const pending = yield* configured(parent)
+      assert.deepInclude(checks(id).at(-1), { phase: "resume", state: "pending", reason: "missing_root" })
+      yield* fs.symlink(graph, root)
+      yield* eventually(Effect.sync(() => checks(id).at(-1)?.reason === "graph_overlap"))
+      assert.deepInclude(checks(id).at(-1), { phase: "pass", state: "pending" })
+      assert.deepStrictEqual(yield* pathsIn(id), ["one.md"])
+      yield* fs.remove(root)
+      yield* fs.rename(root + "-away", root)
+      yield* fs.writeFileString(root + "/two.md", "recovered")
+      yield* eventually(Effect.map(pending.list, (all) => all[0]?.lastPass?.files === 2))
+      assert.deepStrictEqual(yield* pathsIn(id), ["one.md", "two.md"])
+      assert.lengthOf(handedOff, 2)
+      assert.strictEqual(new Set(checks(id).map((line) => line.operation_id)).size, checks(id).length)
+      assert.notInclude(JSON.stringify(checks(id)), parent)
+    }))
+
+  faultyServer("rechecks a future external graph between passes and keeps prior placements until recovery", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const root = yield* folder(parent, "Library", { "one.md": "original" })
+      const graph = parent + "/external"
+      const watches = yield* configured(parent, graph + "/future")
+      const added = yield* watches.add(root)
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1))
+      assert.isFalse(yield* fs.exists(graph))
+      yield* fs.symlink(root + "/also-future", graph)
+      yield* fs.writeFileString(root + "/probe.md", "blocked")
+      yield* eventually(Effect.sync(() => checks(added.folderId).some((line) =>
+        line.step === "scan" && line.reason === "graph_overlap")))
+      assert.deepStrictEqual(yield* pathsIn(added.folderId), ["one.md"])
+      assert.lengthOf(handedOff, 1)
+      assert.include(yield* message(watches.add(root)), "graph store")
+      assert.deepInclude(lines("FOLDER_ADMISSION").at(-1), { outcome: "refused", reason: "graph_overlap" })
+      yield* fs.remove(root + "/probe.md")
+      yield* fs.remove(graph)
+      yield* fs.writeFileString(root + "/two.md", "accepted")
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 2))
+      assert.deepStrictEqual(yield* pathsIn(added.folderId), ["one.md", "two.md"])
+      assert.lengthOf(handedOff, 2)
+    }))
+
+  withServer("resolves parent steps after links and relative aliases to future stores", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const root = yield* folder(parent, "input")
+      const sibling = yield* folder(parent, "input-next")
+      yield* folder(root, "child")
+      yield* folder(root, "graph")
+      yield* fs.symlink(root + "/child", parent + "/alias")
+      yield* fs.symlink("alias/../future", parent + "/future-link")
+      for (const store of ["/alias/../graph", "/alias/../new", "/future-link", "/future-link/graph"]) {
+        assert.isTrue(yield* overlaps(root, parent + store))
+        assert.isFalse(yield* overlaps(sibling, parent + store))
+      }
+    }))
+
+  faultyServer("leaves a relative graph setting invalid without reserving the default store", (parent) =>
+    Effect.gen(function*() {
+      const root = yield* folder(parent, "graph", { "allowed.md": "no graph configured" })
+      const watches = yield* configured(parent, "relative")
+      const added = yield* watches.add(root)
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1))
+      assert.deepStrictEqual(yield* pathsIn(added.folderId), ["allowed.md"])
+    }))
 
   faultyServer("goes on after a pass dies of a store error, names the reason, and records what it missed", (parent) =>
     Effect.gen(function*() {
@@ -456,34 +745,48 @@ describe("A folder watch that fails", () => {
       assert.deepStrictEqual(lines("FOLDER_WATCH_ENDED"), [])
     }))
 
-  faultyServer("logs and records a watch that ends on its own, and starts it again when its folder is added", (parent) =>
+  faultyServer("retries a native watch failure without another registration or a pass over the folder", (parent) =>
     Effect.gen(function*() {
       const library = yield* folder(parent, "Library", { "a.md": "first" })
       const watches = yield* startedFaulty
       fault.watch = "throw"
       const added = yield* watches.add(library)
-      const ended = "The watch of this folder stopped (Error)."
-      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === ended))
-      assert.deepStrictEqual(
-        (yield* watches.list).map((state) => [state.path, state.watched, state.problem]),
-        [[library, true, ended]]
-      )
-      const [line, ...more] = lines("FOLDER_WATCH_ENDED")
-      assert.lengthOf(more, 0)
-      assert.deepInclude(line, { function: "FolderWatches", folder_id: added.folderId, outcome: "defect", error_class: "Error", importance: 10 })
-      assert.notInclude(everything(), "secret message")
-      assert.deepStrictEqual(yield* pathsIn(added.folderId), [])
-
-      // Adding the folder again starts a watch, which passes.
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === "The server can't watch this folder (Error)."))
       fault.watch = false
-      const again = yield* watches.add(library)
-      assert.strictEqual(again.folderId, added.folderId)
-      yield* eventually(Effect.map(pathsIn(added.folderId), (paths) => paths.length === 1))
+      const [line, ...more] = lines("WATCH_NATIVE_FAILED")
+      assert.lengthOf(more, 0)
+      assert.deepInclude(line, { folder_id: added.folderId, state: "pending", step: "watch", error_class: "Error" })
+      assert.strictEqual(line?.operation_id, lines("WATCH_STORAGE_CHECK")[0]?.operation_id)
+      assert.notInclude(everything(), "secret message")
+      assert.notInclude(JSON.stringify(line), library)
+      assert.deepStrictEqual(yield* pathsIn(added.folderId), [])
       yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1 && all[0]?.problem === null))
-      assert.lengthOf(lines("FOLDER_WATCH_ENDED"), 1)
+      assert.deepStrictEqual(yield* pathsIn(added.folderId), ["a.md"])
+      assert.deepStrictEqual(lines("FOLDER_WATCH_ENDED"), [])
     }))
 
-  faultyServer("takes an ended watch off the list when it is stopped", (parent) =>
+  faultyServer("drops the first queued scan when the native watch fails asynchronously before listing", (parent) =>
+    Effect.gen(function*() {
+      const library = yield* folder(parent, "Library", { "a.md": "first" })
+      const watches = yield* startedFaulty
+      const list = vi.spyOn(FolderListing, "list")
+      try {
+        fault.watch = "delayed"
+        const added = yield* watches.add(library)
+        yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem !== null))
+        assert.isNull((yield* watches.list)[0]?.lastPass)
+        assert.strictEqual(list.mock.calls.length, 0)
+        assert.lengthOf(lines("WATCH_NATIVE_FAILED"), 1)
+        assert.notInclude(everything(), "invented delayed failure")
+        fault.watch = false
+        yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1))
+        assert.deepStrictEqual(yield* pathsIn(added.folderId), ["a.md"])
+      } finally {
+        list.mockRestore()
+      }
+    }))
+
+  faultyServer("takes a pending watch off the list when it is stopped", (parent) =>
     Effect.gen(function*() {
       const library = yield* folder(parent, "Library", { "a.md": "first" })
       const watches = yield* startedFaulty
@@ -555,8 +858,8 @@ describe("A folder watch that fails", () => {
       fault.watch = "interrupt"
       const added = yield* watches.add(library)
       yield* eventually(Effect.map(watches.list, (all) =>
-        all[0]?.problem === "An error inside the server stopped the pass (interrupted)."))
-      assert.include(logged.join("\n"), "made no pass over the watched folder")
+        all[0]?.problem === "The server can't watch this folder (interrupted)."))
+      assert.strictEqual(lines("WATCH_NATIVE_FAILED")[0]?.error_class, "interrupted")
       assert.deepStrictEqual(lines("FOLDER_WATCH_ENDED"), [])
       fault.watch = false
       yield* fs.writeFileString(`${library}/later.md`, "written after the fault")
@@ -611,8 +914,8 @@ describe("A folder watch that fails", () => {
       const watches = yield* startedFaulty
       fault.watch = "free text"
       yield* watches.add(library)
-      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === "The watch of this folder stopped (unknown)."))
-      assert.deepStrictEqual(lines("FOLDER_WATCH_ENDED").map((line) => line.error_class), ["unknown"])
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === "The server can't watch this folder (unknown)."))
+      assert.deepStrictEqual(lines("WATCH_NATIVE_FAILED").map((line) => line.error_class), ["unknown"])
       assert.notInclude(everything(), "secret message")
       assert.notInclude(everything(), "/private/invented")
     }))

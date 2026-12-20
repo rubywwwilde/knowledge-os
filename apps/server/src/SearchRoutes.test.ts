@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 // `POST /notes/search` against the MCP tool `search` (SPEC-066): both routers are built over one fake search module and
 // one copy of the Lake, each case is sent to both, and the answers are compared. Also the route's refusals, the example of
 // docs/mcp-schema.md decoded by the tool's own schemas, and the end of an MCP session by `DELETE /mcp`.
@@ -86,13 +87,14 @@ const fake = (): Fake => {
   return self
 }
 
-const harness = Effect.fnUntraced(function*(search: Fake, env: Record<string, string> = {}) {
+const harness = Effect.fnUntraced(function*(search: Fake, env: Record<string, string> = {},
+  note: PipelineView["Service"]["note"] = () => Effect.succeed({ found: false })) {
   const fs = yield* FileSystem.FileSystem
   const history = yield* freshHistory
   const copy = yield* serverCopy(history, yield* fs.makeTempDirectoryScoped(), yield* Effect.scope)
   const view = Layer.mock(PipelineView)({
     availability: Effect.succeed({ state: "ready" }),
-    note: () => Effect.succeed({ found: false })
+    note
   })
   const api: SearchApi = {
     state: Effect.sync(() => search.state),
@@ -101,7 +103,8 @@ const harness = Effect.fnUntraced(function*(search: Fake, env: Record<string, st
     answer: (operationId, request) => search.answer(operationId, request),
     answerStatus: Effect.sync(() => search.answerStatus as any)
   }
-  const blobs = BlobStore.layer(yield* fs.makeTempDirectoryScoped()).pipe(Layer.provide(NodeServices.layer))
+  const directory = yield* fs.makeTempDirectoryScoped()
+  const blobs = BlobStore.layer(directory).pipe(Layer.provide(NodeServices.layer))
   const { handler } = yield* Effect.acquireRelease(
     Effect.sync(() =>
       HttpRouter.toWebHandler(
@@ -124,7 +127,7 @@ const harness = Effect.fnUntraced(function*(search: Fake, env: Record<string, st
           if (text === "") continue
           try {
             const record = JSON.parse(text)
-            if (record.function === "McpSearch" || record.function === "SearchRoutes" || record.function === "McpAnswer") lines.push(record)
+            if (record.function === "Citation" || record.function === "McpSearch" || record.function === "SearchRoutes" || record.function === "McpAnswer") lines.push(record)
           } catch {
             // Not one of ours.
           }
@@ -195,7 +198,7 @@ const harness = Effect.fnUntraced(function*(search: Fake, env: Record<string, st
       placement: { folderId: folder.id, path: `file-${++made}.md` },
       version: { contentId, size: 10, modifiedAt: "2026-11-30T09:00:00Z" }
     }))
-  return { lines, mcp, open, session, tool, answerTool, route, file, handler, copy }
+  return { directory, lines, mcp, open, session, tool, answerTool, route, file, handler, copy }
 })
 
 const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>) =>
@@ -520,6 +523,167 @@ describe("the tool's contract does not move", () => {
 // ---- The answer (SPEC-091) ---------------------------------------------------------------------------------------------
 
 describe("the answer: the tool and POST /notes/answer", () => {
+  it.live("offers uncited inspection on both surfaces only for a current in-scope passage after rejection", () =>
+    live(Effect.gen(function*() {
+      const search = fake()
+      const markdown = "Смена"
+      const bytes = Buffer.byteLength(markdown)
+      const sha256 = createHash("sha256").update(markdown).digest("hex")
+      const contentId = "sha256:" + sha256
+      let epoch = 1
+      const h = yield* harness(search, {}, () =>
+        Effect.succeed({ found: true, epoch, final: true, markdown, sha256, describe: { state: "done" } }))
+      const fs = yield* FileSystem.FileSystem
+      const path = h.directory + "/" + sha256
+      yield* fs.writeFileString(path, markdown)
+      const file = yield* h.file(contentId)
+      const duplicate = yield* h.file(contentId)
+      const original = search.answer
+      search.answer = (id, query) => original(id, query).pipe(Effect.map((out: any) => ({
+        ...out, answer: {
+          ...out.answer, state: "rejected", reason: "all_statements_removed", statements: [], removed: 1,
+          passages: [{ ...out.answer.passages[0], kind: "text", contentId, cited: false, sentText: markdown, fileIds: [duplicate.id, file.id],
+            note: { contentId, epoch }, text: markdown, sentBytes: bytes, range: { offset: 0, bytes } }]
+        }
+      })))
+      const question = { query: "Что?", filters: { fileIds: [file.id] } }
+      const http = (yield* h.route({ path: "/notes/answer", body: question })).json
+      const rpc = (yield* h.answerTool(question)).result.structuredContent
+      for (const reply of [http, rpc]) {
+        assert.equal(reply.answer.state, "rejected")
+        assert.equal(reply.answer.statements.length, 0)
+        const passage = reply.answer.passages[0]
+        assert.equal(passage.cited, false)
+        assert.deepStrictEqual(passage.fileIds, [file.id])
+        assert.notProperty(passage, "sentText")
+        assert.match(passage.sourceReference, /^[a-f0-9]{64}$/)
+      }
+      const web = http.answer.passages[0].sourceReference
+      const agent = rpc.answer.passages[0].sourceReference
+      assert.notEqual(web, agent)
+      const inspect = (body: object) => h.route({ path: "/notes/citation", body })
+      const call = (args: object) => h.mcp({ id: 132, method: "tools/call",
+        params: { name: "read_citation", arguments: args } }, h.session)
+        .pipe(Effect.flatMap(r => Effect.promise(() => r.json() as Promise<any>)))
+      const opened = yield* inspect({ reference: web })
+      assert.strictEqual(opened.status, 200)
+      assert.strictEqual(opened.headers.get("x-operation-id"), opened.json.operationId)
+      assert.deepInclude(opened.json, { fileId: file.id, answerOperationId: http.operationId,
+        preview: { kind: "text", text: markdown } })
+      assert.equal(opened.json.purpose, "passage")
+      assert.notProperty(opened.json, "statement")
+      const result = (yield* call({ reference: agent })).result
+      assert.deepInclude(JSON.parse(result.content[0].text), { fileId: file.id, answerOperationId: rpc.operationId,
+        preview: { kind: "text", text: markdown } })
+      for (const body of [{ reference: agent }, { reference: web, choice: 1 }, { reference: web, extra: true }]) {
+        const denied = yield* inspect(body)
+        assert.strictEqual(denied.status, 400)
+        assert.match(denied.json.operationId, /^[0-9a-f-]{36}$/)
+        assert.notInclude(JSON.stringify(denied.json), markdown)
+      }
+      assert.isTrue((yield* call({ reference: web })).result.isError)
+      assert.include((yield* call({ reference: agent, extra: true })).error.message, "Operation")
+      epoch++
+      assert.strictEqual((yield* inspect({ reference: web })).status, 400)
+      epoch--
+      yield* fs.writeFileString(path, "Схема")
+      assert.isTrue((yield* call({ reference: agent })).result.isError)
+      yield* fs.writeFileString(path, markdown)
+      yield* h.copy.run(Objects.trash({ id: file.id }))
+      assert.strictEqual((yield* inspect({ reference: web })).status, 400)
+      assert.isTrue((yield* call({ reference: agent })).result.isError)
+      yield* h.copy.run(Objects.restore({ id: file.id }))
+      const replace = (id: string, cid: string) => h.copy.run(Files.newVersion({
+        id, version: { contentId: cid, size: bytes, modifiedAt: "2026-11-30T09:00:00Z" }
+      }))
+      yield* replace(duplicate.id, idOf("f"))
+      yield* replace(file.id, contentId)
+      assert.strictEqual((yield* inspect({ reference: web })).status, 200)
+      assert.notOk((yield* call({ reference: agent })).result.isError)
+      for (const cid of [idOf("b"), contentId]) {
+        yield* replace(file.id, cid)
+        assert.strictEqual((yield* inspect({ reference: web })).status, 400)
+        assert.isTrue((yield* call({ reference: agent })).result.isError)
+      }
+      for (const part of [web, agent, markdown]) assert.notInclude(JSON.stringify(h.lines), part)
+      assert.strictEqual(search.answersAsked.length, 2)
+    })), 60_000)
+
+  it.live("keeps separate HTTP and MCP references for the selected copy and refuses stale or corrupt originals", () =>
+    live(Effect.gen(function*() {
+      const search = fake()
+      const markdown = "Смена"
+      const bytes = Buffer.byteLength(markdown)
+      const sha256 = createHash("sha256").update(markdown).digest("hex")
+      const contentId = "sha256:" + sha256
+      let epoch = 1
+      const h = yield* harness(search, {}, () =>
+        Effect.succeed({ found: true, epoch, final: true, markdown, sha256, describe: { state: "done" } }))
+      const fs = yield* FileSystem.FileSystem
+      const path = h.directory + "/" + sha256
+      yield* fs.writeFileString(path, markdown)
+      const file = yield* h.file(contentId)
+      const duplicate = yield* h.file(contentId)
+      const original = search.answer
+      search.answer = (id, query) => original(id, query).pipe(Effect.map((out: any) => ({
+        ...out, answer: {
+          ...out.answer, statements: [{ ...out.answer.statements[0], text: markdown }],
+          passages: [{ ...out.answer.passages[0], kind: "text", contentId, fileIds: [file.id, duplicate.id],
+            note: { contentId, epoch }, text: markdown, sentBytes: bytes, range: { offset: 0, bytes } }]
+        }
+      })))
+      const question = { query: "Что?" }
+      const http = (yield* h.route({ path: "/notes/answer", body: question })).json
+      const rpc = (yield* h.answerTool(question)).result.structuredContent
+      const web = http.answer.statements[0].destinations[0].reference
+      const agent = rpc.answer.statements[0].destinations[0].reference
+      assert.notEqual(web, agent)
+      const inspect = (body: object) => h.route({ path: "/notes/citation", body })
+      const call = (args: object) => h.mcp({ id: 132, method: "tools/call",
+        params: { name: "read_citation", arguments: args } }, h.session)
+        .pipe(Effect.flatMap(r => Effect.promise(() => r.json() as Promise<any>)))
+      const opened = yield* inspect({ reference: web })
+      assert.strictEqual(opened.status, 200)
+      assert.strictEqual(opened.headers.get("x-operation-id"), opened.json.operationId)
+      assert.deepInclude(opened.json, { fileId: file.id, answerOperationId: http.operationId,
+        preview: { kind: "text", text: markdown } })
+      const result = (yield* call({ reference: agent })).result
+      assert.deepInclude(JSON.parse(result.content[0].text), { fileId: file.id, answerOperationId: rpc.operationId,
+        preview: { kind: "text", text: markdown } })
+      for (const body of [{ reference: agent }, { reference: web, choice: 1 }, { reference: web, extra: true }]) {
+        const denied = yield* inspect(body)
+        assert.strictEqual(denied.status, 400)
+        assert.match(denied.json.operationId, /^[0-9a-f-]{36}$/)
+        assert.notInclude(JSON.stringify(denied.json), markdown)
+      }
+      assert.isTrue((yield* call({ reference: web })).result.isError)
+      assert.include((yield* call({ reference: agent, extra: true })).error.message, "Operation")
+      epoch++
+      assert.strictEqual((yield* inspect({ reference: web })).status, 400)
+      epoch--
+      yield* fs.writeFileString(path, "Схема")
+      assert.isTrue((yield* call({ reference: agent })).result.isError)
+      yield* fs.writeFileString(path, markdown)
+      yield* h.copy.run(Objects.trash({ id: file.id }))
+      assert.strictEqual((yield* inspect({ reference: web })).status, 400)
+      assert.isTrue((yield* call({ reference: agent })).result.isError)
+      yield* h.copy.run(Objects.restore({ id: file.id }))
+      const replace = (id: string, cid: string) => h.copy.run(Files.newVersion({
+        id, version: { contentId: cid, size: bytes, modifiedAt: "2026-11-30T09:00:00Z" }
+      }))
+      yield* replace(duplicate.id, idOf("f"))
+      yield* replace(file.id, contentId)
+      assert.strictEqual((yield* inspect({ reference: web })).status, 200)
+      assert.notOk((yield* call({ reference: agent })).result.isError)
+      for (const cid of [idOf("b"), contentId]) {
+        yield* replace(file.id, cid)
+        assert.strictEqual((yield* inspect({ reference: web })).status, 400)
+        assert.isTrue((yield* call({ reference: agent })).result.isError)
+      }
+      for (const part of [web, agent, markdown]) assert.notInclude(JSON.stringify(h.lines), part)
+      assert.strictEqual(search.answersAsked.length, 2)
+    })), 60_000)
+
   it.live("give the same answer by both doors, one log event each, and leave search untouched", () =>
     live(Effect.gen(function*() {
       const search = fake()
@@ -668,7 +832,8 @@ describe("the answer: the tool and POST /notes/answer", () => {
       assert.notOk(viaTool.isError)
       for (const body of [viaRoute.json.answer, viaTool.structuredContent.answer]) {
         assert.deepStrictEqual(body.statements, [
-          { id: "s1", text: "Dauren takes it.", cites: [1, 2], facts: [1], kinds: ["assignee"], check: "supported", links: null }
+          { id: "s1", text: "Dauren takes it.", cites: [1, 2], facts: [1], kinds: ["assignee"], check: "supported", links: null,
+            destinations: [1, 2].map((passage) => ({ passage, kind: "unavailable", reason: "no_current_file" })) }
         ])
         assert.deepInclude(body, { removed: 3, removedMeaning: 2 })
         assert.deepStrictEqual(body.meaningCheck, {

@@ -57,6 +57,14 @@ class ModelUnavailable(Exception):
         self.reason = reason
 
 
+class ScheduledRouteRefused(ModelUnavailable):
+    """A scheduled request lost its local route. End the command, even at a second look."""
+
+    def __init__(self, record=None):
+        super().__init__("scheduled_local_required")
+        self.record = record
+
+
 QUOTA_CODES = ("insufficient_quota", "billing_hard_limit_reached", "credit_balance_exhausted")
 QUOTA_TYPE = "insufficient_quota"
 QUOTA_MESSAGE = "The model provider reports that this account has no credit; no further note was read."
@@ -190,18 +198,30 @@ class Setup:
     environ: dict = field(default_factory=dict, repr=False)   # what it was given (the file's variable alone)
     recipient: dict | None = field(default=None, repr=False)  # the Harness route's recipient, `harness_route`'s answer (SPEC-096 amendment (j))
 
+    scheduled: bool = False
+
     @property
     def request_table(self) -> dict:
         return dict(self.job.get("request") or {})
 
 
-def configure(environ: dict, *, module=None, prompt: str | None = None) -> Setup:
+def _scheduled_job(module, base):
+    # Older configuration modules cannot confirm both the app route and the recipient.
+    read = getattr(module, "scheduled_graph_job", None)
+    job = read(dict(base)) if callable(read) else None
+    if (not isinstance(job, dict) or job.get("locality") != "local" or job.get("key_env")
+            or job.get("forwards_to") is not None or loopback_host(job.get("base_url")) is None):
+        raise ConfigRefused("scheduled_local_required")
+    return job
+
+
+def configure(environ: dict, *, module=None, prompt: str | None = None, scheduled: bool = False) -> Setup:
     """The job and its key, or raises `ConfigRefused(reason)`: the first refusal of step 1 in its order."""
     module = module or load_module()
     if module is None:
         raise ConfigRefused("config_unreadable")
     base = {CONFIG_VARIABLE: environ[CONFIG_VARIABLE]} if environ.get(CONFIG_VARIABLE) else {}
-    job = module.extract_graph_job(dict(base))
+    job = _scheduled_job(module, base) if scheduled else module.extract_graph_job(dict(base))
     if "refused" in job:
         raise ConfigRefused(job["refused"])
     given = dict(base)
@@ -220,7 +240,7 @@ def configure(environ: dict, *, module=None, prompt: str | None = None) -> Setup
         raise ConfigRefused("layer_not_allowed")
     if not prompt_mod.filled(prompt):
         raise ConfigRefused("prompt_not_filled")
-    return Setup(job, key, job["model"], host, job["layer"], job["base_url"], module, dict(base))
+    return Setup(job, key, job["model"], host, job["layer"], job["base_url"], module, dict(base), scheduled=scheduled)
 
 
 def configure_injected(environ: dict, *, module=None) -> Setup:
@@ -552,6 +572,10 @@ class CallRecord:
     stage: str | None = None          # the pass of a staged run (SPEC-074); None for a single run's request
     finish: str = "-"                 # `stop`, `length`, `other` or `-` (none given; an injected answer carries none)
     allowance: float | None = None    # the figure at the provider's declared `drawn_allowance`; None when none is declared or given
+    previous: tuple = ()             # earlier physical sends of this scheduled request
+
+    def sends(self):
+        return [*self.previous, self]
 
 
 def _tokens(payload: dict) -> tuple[int, int, int]:
@@ -671,10 +695,27 @@ class ModelSource:
         url = self.setup.base_url + "/chat/completions"
         record = CallRecord(attempt, digest, body.decode("utf-8"), stage=stage)
         extra = _stage_fields(stage, root_place)
-        log.event(7, "model", "MODEL_CALL_SENT", run=self.run, attempt=attempt, model=self.setup.model, host=self.setup.host,
-                  request_sha256=digest, eligible_sha256=self.eligible_sha256, **extra)
-        retry, signals = 0, 0
+        retry, signals, logged = 0, 0, False
         while retry <= len(RETRY_DELAYS):
+            if self.setup.scheduled:
+                # A fresh read for every actual send, including a retry and the second look.
+                try:
+                    current = _scheduled_job(self.setup.module, self.setup.environ)
+                except ConfigRefused:
+                    current = None
+                if (current is None or current != job or loopback_host(url) != self.setup.host
+                        or current["base_url"] != self.setup.base_url):
+                    log.event(9, "model", "SCHEDULED_ROUTE_REFUSED", run=self.run, reason="scheduled_local_required")
+                    # A refused retry made no new request. Retain the failure(s) that caused the retry.
+                    raise ScheduledRouteRefused(record if logged else None)
+                if logged:
+                    attempt += 1
+                    record = CallRecord(attempt, digest, record.request_body, stage=stage, previous=tuple(record.sends()))
+                    logged = False
+            if not logged:
+                log.event(7, "model", "MODEL_CALL_SENT", run=self.run, attempt=attempt, model=self.setup.model, host=self.setup.host,
+                          request_sha256=digest, eligible_sha256=self.eligible_sha256, **extra)
+                logged = True
             started = time.monotonic()
             record.http_status = None
             retryable, reason, error_class, headers_back, where = False, "unreachable", "ConnectionError", {}, {}
@@ -706,6 +747,7 @@ class ModelSource:
                         log.event(8, "model", "MODEL_CALL_FAILED", run=self.run, attempt=attempt, reason="allowance_signal",
                                   error_class="HTTPError", retry="yes", cause=_cause(response.body), wait_seconds=ALLOWANCE_WAIT,
                                   ms=_ms(started), **_stage_name(stage))
+                        record.rejection = "allowance_signal"
                         self.sleep(ALLOWANCE_WAIT)
                         continue
                     reason, retryable, error_class, headers_back = "rate_limited", True, "HTTPError", response.headers
@@ -839,7 +881,7 @@ def ask_once(source, number: int, prompt_text: str, *, stage: str, system_line: 
                 number, http_status=429, rejection="quota_exhausted", injected=bool(getattr(source, "injected", False)), stage=stage))
         return source.get(number, prompt_text, stage=stage, stage_attempt=1, system_line=system_line)
     except ModelUnavailable as error:
-        error.calls = [error.record] if getattr(error, "record", None) is not None else []
+        error.calls = error.record.sends() if getattr(error, "record", None) is not None else []
         raise
 
 
@@ -880,7 +922,7 @@ def obtain(source, ctx, prompt_text: str, *, run: str | None = None, stage: str 
     out = Obtained(None)
     hint = None
     for attempt in (1, 2):
-        number = number_from + attempt - 1
+        number = number_from + len(out.calls)
         try:
             if fault.quota_due():
                 raise QuotaExhausted(number, "insufficient_quota", CallRecord(
@@ -893,11 +935,11 @@ def obtain(source, ctx, prompt_text: str, *, run: str | None = None, stage: str 
                                     root_place=root_place, retry_hint=hint)
         except ModelUnavailable as error:
             if getattr(error, "record", None) is not None:
-                out.calls.append(error.record)
+                out.calls.extend(error.record.sends())
             error.calls = out.calls
             error.failures = out.failures
             raise
-        out.calls.append(record)
+        out.calls.extend(record.sends())
         text = record.answer_text
         if stage is None:
             malformed = fault.armed() == "malformed_first" and not record.injected and attempt == 1
@@ -923,7 +965,7 @@ def obtain(source, ctx, prompt_text: str, *, run: str | None = None, stage: str 
                 failure = {"stage": stage, **failure}
             out.failures.append(failure)
             extra = _stage_fields(stage, root_place)
-            log.event(9, "model", "ANSWER_REJECTED", run=run, attempt=number, reason=rejected.reason, **extra)
+            log.event(9, "model", "ANSWER_REJECTED", run=run, attempt=record.attempt, reason=rejected.reason, **extra)
             continue
         out.items = checked["items"]
         return out

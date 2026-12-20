@@ -15,7 +15,7 @@ import type { PassageAddress } from "./paths.ts"
 import { processingStore, ruleNameOf } from "./processing.ts"
 import { enrichAgainWaiting } from "./processingWords.ts"
 import { placeFor } from "./search.ts"
-import { createEnrichAgainButton, enrichAgainOffer, cutNote, noteOf, noteRemark, noteShown, type NoteView } from "./noteSource.ts"
+import { createEnrichAgainButton, descriptionStatus, enrichAgainOffer, cutNote, noteOf, noteRemark, noteShown, type NoteView } from "./noteSource.ts"
 
 const sentence = (view: Extract<NoteView, { processing: unknown }>): string =>
   view.processing === undefined ? "" : view.processing.title
@@ -49,6 +49,7 @@ const notPlaced = "The passage couldn't be placed in this note."
 
 export function NotePanel(props: {
   readonly id: string
+  readonly pinned?: { readonly sha256: string; readonly markdown: string }
   // The passage a search found, when the page's address names one.
   readonly passage?: () => PassageAddress | undefined
 }): JSX.Element {
@@ -57,7 +58,7 @@ export function NotePanel(props: {
     <Show when={file()}>
       {(file) => (
         <Show when={file().version?.contentId} keyed>
-          {(contentId) => <NoteOf file={file()} contentId={contentId} passage={props.passage} />}
+          {(contentId) => <NoteOf file={file()} contentId={contentId} passage={props.passage} pinned={props.pinned} />}
         </Show>
       )}
     </Show>
@@ -66,6 +67,7 @@ export function NotePanel(props: {
 
 function NoteOf(props: {
   readonly file: FileFacts
+  readonly pinned: { readonly sha256: string; readonly markdown: string } | undefined
   readonly contentId: string
   readonly passage: (() => PassageAddress | undefined) | undefined
 }): JSX.Element {
@@ -73,7 +75,12 @@ function NoteOf(props: {
   // The address whose passage the panel was last brought into view for.
   let scrolledFor: string | undefined
   // Fixed for this panel: it is keyed by the content ID of the version shown.
-  const view = noteOf(
+  // A citation arrives with the exact note from the file-scoped check. Reading by
+  // content here would both lose that binding and duplicate the request.
+  const pinned = props.pinned
+  const view = pinned ? (): NoteView => ({
+    status: "shown", processing: undefined, markdown: pinned.markdown, sha256: pinned.sha256
+  }) : noteOf(
     () => props.file.id,
     () => props.contentId,
     () => ruleNameOf(props.file.folderId, props.file.path)
@@ -114,6 +121,9 @@ function NoteOf(props: {
           )}
         </Show>
       </div>
+      <Show when={descriptionStatus(view())}>
+        {(text) => <p class="kos-file-note kos-description-status">{text()}</p>}
+      </Show>
       <Show when={(asked(), statusLine())}>
         {(line) => <p role="status" class="kos-file-note kos-enrich-again-status">{line()}</p>}
       </Show>
@@ -180,7 +190,7 @@ function NoteOf(props: {
               const key = JSON.stringify(address)
               if (scrolledFor !== key) {
                 scrolledFor = key
-                section?.scrollIntoView({ block: "start" })
+                if (!pinned) section?.scrollIntoView({ block: "start" })
               }
               if (props.contentId !== address.content) return setStatus(differentVersion)
               if (`sha256:${sha256}` !== address.note) return setStatus(changedNote)
@@ -201,7 +211,7 @@ function NoteOf(props: {
                 placedIn = { key, root }
                 const top = firstLineTop(range, root)
                 if (top !== undefined) root.scrollTop += top - root.getBoundingClientRect().top - 24
-                root.focus({ preventScroll: true })
+                if (!pinned) root.focus({ preventScroll: true })
               }
               setStatus(
                 `Passage found by search${found === undefined ? "" : `: ${found}`}${

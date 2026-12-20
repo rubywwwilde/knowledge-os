@@ -52,8 +52,7 @@ def tasks(env):
 
 
 def give_the_person_a_fuller_name(env):
-    """Amendment 33: the one-word Person "Бекзат" of note A is held in a fuller strong name, so note B's pick of it merges by code and
-    the case's subject, the task, stays what it tests."""
+    """Store a full alias. Under SPEC-321 the later mention must independently identify the person."""
     index = ObjectIndex(env.store)
     with env.store.tx():
         index.add_alias(index.all("person")[-1].object_id, "Бекзат Омаров", "r0")
@@ -85,14 +84,15 @@ def test_note_b_is_offered_the_known_task_and_a_pick_enriches_it(env):
     reader = StubReader()
     note_a(env, reader)
     give_the_person_a_fuller_name(env)
-    raw = make_note(reader, "B", NOTE_B, people=["Бекзат"])
+    body = NOTE_B.replace("Бекзат", "Бекзат Омаров")
+    raw = make_note(reader, "B", body, people=["Бекзат Омаров"])
     block = block_for(env, reader, raw)
     task = tasks(env)[0]
     label = next(k for k, v in block.labels.items() if v == task.object_id)
     assert block.by_stem == 1
     assert f"{label} | task | {TASK}" in block.text
-    out = run_note(env, reader, raw, CIDS[1], [answer(obj("p", "person", "Бекзат", NOTE_B),
-                                                     obj("t", "task", PAST, NOTE_B, match=label))])
+    out = run_note(env, reader, raw, CIDS[1], [answer(obj("p", "person", "Бекзат Омаров", body),
+                                                     obj("t", "task", PAST, body, match=label))])
     assert len(tasks(env)) == 1 and ObjectIndex(env.store).pairs() == []
     item = next(i for i in out.draft["items"] if i["id"] == "t")
     assert (item["decision"], item["layer"]) == ("enriched", "model")
@@ -102,13 +102,44 @@ def test_note_b_saying_new_makes_a_second_task_and_no_pair_because_the_model_saw
     reader = StubReader()
     note_a(env, reader)
     give_the_person_a_fuller_name(env)
-    raw = make_note(reader, "B", NOTE_B, people=["Бекзат"])
-    out = run_note(env, reader, raw, CIDS[1], [answer(obj("p", "person", "Бекзат", NOTE_B), obj("t", "task", PAST, NOTE_B),
-                                                           link("a", "assigned_to", "t", "p", NOTE_B))])
+    body = NOTE_B.replace("Бекзат", "Бекзат Омаров")
+    raw = make_note(reader, "B", body, people=["Бекзат Омаров"])
+    out = run_note(env, reader, raw, CIDS[1], [answer(obj("p", "person", "Бекзат Омаров", body), obj("t", "task", PAST, body),
+                                                           link("a", "assigned_to", "t", "p", body))])
     assert len(tasks(env)) == 2 and ObjectIndex(env.store).pairs() == []
     assert next(i for i in out.draft["items"] if i["id"] == "t")["decision"] == "new"
     # the event line carries both new counters
     assert set(matching.counts(out.draft and {}, [], by_stem=1)) >= {"by_stem", "by_placeholder"}
+
+
+@pytest.mark.parametrize("pick", [True, False])
+def test_the_original_bare_name_pairs_only_the_people_and_preserves_the_task_decision(env, pick):
+    reader = StubReader()
+    note_a(env, reader)
+    give_the_person_a_fuller_name(env)
+    raw = make_note(reader, "B", NOTE_B, people=["Бекзат"])
+    index = ObjectIndex(env.store)
+    prior_person = index.all("person")[-1]
+    prior_task, = tasks(env)
+    block = block_for(env, reader, raw)
+    label = next(k for k, v in block.labels.items() if v == prior_task.object_id)
+    assert block.by_stem == 1 and f"{label} | task | {TASK}" in block.text
+    items = [obj("p", "person", "Бекзат", NOTE_B), obj("t", "task", PAST, NOTE_B, match=label if pick else "new")]
+    if not pick:
+        items.append(link("a", "assigned_to", "t", "p", NOTE_B))
+    out = run_note(env, reader, raw, CIDS[1], [answer(*items)])
+    task = next(i for i in out.draft["items"] if i["id"] == "t")
+    person = next(i for i in out.draft["items"] if i["id"] == "p")
+    assert (task["decision"], task["layer"]) == (("enriched", "model") if pick else ("new", "none"))
+    assert len(tasks(env)) == (1 if pick else 2)
+    assert (task["object_id"] == prior_task.object_id) is pick
+    assert person["decision"] == "unsure" and person["pairs"] == [prior_person.object_id]
+    pair, = index.pairs()
+    assert pair["kind"] == "possibly_same" and pair["run"] == out.run
+    assert {pair["object_a"], pair["object_b"]} == {prior_person.object_id, person["object_id"]}
+    assert index.get(person["object_id"]).lake_id != prior_person.lake_id
+    assert not any(c["relation"] == "assigned_to" for c in out.batch["claims"])
+    assert any(r["reason"] == "identity_uncertain" for r in out.draft["claimEvidence"]["review"])
 
 
 # ---- the acceptance's real shape

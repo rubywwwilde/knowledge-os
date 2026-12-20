@@ -16,6 +16,7 @@ import { type ModelsPageState, ModelsPageCheck } from "./Pipeline.ts"
 import {
   type Availability, PipelineView, ReprocessRefused, type ServiceView, type VersionView
 } from "./PipelineView.ts"
+import { makePipelineQueue, noStatusReads } from "./PipelineQueue.ts"
 import { freshHistory, serverCopy } from "./testing.ts"
 
 // When the models check was read: a fixed time, made outside Effect code.
@@ -437,3 +438,49 @@ describe("S3 and AC-11: the agents' setting and daily limit", () => {
       assert.isTrue((yield* h.accepted("web", created.id, idOf("a"))).acknowledged)
     })))
 })
+
+it.live("retains one reservation for an ambiguous description POST, only after dispatch", () =>
+  live(Effect.gen(function*() {
+    const pipeline = fake()
+    const h = yield* harness(pipeline, { current: enabled(0.5) })
+    const created = yield* h.file(idOf("a"))
+    const unused = async (): Promise<never> => { throw new Error("unexpected dispatch") }
+    let reads = 0
+    let posts = 0
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { makeClient: () => ({
+      ...noStatusReads, submit: unused, recover: unused, lookup: unused, observeFrom: unused,
+      again: async (ctx, step) => {
+        assert.strictEqual(step, "describe")
+        // Lose the read first. Next time lose the acknowledgement after the POST.
+        if (++reads > 1) {
+          ctx.markBaseline(0)
+          posts++
+        }
+        const refused = { ok: false as const, reason: "transport_failed", digest: ctx.digest, retryable: true }
+        return Object.assign(async () => refused, { refused })
+      }
+    }) })
+    queue.ready({ origin: "https://pipeline.invalid", token: "fictional" })
+    pipeline.reprocess = (contentId) => Effect.gen(function*() {
+      const reply = yield* Effect.promise(() => queue.reprocess(contentId, "describe"))
+      if (!reply.ok) return yield* new ReprocessRefused({ reason: reply.reason, retryable: reply.retryable })
+      return { contentId, step: "describe" as const, baseline: reply.baseline, epoch: reply.epoch ?? null }
+    })
+    const first = yield* h.ask("mcp", created.id, idOf("a"))
+    assert.strictEqual(first.reason, "transport_failed")
+    assert.deepStrictEqual(h.ledger(), [])
+    const second = yield* h.service.ask("mcp", created.id, idOf("a")).pipe(Effect.result)
+    const observed = {
+      posts, usd: h.ledger().map((entry) => entry.usd),
+      blocks: h.lines.filter((line) => ["ENRICH_AGAIN_ACCEPTED", "ENRICH_AGAIN_REFUSED"].includes(line.block))
+        .map((line) => line.block)
+    }
+    assert.deepStrictEqual(observed, { posts: 1, usd: [0.5], blocks: ["ENRICH_AGAIN_REFUSED", "ENRICH_AGAIN_ACCEPTED"] })
+    if (second._tag !== "Success") return assert.fail("the service refused a lost reply")
+    assert.strictEqual(second.success.acknowledged, false)
+    assert.isNull(second.success.epoch)
+    assert.strictEqual(h.ledger()[0]?.operation_id, second.success.operationId)
+    assert.strictEqual((yield* h.ask("mcp", created.id, idOf("a"))).reason, "mcp_daily_limit")
+    assert.strictEqual(posts, 1)
+    assert.strictEqual(reads, 2)
+  })))

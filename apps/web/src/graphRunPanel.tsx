@@ -3,7 +3,7 @@
 // the reason in words beside it; it isn't hidden, so the person sees why.
 import { createMemo, For, type JSX, onCleanup, onMount, Show } from "solid-js"
 import { graphRunStore, useGraphRun } from "./graphRun.ts"
-import { countLines, lastLine, routeLine, runningLine, unavailableWords } from "./graphRunWords.ts"
+import { countLines, lastLine, routeLine, runningLine, triggerLine, unavailableWords } from "./graphRunWords.ts"
 import { Button } from "./ui/button.tsx"
 
 export function GraphRunPanel(): JSX.Element {
@@ -45,6 +45,9 @@ export function GraphRunPanel(): JSX.Element {
       </div>
       <Show when={route() !== undefined}>
         <p class="kos-hint kos-graph-route">{route()}</p>
+      </Show>
+      <Show when={triggerLine(answer()?.running ?? answer()?.last)}>
+        {(source) => <p class="kos-hint">{source()}</p>}
       </Show>
       <p role="status" class="kos-hint kos-graph-state">{state()}</p>
       <Show when={lines().length > 0}>

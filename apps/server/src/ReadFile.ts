@@ -18,15 +18,15 @@
 //
 // The tool reads only; nothing the file brings is run. Only the owner's devices reach it, as with
 // every MCP tool (LocalOnly.ts).
+import { contentHash } from "@knowledge-os/lake/File"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import { shown } from "@knowledge-os/lake/MediaType"
 import { Reads } from "@knowledge-os/lake/queries"
-import { Context, Effect, FileSystem, Layer, Schema, Semaphore } from "effect"
+import { Context, Effect, Layer, Result, Schema, Semaphore } from "effect"
 import { McpSchema, McpServer } from "effect/ai"
 import { BlobStore } from "./BlobStore.ts"
 import { fileInTrash, fileTrashed } from "./FileTrash.ts"
-import { pipelineTrace } from "./PipelineProcess.ts"
-import { randomUUID } from "node:crypto"
+import { beginRead } from "./OriginalRead.ts"
 
 // The most read_file gives in one answer, in bytes. The bytes travel as base64 in JSON, a third
 // larger, and the server holds a call's bytes, base64 and JSON in memory at once. At this size
@@ -70,35 +70,43 @@ const utf8 = (bytes: Uint8Array): string | undefined => {
 export const ReadFileTool = Layer.effectDiscard(Effect.gen(function*() {
   const server = yield* McpServer.McpServer
   const blobs = yield* BlobStore
-  const fs = yield* FileSystem.FileSystem
   const lake = yield* Effect.context<LakeStore>()
   const store = yield* LakeStore
   const reading = Semaphore.makeUnsafe(atOnce)
 
   const read = Effect.fnUntraced(function*(id: string) {
-    const { facts, object, version } = yield* Reads.file(id).pipe(Effect.provideContext(lake))
+    const op = yield* beginRead("mcp")
+    const refuse = (reason: string, message: string) => {
+      op.state.result = "error"
+      op.log("MCP_FILE_REFUSED", { reason })
+      return refused(`${message} Operation ${op.id}.`)
+    }
+    op.step("lookup")
+    const found = yield* Reads.file(id).pipe(Effect.provideContext(lake), Effect.result)
+    if (Result.isFailure(found)) return refuse(found.failure._tag, found.failure.message)
+    const { facts, object, version } = found.success
+    op.fields.file_id = object.id
+    op.fields.digest = contentHash(version.contentId)
     const name = object.name === "" ? id : object.name
-    // What was made of a file's bytes is not served while the file is in the trash (SPEC-094).
     if (fileInTrash(store, id)) {
-      const operationId = randomUUID()
-      pipelineTrace("ReadFile", "MCP_FILE_REFUSED", { operation_id: operationId, file_id: id, reason: fileTrashed }, 9)
-      return refused(`${name} is in the trash, so its bytes are not given. Use restore to bring it back. Operation ${operationId}.`)
+      return refuse(fileTrashed, `${name} is in the trash, so its bytes are not given. Use restore to bring it back.`)
     }
     if (version.size > largest) {
-      return refused(
+      return refuse(
+        "TOO_LARGE",
         `${name} is ${megabytes(version.size)}; read_file gives at most ${megabytes(largest)}. ` +
           "The owner can download it from the file's page in the web app."
       )
     }
-    const blob = blobs.pathOf(version.contentId)
-    const bytes = blob === undefined ? undefined : yield* reading.withPermit(fs.readFile(blob)).pipe(
-      Effect.catchReason("PlatformError", "NotFound", () => Effect.void),
-      // Anything else, such as a blob the server isn't allowed to read, is the server's fault.
-      Effect.orDie
-    )
-    if (bytes === undefined) return refused(`The server has no bytes for ${name}'s current version, ${version.contentId}.`)
-
+    const result = yield* reading.withPermit(Effect.scoped(blobs.open(version.contentId, op, largest))).pipe(Effect.result)
+    if (Result.isFailure(result) || !result.success.bytes) {
+      return refuse(Result.isFailure(result) ? result.failure.code ?? "UNAVAILABLE" : "UNAVAILABLE",
+        `The server has no bytes for ${name}'s current version, ${version.contentId}.`)
+    }
+    const bytes = result.success.bytes
+    op.step("delivery")
     const file = {
+      operationId: op.id,
       id,
       name: object.name,
       path: facts.path,
@@ -115,8 +123,10 @@ export const ReadFileTool = Layer.effectDiscard(Effect.gen(function*() {
         type: "resource",
         resource: { uri: `knowledge-os://content/${version.contentId}`, mimeType: facts.mediaType, blob: bytes }
       }
+    op.state.result = "success"
+    op.log("MCP_FILE_VERIFIED", { size: bytes.length })
     return new McpSchema.CallToolResult({ content: [{ type: "text", text: JSON.stringify(file) }, content] })
-  })
+  }, Effect.scoped)
 
   yield* server.addTool({
     tool: new McpSchema.Tool({
@@ -130,11 +140,7 @@ export const ReadFileTool = Layer.effectDiscard(Effect.gen(function*() {
     handle: (payload) =>
       Schema.decodeUnknownEffect(Parameters)(payload ?? {}, { onExcessProperty: "error", errors: "all" }).pipe(
         Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
-        Effect.flatMap(({ id }) => read(id)),
-        Effect.catchTags({
-          ObjectNotFound: (error) => Effect.succeed(refused(error.message)),
-          ChangeRefused: (error) => Effect.succeed(refused(error.message))
-        })
+        Effect.flatMap(({ id }) => read(id))
       )
   })
 })).pipe(Layer.provide(McpServer.McpServer.layer))

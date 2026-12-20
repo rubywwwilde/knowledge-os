@@ -40,6 +40,8 @@ const MaybeCode = Schema.optionalKey(Schema.NullOr(Code))
  */
 const ExtractGraphRow = Schema.Struct({
   job: Schema.Literal("extract_graph"),
+  // Decode separately so an invalid locality closes only the schedule.
+  locality: Schema.optionalKey(Schema.Unknown),
   state: MaybeCode,
   reason: MaybeCode,
   key_source: MaybeCode,
@@ -54,6 +56,7 @@ const decodeHarnessRow = Schema.decodeUnknownOption(HarnessRow)
 const decodeCode = Schema.decodeUnknownOption(Code)
 
 export interface ExtractGraphJob {
+  readonly locality?: "local" | "cloud" | "undeclared" | undefined
   readonly state?: string | undefined
   readonly reason?: string | undefined
   readonly keySource?: string | undefined
@@ -204,6 +207,11 @@ export function decodeModelConfigCheck(stdout: string): ModelConfigCheck | undef
     models: new Set(body.value.models),
     envNames: [...new Set(body.value.env_names)],
     extractGraph: row === undefined ? undefined : {
+      // A valid local provider in this check must be on loopback, without a forward.
+      // Conflicting job selections cannot establish a local route.
+      locality: jobs.filter(j => Predicate.isObject(j) && j["job"] === "extract_graph").length === 1 &&
+          jobs.filter(j => Predicate.isObject(j) && j["job"] === "extract_graph_harness").length <= 1
+        ? oneOf(row.value.locality, ["local", "cloud", "undeclared"] as const) ?? undefined : undefined,
       state: row.value.state ?? undefined,
       reason: row.value.reason ?? undefined,
       keySource: row.value.key_source ?? undefined,

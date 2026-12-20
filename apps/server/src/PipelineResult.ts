@@ -543,6 +543,13 @@ export class ItemHistory {
     return this.#started.has(epoch)
   }
 
+  verifyWaiting(epoch: number) {
+    this.verifyReceipt()
+    if (!this.#received || this.epoch !== epoch || this.hasStarted(epoch) || this.#current !== undefined) {
+      throw PipelineFailure.withReason("event_result_mismatch")
+    }
+  }
+
   verifyReceipt() {
     if (this.#receipt && !this.#receiptMatched) throw PipelineFailure.withReason("event_result_mismatch")
   }

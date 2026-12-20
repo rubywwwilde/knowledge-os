@@ -8,7 +8,7 @@ import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import * as MediaType from "@knowledge-os/lake/MediaType"
 import * as Queries from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
-import type { Lake } from "@knowledge-os/lake/operations"
+import { type Lake, Objects } from "@knowledge-os/lake/operations"
 import { MaterializeError, SqliteError, UnknownError } from "@livestore/common"
 import { Clock, Context, Effect, FileSystem, Layer, Path, Predicate, type Scope } from "effect"
 import { vi } from "vitest"
@@ -19,6 +19,8 @@ import { ContentRoutes } from "./Content.ts"
 import * as ServerLake from "./ServerLake.ts"
 import { eventually, freshHistory, serverCopy } from "./testing.ts"
 import { UploadRoutes, Uploads } from "./Upload.ts"
+import { SyncHistory } from "./SyncHistory.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
 import { UploadHandoff } from "./UploadNames.ts"
 
 // Not text: a NUL and a byte that is no UTF-8, which must be kept as they are.
@@ -39,11 +41,21 @@ type Handoff = (upload: Upload) => Effect.Effect<void>
 const serverWith = (
   handoff?: Handoff,
   serving: (context: Context.Context<Lake | LakeStore.LakeStore>) => Context.Context<Lake | LakeStore.LakeStore> = (context) =>
-    context
+    context,
+  setupId?: string,
+  delay?: () => boolean
 ) => Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  const history = yield* freshHistory
+  const original = yield* freshHistory
+  const history: SyncHistory["Service"] = {
+    ...original,
+    append: (id, batch) => Effect.gen(function*() {
+      while (delay?.() && batch.some((event) => event.name === "v1.FileVersionStarted")) yield* Effect.sleep("25 millis")
+      return yield* original.append(id, batch)
+    })
+  }
+  const workspace = yield* CurrentWorkspace
   const copy = yield* serverCopy(history, yield* fs.makeTempDirectoryScoped(), yield* Effect.scope)
   const blobDir = yield* fs.makeTempDirectoryScoped()
   const arriving = path.join(yield* fs.makeTempDirectoryScoped(), "uploads")
@@ -55,6 +67,10 @@ const serverWith = (
         Layer.mergeAll(UploadRoutes, ContentRoutes).pipe(
           Layer.provide([
             Layer.succeedContext(serving(copy.context)),
+            Layer.succeed(SyncHistory, history),
+            ...(setupId ? [Layer.succeed(CurrentWorkspace, {
+              ...workspace, checkInput: Object.assign(() => undefined, { setupId })
+            })] : []),
             Uploads.layer(arriving).pipe(Layer.provide(NodeServices.layer)),
             BlobStore.layer(blobDir).pipe(Layer.provide(NodeServices.layer)),
             NodeHttpServer.layerHttpServices,
@@ -72,7 +88,7 @@ const serverWith = (
       const response = await handler(
         new Request(`http://127.0.0.1${address}`, { ...init, headers: { host: "127.0.0.1:8100", ...init.headers } })
       )
-      return { status: response.status, body: new Uint8Array(await response.arrayBuffer()) }
+      return { operation: response.headers.get("x-operation-id"), status: response.status, body: new Uint8Array(await response.arrayBuffer()) }
     })
   // The answer to an upload, read as it comes: these tests are what checks its shape.
   const upload = (query: string, content: Uint8Array, headers: Record<string, string> = {}) =>
@@ -96,14 +112,141 @@ const serverWith = (
     )
   )
   const blobs = Effect.map(fs.readDirectory(blobDir), (names) => names.filter((each) => each !== "incoming").sort())
-  return { ask, upload, files, events, blobs, onTheirWayIn: fs.readDirectory(arriving) }
+  return { run: copy.run, blobDir, arriving, ask, upload, files, events, blobs, onTheirWayIn: fs.readDirectory(arriving) }
 })
 const server = serverWith()
 
 const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path | Scope.Scope>) =>
   effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer))
 
+const setup = "338b0a67-3625-42d9-9c4b-4f163fd51261"
+const headers = (key: string) => ({ "x-kwiz-setup": setup, "idempotency-key": key })
 describe("Upload", () => {
+  it.live("serializes receipts, explicit revisions and copies, including ABA and stale bases", () =>
+    live(Effect.gen(function*() {
+      const sent: Array<Upload> = []
+      const { upload, events, files, blobs } = yield* serverWith(
+        (data) => Effect.sync(() => { sent.push(data) }), undefined, setup
+      )
+      const q = "?name=a.txt&modified=0"
+      const first = upload(q, bytes, headers("a"))
+      const both = yield* Effect.all([first, first], { concurrency: 2 })
+      assert.deepStrictEqual(both.map((r) => r.status), [200, 200])
+      assert.deepStrictEqual(both.map((r) => r.json.replayed).sort(), [false, true])
+      const a = both[0]!.json
+      assert.lengthOf(sent, 1)
+      assert.lengthOf(yield* files, 1)
+      assert.strictEqual((yield* upload("?name=a.txt", bytes, headers("a"))).json.code, "key_conflict")
+      const b = new Uint8Array(bytes).reverse()
+      assert.strictEqual((yield* upload(q, b, headers("a"))).json.code, "key_conflict")
+      const choice = yield* upload(q, b)
+      assert.strictEqual(choice.status, 409)
+      assert.strictEqual(choice.json.candidates[0].sameContent, false)
+      assert.strictEqual(choice.json.expectedContentId, idOf(b))
+      assert.lengthOf(yield* blobs, 1)
+      const revise = (base: number, body: Uint8Array, key: string) =>
+        upload(q + "&action=version&fileId=" + a.id + "&baseVersion=" + base + "&expectedContentId=" + idOf(body), body, headers(key))
+      const second = revise(a.version, b, "b")
+      const next = (yield* second).json
+      assert.strictEqual(next.id, a.id)
+      assert.strictEqual((yield* upload(q, bytes)).json.candidates[0].earlierMatch, true)
+      const latest = (yield* revise(next.version, bytes, "again")).json
+      assert.isAbove(latest.version, next.version)
+      assert.deepStrictEqual((yield* second).json, { ...next, replayed: true })
+      assert.strictEqual((yield* revise(a.version, b, "old")).json.code, "stale_base")
+      const copy = upload(q + "&action=copy&expectedContentId=" + idOf(bytes), bytes, headers("copy"))
+      const extra = (yield* copy).json
+      assert.notStrictEqual(extra.id, a.id)
+      assert.deepStrictEqual((yield* copy).json, { ...extra, replayed: true })
+      const race = yield* Effect.all([revise(latest.version, b, "c"), revise(latest.version, b, "d")], { concurrency: 2 })
+      assert.deepStrictEqual(race.map((r) => r.status).sort(), [200, 409])
+      assert.lengthOf(sent, 5)
+      assert.lengthOf(yield* files, 2)
+      assert.lengthOf(yield* events, 7)
+      assert.lengthOf(yield* blobs, 2)
+    })), 60_000)
+
+  it.live("requires the addressed setup and refuses malformed or unsupported choices before staging", () =>
+    live(Effect.gen(function*() {
+      const { upload, files, arriving } = yield* serverWith(undefined, undefined, setup)
+      const fs = yield* FileSystem.FileSystem
+      yield* fs.rename(arriving, arriving + "-away")
+      for (const q of ["?action=copy", "?action=unknown", "?fileId=bad", "?modified=3.2", "?name=a&name=b"]) {
+        assert.strictEqual((yield* upload(q, bytes, headers("bad"))).status, 400)
+      }
+      assert.strictEqual((yield* upload("", bytes, { "idempotency-key": "a" })).status, 400)
+      assert.strictEqual((yield* upload("", bytes, { "x-kwiz-setup": setup.replace("33", "44") })).json.code, "setup_mismatch")
+      assert.lengthOf(yield* files, 0)
+      const ordinary = yield* server
+      assert.strictEqual((yield* ordinary.upload("", bytes, headers("a"))).status, 400)
+    })), 60_000)
+
+  it.live("matches the original trimmed spelling, hides Trash and leaves legacy requests unkeyed", () =>
+    live(Effect.gen(function*() {
+      const { upload, run, blobs } = yield* serverWith(undefined, undefined, setup)
+      const q = "?name=setup.txt"
+      const request = upload(q, bytes, headers("first"))
+      const { id } = (yield* request).json
+      yield* run(Objects.rename({ id, name: "changed" }))
+      const match = (yield* upload("?name=+setup.txt+", bytes)).json.candidates[0]
+      assert.strictEqual(match.name, "changed")
+      assert.strictEqual(match.sameContent, true)
+      yield* run(Objects.trash({ id }))
+      assert.deepStrictEqual((yield* upload(q, bytes)).json.candidates, [])
+      assert.strictEqual((yield* request).json.code, "trashed")
+      const alternate = yield* upload(q + "&action=copy&expectedContentId=" + idOf(bytes), bytes, headers("other"))
+      assert.notStrictEqual(alternate.json.id, id)
+      assert.strictEqual(alternate.status, 200)
+      const unnamed = yield* upload("", bytes)
+      assert.deepStrictEqual(Object.keys(unnamed.json), ["id"])
+      assert.strictEqual((yield* upload("?name=", bytes)).json.candidates[0].id, unnamed.json.id)
+      assert.lengthOf(yield* blobs, 1)
+    })), 60_000)
+
+  it.live("never admits a second write while a disk commit awaits history confirmation", () =>
+    live(Effect.gen(function*() {
+      let waiting = true
+      const { upload, files, events } = yield* serverWith(undefined, undefined, setup, () => waiting)
+      const request = upload("", bytes, headers("delay"))
+      assert.strictEqual((yield* request).status, 500)
+      assert.strictEqual((yield* request).status, 500)
+      assert.lengthOf(yield* files, 1)
+      waiting = false
+      assert.strictEqual((yield* request).json.replayed, true)
+      assert.lengthOf(yield* events, 2)
+    })), 60_000)
+
+  it.live("refuses displaced staging before saving and lets the same request retry", () =>
+    live(Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const { ask, arriving, blobDir, files, onTheirWayIn } = yield* server
+      const post = ask("/files?name=memo.md", { method: "POST", body: bytes })
+      // Build the in-memory server before moving its directories.
+      const bad = yield* ask("/files?modified=no", { method: "POST", body: bytes })
+      assert.strictEqual(bad.status, 400)
+      const ids = new Set([bad.operation])
+      for (const dir of [arriving, blobDir + "/incoming", blobDir]) {
+        const away = dir + "-away"
+        yield* fs.rename(dir, away)
+        for (const replacement of ["absent", "copy", "link"]) {
+          if (replacement === "copy") yield* fs.copy(away, dir)
+          if (replacement === "link") yield* fs.symlink(away, dir)
+          const response = yield* post
+          assert.strictEqual(response.status, 500)
+          assert.match(new TextDecoder().decode(response.body), /Restore the original storage/)
+          assert.isString(response.operation)
+          assert.isFalse(ids.has(response.operation))
+          ids.add(response.operation)
+          if (replacement !== "absent") yield* fs.remove(dir, { recursive: true })
+          assert.deepStrictEqual(yield* files, [])
+        }
+        yield* fs.rename(away, dir)
+        assert.deepStrictEqual(yield* onTheirWayIn, [])
+      }
+      assert.strictEqual((yield* post).status, 200)
+      assert.lengthOf(yield* files, 1)
+    })), 60_000)
+
   it.live("records an uploaded file with no folder and no path, as the web app, and keeps its bytes", () =>
     live(Effect.gen(function*() {
       const { ask, blobs, events, files, onTheirWayIn, upload } = yield* server
@@ -223,7 +366,8 @@ describe("Upload", () => {
       assert.deepStrictEqual(offers, [{ fileId: result.json.id, contentId: idOf(bytes), name: "memo.TXT" }])
       // The file was in the Lake when the pipeline layer was told.
       assert.deepStrictEqual(recordedThen, [result.json.id])
-      assert.deepStrictEqual(lines.map((line) => line.block), ["UPLOAD_HANDED_OVER"])
+      assert.deepStrictEqual(lines.map((line) => line.block), ["UPLOAD_HANDED_OVER", "UPLOAD_RESULT"])
+      assert.strictEqual(lines[0]?.operation_id, lines[1]?.operation_id)
       // This stack is built with no workspace provided, so its line says it belongs to none (Workspace.ts).
       assert.deepInclude(lines[0], {
         file_id: result.json.id, digest: contentHash(idOf(bytes)), named: true, importance: 8, workspace: "-"
@@ -245,7 +389,7 @@ describe("Upload", () => {
         yield* inner.upload("?name=talk.wav", bytes)
       }))
       assert.deepStrictEqual(offers.map((offer) => offer.name), [undefined, "talk.wav"])
-      assert.deepStrictEqual(lines.map((line) => line.named), [false, true])
+      assert.deepStrictEqual(lines.filter((line) => line.block === "UPLOAD_HANDED_OVER").map((line) => line.named), [false, true])
     })), 60_000)
 
   it.live("hands a recorded upload over once even when the request is cut off during the hand-off", () =>
@@ -298,7 +442,8 @@ describe("Upload", () => {
         assert.strictEqual(result.status, 200)
         assert.deepStrictEqual(Object.keys(result.json), ["id"])
         assert.deepStrictEqual((yield* inner.files).map((file) => file.id), [result.json.id])
-        assert.deepStrictEqual(lines.map((line) => line.block), ["UPLOAD_HANDOFF_FAILED"])
+        assert.deepStrictEqual(lines.map((line) => line.block), ["UPLOAD_HANDOFF_FAILED", "UPLOAD_RESULT"])
+        assert.strictEqual(lines[0]?.operation_id, lines[1]?.operation_id)
         assert.deepInclude(lines[0], {
           file_id: result.json.id, digest: contentHash(idOf(bytes)), importance: 10
         })
@@ -320,7 +465,7 @@ describe("Upload", () => {
         assert.strictEqual(far.status, 400)
       }))
       assert.deepStrictEqual(offers, [])
-      assert.deepStrictEqual(lines, [])
+      assert.deepStrictEqual(lines.map((line) => [line.block, line.status]), Array(3).fill(["UPLOAD_RESULT", 400]))
     })), 60_000)
 
   it.live("logs a record whose commit SQLite failed, as the MCP tools do, with nothing of the file", () =>

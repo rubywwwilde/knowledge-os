@@ -41,6 +41,7 @@ import {
   roundSize,
   textShown
 } from "./files.ts"
+import { FileHistory } from "./fileHistory.tsx"
 import { live } from "./lake/live.ts"
 import { nameOf, objectById, shownTypeOf } from "./objects.ts"
 import { objectPath } from "./paths.ts"
@@ -113,6 +114,7 @@ export function FileContent(props: { readonly id: string; readonly name: string 
             // The file's own name, the last in its path, exactly as the folder has it.
             const name = () => downloadName(file().path, props.name)
             return (
+              <>
               <section class="kos-file-content" aria-labelledby="kos-file-content">
                 <div class="kos-file-head">
                   <h2 id="kos-file-content" class="kos-file-title">Content</h2>
@@ -146,6 +148,8 @@ export function FileContent(props: { readonly id: string; readonly name: string 
                   )}
                 </Show>
               </section>
+              <FileHistory id={props.id} />
+              </>
             )
           }}
         </Show>

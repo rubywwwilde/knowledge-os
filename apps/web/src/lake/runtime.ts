@@ -41,7 +41,13 @@ const pace = makePace({
 // workspaces open in one browser never share a copy (src/workspace.ts).
 const LakeLive = Layer.unwrap(Effect.promise(claimSession).pipe(Effect.map((sessionId) =>
   LakeStore.layer(
-    makePersistedAdapter({ storage: { type: "opfs" }, worker: LakeWorker, sharedWorker: LiveStoreSharedWorker, sessionId }),
+    // During a reload the former worker may still hold the OPFS access handle.
+    // A speculative local snapshot would advertise a usable Lake even if the
+    // new leader then failed to open it. Wait for the leader's snapshot.
+    makePersistedAdapter({
+      storage: { type: "opfs" }, worker: LakeWorker, sharedWorker: LiveStoreSharedWorker, sessionId,
+      experimental: { disableFastPath: true }
+    }),
     {
       durability: "local",
       builtIns: "receive",

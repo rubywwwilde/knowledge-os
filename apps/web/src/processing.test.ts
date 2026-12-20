@@ -778,3 +778,54 @@ describe("the sweep of terminal versions (SPEC-050, amendment of 2026-12-15)", (
     assert.strictEqual(world.asked.length, count)
   })
 })
+
+describe("the Note panel's description attempts", () => {
+  for (const changed of [false, true]) {
+    it(`ignores a late answer after a newer ${changed ? "version" : "epoch"}`, async () => {
+      const { deps } = setup(new Map())
+      const first = version(1)
+      const next = { ...first, contentId: changed ? sha(2) : first.contentId }
+      let finish!: (value: Response) => void
+      const late = new Promise<Response>((resolve) => { finish = resolve })
+      const reply = (contentId: string, epoch: number, count: number) => Response.json({
+        pipeline: { state: "ready" },
+        versions: [{ contentId, state: "ready_base", final: true, note: true, why: "model_timeout",
+          descriptionAttempts: { epoch, count } }]
+      })
+      let calls = 0
+      const store = createProcessingStore({ ...deps, fetch: async () => ++calls === 1 ? late : reply(next.contentId, 9, 0) })
+      const leave = store.register(first)
+      await vi.advanceTimersByTimeAsync(200)
+      if (changed) {
+        leave()
+        store.register(next)
+      }
+      await vi.advanceTimersByTimeAsync(21_000)
+      const newest = () => store.seen(next).processing?.descriptionAttempts
+      assert.deepStrictEqual(newest(), { epoch: 9, count: 0 })
+      finish(reply(first.contentId, 0, 3))
+      await vi.advanceTimersByTimeAsync(1)
+      assert.deepStrictEqual(newest(), { epoch: 9, count: 0 })
+    })
+  }
+})
+
+it("retains a terminal note through an unavailable sweep without its old attempt count", async () => {
+  const world = setup(new Map())
+  const key = version(1)
+  let calls = 0
+  const store = createProcessingStore({ ...world.deps, fetch: async () => {
+    const current = ++calls === 1
+    return Response.json({
+      pipeline: { state: current ? "ready" : "starting" },
+      versions: [{ contentId: key.contentId, state: current ? "ready_base" : "unavailable", final: current, note: current,
+        ...(current ? { descriptionAttempts: { epoch: 3, count: 2 } } : {}) }]
+    })
+  } })
+  store.register(key)
+  await vi.advanceTimersByTimeAsync(200)
+  assert.deepStrictEqual(store.seen(key).processing?.descriptionAttempts, { epoch: 3, count: 2 })
+  await vi.advanceTimersByTimeAsync(30_000)
+  assert.strictEqual(store.seen(key).processing?.note, true)
+  assert.isUndefined(store.seen(key).processing?.descriptionAttempts)
+})

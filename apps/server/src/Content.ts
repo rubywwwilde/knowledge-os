@@ -19,12 +19,17 @@
 // asker's word; asking for the bytes of an HTML page as a picture shows a broken picture.
 //
 // `Range: bytes=…` gets a part of the bytes: a video is sought through, and the start of a long
-// text is read without the rest.
+// text is returned without the rest. Verification still reads every byte.
 //
 // Only the owner's devices reach it, as with the pages, sync and MCP (LocalOnly.ts).
+import { contentHash } from "@knowledge-os/lake/File"
 import { shown } from "@knowledge-os/lake/MediaType"
-import { Effect, FileSystem, Layer, Predicate } from "effect"
-import { HttpPlatform, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { Effect, Layer, Predicate, Stream } from "effect"
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { chunkSize, readChunk } from "./BlobReader.ts"
+import { Unreadable } from "./Unreadable.ts"
+import { Readback } from "./KwizReadback.ts"
+import { beginRead } from "./OriginalRead.ts"
 import { BlobStore } from "./BlobStore.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 
@@ -62,42 +67,60 @@ export const partOf = (
 // The route without the blob store, so tests and main.ts can provide it.
 export const ContentRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const blobs = yield* BlobStore
-  const platform = yield* HttpPlatform.HttpPlatform
-  const fs = yield* FileSystem.FileSystem
+  const readback = yield* Readback
   yield* router.add(
     "GET",
     "/content/:contentId",
     Effect.gen(function*() {
       const { contentId } = yield* HttpRouter.params
-      const blob = contentId === undefined ? undefined : blobs.pathOf(contentId)
-      if (blob === undefined) return missing
+      const op = yield* beginRead("http", contentHash(contentId ?? ""))
+      const reply = (response: HttpServerResponse.HttpServerResponse, reason?: string) => {
+        op.state.status = response.status
+        if (reason) op.log("CONTENT_REFUSED", { reason, status: response.status })
+        return HttpServerResponse.setHeader(response, "x-operation-id", op.id)
+      }
+      if (contentId === undefined || blobs.pathOf(contentId) === undefined) return reply(missing, "INVALID_DIGEST")
 
+      if (readback?.trashed(contentId)) return reply(missing, "UNAVAILABLE")
       const type = (yield* HttpServerRequest.ParsedSearchParams)["type"]
       const inPlace = Predicate.isString(type) && shown(type) !== undefined && shown(type) !== "text"
-      if (type !== undefined && !inPlace) return notShown
+      if (type !== undefined && !inPlace) return reply(notShown, "TYPE_NOT_SHOWN")
       const headers = { ...always, "content-disposition": inPlace ? "inline" : "attachment" }
       const contentType = inPlace ? type : "application/octet-stream"
 
       const request = yield* HttpServerRequest.HttpServerRequest
-      return yield* Effect.gen(function*() {
-        const size = Number((yield* fs.stat(blob)).size)
-        const part = partOf(request.headers["range"], size)
-        if (part === "none") {
-          return HttpServerResponse.empty({ status: 416, headers: { ...always, "content-range": `bytes */${size}` } })
-        }
-        if (part === "whole") return yield* platform.fileResponse(blob, { contentType, headers })
-        return yield* platform.fileResponse(blob, {
-          status: 206,
-          contentType,
-          headers: { ...headers, "content-range": `bytes ${part.start}-${part.start + part.length - 1}/${size}` },
-          offset: part.start,
-          bytesToRead: part.length
-        })
-      }).pipe(
-        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(missing)),
-        // Anything else, such as a blob the server isn't allowed to read, is the server's fault.
-        Effect.orDie
-      )
+      const blob = yield* blobs.open(contentId, op, undefined).pipe(Effect.orElseSucceed(() => undefined))
+      if (!blob || readback?.trashed(contentId)) return reply(missing, "UNAVAILABLE")
+      const { handle, size } = blob
+      op.step("range")
+      const part = partOf(request.headers["range"], size)
+      if (part === "none") {
+        return reply(HttpServerResponse.empty({
+          status: 416, headers: { ...always, "content-range": `bytes */${size}` }
+        }), "RANGE_UNSATISFIABLE")
+      }
+      const start = part === "whole" ? 0 : part.start
+      const length = part === "whole" ? size : part.length
+      op.state.start = start
+      op.state.length = length
+      op.step("delivery")
+      // The request scope owns the verified descriptor. Pull a single
+      // bounded chunk only when the transport is ready for the next one.
+      const body = Stream.unfold(start, Effect.fnUntraced(function*(offset: number) {
+        if (offset === start + length) return undefined
+        const buffer = Buffer.allocUnsafe(Math.min(chunkSize, start + length - offset))
+        const chunk = yield* readChunk(handle, buffer, buffer.length, offset).pipe(
+          Effect.mapError(() => {
+            op.failure("DELIVERY_FAILED", "Unreadable")
+            return new Unreadable({ code: "DELIVERY_FAILED", reason: "Content unavailable." })
+          })
+        )
+        return [chunk, offset + chunk.length] as const
+      })).pipe(Stream.onExit(op.observe))
+      return reply(HttpServerResponse.stream(body, {
+        status: part === "whole" ? 200 : 206, contentType, contentLength: length,
+        headers: part === "whole" ? headers : { ...headers, "content-range": `bytes ${start}-${start + length - 1}/${size}` }
+      }))
     })
   )
 })).pipe(Layer.provide(LocalOnly.layer))

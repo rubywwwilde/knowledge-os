@@ -1507,6 +1507,31 @@
     color: var(--muted);
   }
   /* The "Note" panel under "Content" (src/notePanel.tsx) is a file panel of its own. */
+  .kos-history .kos-control {
+    gap: 8px;
+    max-width: 100%;
+  }
+  .kos-history-details {
+    padding: var(--panel-pad);
+    display: grid;
+    gap: 8px;
+    overflow-wrap: anywhere;
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
+  }
+  .kos-history-details dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 6px 20px;
+    padding-block: 12px;
+    border-block: 1px solid var(--hairline);
+  }
+  .kos-history-details dt {
+    text-transform: capitalize;
+    color: var(--ink-2);
+  }
+  .kos-history-details a { justify-self: start; }
+  .kos-history-details code { color: var(--muted); }
   .kos-note-panel {
     margin-top: 16px;
   }
@@ -2250,6 +2275,18 @@
   .kos-answer-statements {
     margin: 0 0 0.5rem;
     padding-left: 1.25rem;
+  }
+  .kos-original {
+    margin-inline-start: 0.45em;
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    font-size: 0.85em;
+    cursor: pointer;
+  }
+  .kos-original:hover, .kos-original:focus-visible, .kos-original-mark {
+    color: var(--ink);
+    background-color: var(--fam1-tint);
   }
   .kos-answer-cite {
     font-size: 0.85em;

@@ -182,6 +182,8 @@ class Door:
         self.close_requested = False
         self.worker_finished = False
         self.whisper_configured = False
+        self._weights_retry_at = 0.0
+        self._held_epochs: dict[str, int] = {}
         self.docling_folder: Path | None = None
         self.granite_state = None   # the state this door installed at start (SPEC-115); reset only if still current
 
@@ -198,6 +200,9 @@ class Door:
             # SPEC-064: which model does which job, said once per start; never a key, a path or an address.
             model_config.log_loaded(effective, self.service_operation, "start")
             model_config.log_jobs(effective, self.service_operation, "start")
+            if getattr(effective, "text_only", False):
+                self.worker.start()
+                return
             from .speech import recognizer
             whisper = self.roles.whisper
             recognizer.configure((whisper[0], whisper[1]) if whisper else (None, False))
@@ -759,6 +764,9 @@ class Door:
                 restart_position[entry.item_id] = position
         # An item that is a queued restart and still due is listed once, as the restart.
         due_rows = [row for row in self.store.due_rows() if row[1] != running_item and row[1] not in restart_position]
+        held = self._held_media(running_item)
+        if held:
+            due_rows.sort(key=lambda row: row[1] in held)  # stable within both groups
         due = [row[1] for row in due_rows]
         due_position = {item_id: len(entries) + index for index, item_id in enumerate(due, 1)}
         ids = list({*item_ids, *([running_item] if running_item is not None else [])})
@@ -1021,6 +1029,36 @@ class Door:
                 "started_at": self.started_at, **self._runtime(),
             }
 
+    def _held_media(self, running_item: str | None = None) -> dict[str, int]:
+        """Under changed, share the same outage and ordering between the worker and queue projections."""
+        if not getattr(getattr(self.roles, "effective", None), "offline", False):
+            return {}
+        waiting = self.store.waiting_media()
+        if running_item is not None:
+            waiting.pop(running_item, None)
+        if getattr(self.roles.effective, "text_only", False):
+            return waiting
+        if waiting and monotonic() >= self._weights_retry_at:
+            if model_config.weights_readable(self.roles.whisper[0]):
+                self._held_epochs.clear()
+                self._weights_retry_at = 0.0
+                return {}
+            self._weights_retry_at = monotonic() + 1.0
+        return waiting
+
+    def _hold_media(self) -> bool:
+        # Only the worker emits the event. A quiet status read must never swallow the only trace of a hold.
+        waiting = self._held_media()
+        for item_id, epoch in waiting.items():
+            if self._held_epochs.get(item_id) != epoch:
+                disabled = (getattr(self.roles.effective, "text_only", False)
+                            and model_config.weights_readable(self.roles.whisper[0]))
+                _trace(9, "worker", "MEDIA_WAITING_FOR_POLICY" if disabled else "MEDIA_WAITING_FOR_WEIGHTS",
+                       self.service_operation, item_id=item_id, epoch=epoch,
+                       reason="speech_disabled" if disabled else "weights_missing")
+        self._held_epochs = waiting
+        return bool(waiting)
+
     def _work(self) -> None:
         operation = self.service_operation
         try:
@@ -1034,9 +1072,11 @@ class Door:
                         operation = entry.operation
                     else:
                         entry = None
-                        item = self.store.due()
+                        held = self._hold_media()
+                        item = self.store.due(hold_media=held)
                         if item is None:
-                            self.changed.wait()
+                            timed = held and not getattr(self.roles.effective, "text_only", False)
+                            self.changed.wait(max(0.0, self._weights_retry_at - monotonic()) if timed else None)
                             continue
                         operation = str(uuid7())
                         unit = str(uuid7())

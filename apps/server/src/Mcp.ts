@@ -36,6 +36,8 @@ import { InboxToolHandlers, InboxTools } from "./McpInbox.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import { PipelineToolHandlers, PipelineTools, ReadNoteTool } from "./McpPipeline.ts"
 import { AnswerToolHandlers, AnswerTools } from "./McpAnswer.ts"
+import { ReadCitationTool } from "./McpCitation.ts"
+import { VersionTool } from "./KwizReadback.ts"
 import { SearchToolHandlers, SearchTools } from "./McpSearch.ts"
 import { reportingStoreErrors } from "./LakeStoreError.ts"
 import { ReadFileTool } from "./ReadFile.ts"
@@ -520,7 +522,7 @@ export const instructions = [
   "individual things such as books and people, the types that class them, and properties, whose values are other " +
   "objects such as people, numbers, dates and texts. The books and people themselves are in the world, not in the " +
   "Lake. The owner's web app changes the same Lake through the same operations, so the owner sees every change " +
-  "you make. Four tools, processing, read_note, search and answer, only read what the file pipeline makes of the owner's files.",
+  "you make. Five tools, processing, read_note, read_citation, search and answer, only read what the file pipeline makes of the owner's files.",
   "",
   "- Tools find everything by ID, never by name, and names can repeat. Read the IDs you need before you change " +
   "anything: start with list_types, then list_objects and get_properties for the types you work with.",
@@ -554,6 +556,8 @@ export const instructions = [
   "by rank gives one list from best to worst. When a reranker is configured it orders the best passages, and " +
   "engines.reranker says whether it did. When meaning search or the reranker is unavailable, engines says so and " +
   "words still answer.",
+  "- read_citation takes a reference from a statement's destinations and opens that original fragment. " +
+  "Use choice only to pick a numbered alternative when the location is ambiguous.",
   "- answer runs that search and has a model write a short answer, in the question's language, from the best passages: " +
   "every statement cites numbered passages, each with its place in its note, which read_note reads in full. It says so when " +
   "the passages do not answer, and says nothing beyond them. A model writes it, so check the cited passages. It spends money, " +
@@ -580,9 +584,11 @@ export const McpRoutes = Layer.mergeAll(
   McpServer.toolkit(LakeTools),
   McpServer.toolkit(PipelineTools),
   McpServer.toolkit(SearchTools),
+  VersionTool,
   McpServer.toolkit(AnswerTools),
   McpServer.toolkit(InboxTools),
   ReadFileTool,
+  ReadCitationTool,
   ReadNoteTool,
   EnrichAgainTool,
   McpServer.layerHttp({

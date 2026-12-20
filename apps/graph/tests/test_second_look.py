@@ -298,13 +298,13 @@ def test_a_pick_that_only_round_two_refuses_is_not_asked_and_keeps_revision_ones
     """An owner pick admitted through an alias only once an earlier item's restoration has taken its made object away (not_in_round_one)."""
     s = Stand(tmp_path)
     s.run(1, "Асхат Сулеев был на встрече.", [obj("p", "person", "Асхат Сулеев", "Асхат Сулеев был на встрече.")])
-    body = "Асхат Сулеев был там.\n\nРуководитель отдела подписал.\n\nРуководитель проекта утвердил план."
+    body = "Асхат Сулеев (Руководитель отдела подписал.)\n\nРуководитель проекта утвердил план."
     items = [obj("a", "person", "Руководитель", "Руководитель отдела подписал.", match="K-0001"),
              obj("b", "person", "Руководитель", "Руководитель проекта утвердил план.", match="K-0000", aliases=["Берик Нурланов"])]
     probe = s.run(2, body, [], hand_off=False)
     assert probe.draft["given"]["labels"]["K-0001"] == ObjectIndex(s.env.store).all("person")[1].object_id
     capsys.readouterr()
-    out = s.run(2, body, items, second=pairs_answer(same(1, "Руководитель отдела подписал.")), again=True)
+    out = s.run(2, body, items, second=pairs_answer(same(1, "Асхат Сулеев (Руководитель отдела подписал.)")), again=True)
     err = capsys.readouterr().err
     a, b = by_id(out)["a"], by_id(out)["b"]
     owner = ObjectIndex(s.env.store).owner()
@@ -579,10 +579,10 @@ def _bekzat_history(tmp_path, name, *, via_second_look):
     s = Stand(tmp_path / name)
     s.run(1, "Сетью в офисе занимается Бекзат Омаров.", [obj("p", "person", "Бекзат Омаров", "Сетью в офисе занимается Бекзат Омаров.")])
     person = s.objects("person")[-1]
-    b1 = "Бекзат Омаров прислал схему стойки. Бекзат: схему выложил в папку."
+    b1 = "Бекзат Омаров прислал схему стойки. Бекзат Омаров — Бекзат: схему выложил в папку."
     label = _label_of_object(s.run(2, b1, [], hand_off=False), person.object_id)
     quote = "Бекзат: схему выложил в папку." if via_second_look else "Бекзат Омаров прислал схему стойки."
-    second = pairs_answer(same(1, "Бекзат Омаров прислал схему стойки.")) if via_second_look else None
+    second = pairs_answer(same(1, "Бекзат Омаров — Бекзат: схему выложил в папку.")) if via_second_look else None
     out1 = s.run(2, b1, [obj("x", "person", "Бекзат", quote, match=label)], second=second, again=True)
     b2 = "Бекзат: роутер перезагрузил, всё работает."
     label2 = _label_of_object(s.run(3, b2, [], hand_off=False), person.object_id)
@@ -601,14 +601,15 @@ def test_ii_c_the_stored_forms_and_the_later_decision_are_the_same_whichever_pat
     forms = lambda st, obj_id: ObjectIndex(st.env.store).get(obj_id)
     assert forms(a, person.object_id).aliases == forms(b, person_b.object_id).aliases == ["Бекзат"]
     y_a, y_b = by_id(a2)["y"], by_id(b2)["y"]
-    # revision 4 (AC-20 (ii-c) as revised): in A his alias row is strong and B2 merges by code; in B it is a hint row, B2 is asked
-    assert (y_a["decision"], y_a["layer"]) == ("enriched", "model") and "merge_refused" not in y_a
-    assert (a2.counts["merges_unquoted"], a2.counts["merges_hint_only"], a2.counts["second_look_asked"]) == (0, 0, 0)
+    # A has a strong alias and B a hint, but neither alone identifies the new speaker.
+    assert (y_a["decision"], y_a["layer"]) == ("unsure", "none")
+    assert y_a["merge_refused"] == {"object_id": person.object_id, "reason": "form_weak"}
+    assert (a2.counts["merges_unquoted"], a2.counts["merges_hint_only"], a2.counts["second_look_asked"]) == (1, 0, 1)
     assert (y_b["decision"], y_b["layer"]) == ("unsure", "none") and y_b["pairs"] == [person_b.object_id]
     assert y_b["merge_refused"] == {"object_id": person_b.object_id, "reason": "alias_hint"}
     assert (y_b["second_look"]["cause"], y_b["second_look"]["outcome"], y_b["second_look"]["reason"]) == ("alias_hint", "refused", "no_answer")
     assert (b2.counts["merges_unquoted"], b2.counts["merges_hint_only"], b2.counts["second_look_asked"], b2.counts["second_look_refused"]) == (1, 1, 1, 1)
-    assert len(a.objects("person")) == 2 and len(b.objects("person")) == 3          # B2 made one more Person: asked, not merged
+    assert len(a.objects("person")) == len(b.objects("person")) == 3          # B2 made one more Person: asked, not merged
     assert forms(b, person_b.object_id).aliases == ["Бекзат"]                       # his forms are unchanged
 
 
@@ -618,10 +619,10 @@ def test_a_second_look_merges_forms_are_judged_as_a_direct_merges_are(tmp_path):
     s = Stand(tmp_path)
     s.run(1, "Ерлан Сатпаев был на встрече.", [obj("p", "person", "Ерлан Сатпаев", "Ерлан Сатпаев был на встрече.")])
     person = s.objects("person")[-1]
-    body = "Ерлан Сатпаев был там. Ерлан: счёт оплатил."
+    body = "Ерлан Сатпаев — Ерлан: счёт оплатил."
     label = _label_of_object(s.run(2, body, [], hand_off=False), person.object_id)
     item = obj("x", "person", "Ерлан", "Ерлан: счёт оплатил.", match=label, aliases=["Ерлан Сатпаев", "Erlan Smith"])
-    out = s.run(2, body, [item], second=pairs_answer(same(1, "Ерлан Сатпаев был там.")), again=True)
+    out = s.run(2, body, [item], second=pairs_answer(same(1, "Ерлан Сатпаев — Ерлан: счёт оплатил.")), again=True)
     x = by_id(out)["x"]
     assert (x["decision"], x["layer"]) == ("enriched", "second_look")
     assert x["alias_forms"] == ["Ерлан"]                                           # his own name is skipped; the Latin form fails the guard
@@ -635,12 +636,12 @@ def test_a_second_look_merges_form_claims_its_key_in_taken_so_a_later_item_namin
     s.run(1, "Бекзат Омаров занимается сетью.", [obj("p", "person", "Бекзат Омаров", "Бекзат Омаров занимается сетью.")])
     s.run(3, "Айдос Кенжебаев занимается складом.", [obj("p", "person", "Айдос Кенжебаев", "Айдос Кенжебаев занимается складом.")])
     bek, aidos = [p for p in s.objects("person") if p.name in ("Бекзат Омаров", "Айдос Кенжебаев")]
-    body = "Бекзат Омаров был там. Бекзат: схему выложил.\n\nАйдос Кенжебаев подтвердил: Бекзат тоже был."
+    body = "Бекзат Омаров — Бекзат: схему выложил.\n\nАйдос Кенжебаев подтвердил: Бекзат тоже был."
     labels = s.run(2, body, [], hand_off=False).draft["given"]["labels"]
     key = {v: k for k, v in labels.items()}
     items = [obj("a", "person", "Бекзат", "Бекзат: схему выложил.", match=key[bek.object_id]),
              obj("b", "person", "Айдос Кенжебаев", "Айдос Кенжебаев подтвердил", match=key[aidos.object_id], aliases=["Бекзат"])]
-    out = s.run(2, body, items, second=pairs_answer(same(1, "Бекзат Омаров был там.")), again=True)
+    out = s.run(2, body, items, second=pairs_answer(same(1, "Бекзат Омаров — Бекзат: схему выложил.")), again=True)
     a, b = by_id(out)["a"], by_id(out)["b"]
     assert (a["decision"], a["layer"], a["alias_forms"]) == ("enriched", "second_look", ["Бекзат"])
     assert b["decision"] == "enriched" and b["alias_forms"] == [] and b["aliases_kept"] == ["Бекзат"]

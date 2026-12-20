@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 
+from .tool_inventory import Correlation, tool_name
 from .harness_broker import (
     GENERATION_LIMIT, MAX_BYTES, MAX_GENERATION_REQUESTS,
 )
@@ -155,7 +156,8 @@ export const name = "mdfy-harness-progress"
 const phases = new Set(["turn/start", "turn/end", "step/start", "step/end"])
 const outcomes = new Set(["completed", "failed", "cancelled", "error", "interrupted"])
 const identity = /^(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
-const callIdentity = /^call(?:_[A-Za-z0-9]{1,64}|-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/
+// A bounded private key, used only to join the lead and observer streams.
+const callIdentity = v => typeof v === "string" && v.length <= 128 && bytes(v) <= 128 ? v : null
 const runIdentity = /^[A-Za-z0-9_-]{1,64}$/
 const word = /^[A-Za-z0-9_.-]{1,40}$/
 const toolNames = new Set(["read", "bash", "grep", "glob", "write", "workflow", "subagent", "subagent_fork"])
@@ -185,7 +187,7 @@ function shape(type, data, session) {
     return { turn: count(d.turn), step: count(d.step), call: null,
              status: outcomes.has(d.status) ? d.status : outcomes.has(d.reason?.kind) ? d.reason.kind : null }
   }
-  const call = typeof d.callId === "string" && callIdentity.test(d.callId) ? d.callId : null
+  const call = callIdentity(d.callId)
   if (type === "tool/call") {
     const tool = toolNames.has(d.name) ? d.name : "other"
     return { call, turn: count(d.turn), step: count(d.step), tool, ...(tool === "read" ? target(d.arguments) : {}) }
@@ -199,7 +201,10 @@ function shape(type, data, session) {
     const meta = d.message?.meta ?? d.meta ?? {}
     const viaField = meta.spilled === true || meta.spill === true || typeof meta.spillPath === "string"
     const viaFooter = /\\(Omitted [0-9]+ bytes\\. Full formatted result stored at: \\/work\\/dsh-spill-[A-Za-z0-9_.-]+\\/[^\\s)]+\\.txt\\.[^)]*\\)\\s*$/.test(body.slice(-800))
-    return { call: typeof d.message?.toolCallId === "string" && callIdentity.test(d.message.toolCallId) ? d.message.toolCallId : call,
+    const hasMessageId = d.message?.toolCallId !== undefined
+    const identity_conflict = hasMessageId && d.callId !== undefined && d.message.toolCallId !== d.callId
+    const status = d.message?.isError === true ? "failed" : outcomes.has(d.status) ? d.status : null
+    return { call: hasMessageId ? callIdentity(d.message.toolCallId) : call, identity_conflict, status,
              size: big(bytes(body)), error: d.message?.isError === true,
              capped: /\\(Output capped/.test(tail), spilled: viaField || viaFooter,
              spill_via: viaField ? "field" : viaFooter ? "footer" : null }
@@ -296,8 +301,15 @@ export function apply(ctx) {
   ctx.on("session/event", (session, event) => {
     const { id, header } = session
     const parent = header?.parentSession ?? null
-    if (typeof id !== "string" || !identity.test(id) || !events.has(event.type)) return
-    if (parent !== null && (typeof parent !== "string" || !identity.test(parent))) return
+    if (!events.has(event.type)) return
+    if (typeof id !== "string" || !identity.test(id) ||
+        (parent !== null && (typeof parent !== "string" || !identity.test(parent)))) {
+      if (event.type === "tool/call" || event.type === "tool/result") {
+        process.stdout.write(JSON.stringify({ carrier_observe: { session: "-", parent: parent === null ? null : "-",
+          event: event.type, ...shape(event.type, event.data, session) } }) + "\\n")
+      }
+      return
+    }
     const selected = shape(event.type, event.data, session)
     if (selected === null) return
     process.stdout.write(JSON.stringify({ carrier_observe: { session: id, parent, event: event.type, ...selected } }) + "\\n")
@@ -512,10 +524,6 @@ def _session_id(value):
 
 def _child_id(value):
     return _safe_id(value, r"(?:main-)?(?:session-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
-
-
-def _call_id(value):
-    return _safe_id(value, r"call(?:_[A-Za-z0-9]{1,64}|-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})")
 
 
 def _strict_object(raw):
@@ -757,7 +765,6 @@ CHILD_PHASES = {"turn/start": "child_started", "turn/end": "child_ended", "step/
 OBSERVED = {*CHILD_PHASES, "subagent/catalog", "subagent/descriptor", "tool-workflow/run-start",
             "tool-workflow/agent-start", "tool-workflow/agent-end", "tool-workflow/run-end", "compaction/start",
             "compaction/summary", "compaction/end", "compaction/prune", "llm/retry", "assistant/attempt"}
-TOOLS = frozenset({"read", "bash", "grep", "glob", "write", "workflow", "subagent", "subagent_fork", "other"})
 READ_TARGETS = re.compile(r"SOURCE|INDEX\.md|other|w\d{2,3}")
 MAX_TALLY = 100_000_000
 
@@ -772,15 +779,10 @@ class Observed:
 
     def __init__(self):
         self.step_starts = {"lead": 0, "child": 0}
-        self.calls = {"lead": {}, "child": {}}
-        self.tool_of = {}                  # (session, call id) -> tool
-        self.reads = {}                    # target -> count
-        self.read_bytes = 0
-        self.read_largest = 0
-        self.reads_capped = 0
+        self.trace = Correlation()
+        self.reads = {}
         self.spilled = 0
         self.spill_forms = {}
-        self.workflow_bytes = 0
         self.children = {"spawn": set(), "fork": set(), "workflow": set()}
         self.modes = {}
         self.compactions = {"done": 0, "failed": 0, "summaries": 0}
@@ -794,23 +796,15 @@ class Observed:
         if event == "step/start":
             self.step_starts[who] += 1
         elif event == "tool/call":
-            tool = row.get("tool") if row.get("tool") in TOOLS else "other"
-            self.calls[who][tool] = self.calls[who].get(tool, 0) + 1
-            if len(self.tool_of) < 4096:
-                self.tool_of[(session, row.get("call"))] = tool
+            tool = tool_name(row.get("tool"))
             if tool == "read":
                 target = row.get("target") if isinstance(row.get("target"), str) and READ_TARGETS.fullmatch(row["target"]) else "other"
                 key = target + ("+range" if row.get("ranged") is True else "")
+                # Reserve a bucket for further targets within the relay's 64-entry tally.
+                if key not in self.reads and len(self.reads) >= 63:
+                    key = "other"
                 self.reads[key] = self.reads.get(key, 0) + 1
         elif event == "tool/result":
-            size = _int(row.get("size"), MAX_TALLY) or 0
-            tool = self.tool_of.get((session, row.get("call")))
-            if tool == "read":
-                self.read_bytes += size
-                self.read_largest = max(self.read_largest, size)
-                self.reads_capped += row.get("capped") is True
-            if tool == "workflow":
-                self.workflow_bytes += size
             if row.get("spilled") is True:
                 self.spilled += 1
                 form = row.get("spill_via") if row.get("spill_via") in ("footer", "field") else "footer"
@@ -842,12 +836,11 @@ class Observed:
         return {
             "requests_lead": self.step_starts["lead"], "requests_child": self.step_starts["child"],
             "requests_compaction": self.compactions["summaries"],
-            "tool_calls_lead": _tally(self.calls["lead"]), "tool_calls_child": _tally(self.calls["child"]),
-            "read_calls": _tally(self.reads), "read_result_bytes": self.read_bytes,
-            "read_result_largest": self.read_largest, "reads_capped": self.reads_capped,
+            "tool_calls_lead": _tally(self.trace.inventory.tools["lead"]), "tool_calls_child": _tally(self.trace.inventory.tools["child"]),
+            "read_calls": _tally(self.reads), **self.trace.totals(),
             "results_spilled": self.spilled, "spill_detected_by": _tally(self.spill_forms), "tool_errors": self.errors,
             "fanout_subagent": len(self.children["spawn"] - forked), "fanout_subagent_fork": len(forked),
-            "fanout_workflow_agents": len(self.children["workflow"]), "workflow_result_bytes": self.workflow_bytes,
+            "fanout_workflow_agents": len(self.children["workflow"]),
             "compactions_done": self.compactions["done"], "compactions_failed": self.compactions["failed"],
             "prunes": self.prunes, "retries": self.retries, "failed_attempts": self.failed_attempts,
         }
@@ -872,10 +865,32 @@ class _Progress:
         self.export_count = 0
         self.view_identity = None
         self.seen = Observed()
+        self.trace = self.seen.trace
+        self.ordinal = 0
+        self.parents = self.trace.inventory.parents
+        self.rejected = 0
+        self.root_conflict = False
 
     def _emit(self, **fields):
-        self.emit("harness_progress", session_id=self.session, steps=self.steps,
-                  tool_calls=self.calls, tool_results=self.results, delegations=self.delegations, **fields)
+        self.ordinal += 1
+        progress = dict(session_id=self.session or "-", steps=self.steps, ordinal=self.ordinal,
+                        tool_calls=self.calls, tool_results=self.results, delegations=self.delegations, **fields)
+        self.trace.inventory.accept(progress)
+        self.emit("harness_progress", **progress)
+
+    def _tool(self, row, session, phase, **fields):
+        handle, gap = self.trace.identify(session, row)
+        if phase.endswith("result"):
+            status = row.get("status")
+            fields["status"] = status if status in ("completed", "failed", "cancelled", "error", "interrupted") else "unknown"
+        else:
+            fields["tool_name"] = tool_name(row.get("tool"))
+        self._emit(phase=phase, call_id=handle, identity_gap=gap, **fields)
+
+    def _lead(self, row):
+        if not self.session or self.root_conflict:
+            return None
+        return self.session if row.get("sessionId", self.session) in (self.session, "main-" + self.session) else None
 
     def receive(self, row):
         kind = row.get("type")
@@ -884,6 +899,9 @@ class _Progress:
             if self.session is None and session is not None:
                 self.session = session
                 self._emit(phase="session")
+            elif session != self.session or session is None:
+                self.root_conflict = True
+                self.trace.lineage_gaps += 1
         elif kind == "status" and row.get("phase") == "step_start":
             self.steps += 1
             if self.steps > self.max_steps:
@@ -893,20 +911,14 @@ class _Progress:
             self.calls += 1
             if self.calls > self.max_steps:
                 raise RuntimeError("harness_progress_limit")
-            call_id = _call_id(row.get("callId"))
-            if row.get("tool") in ("subagent", "subagent_fork"):
-                self.delegations += 1
-                self._emit(phase="delegation", call_id=call_id)
-            else:
-                self._emit(phase="tool_call", call_id=call_id)
+            delegated = row.get("tool") in ("subagent", "subagent_fork")
+            self.delegations += delegated
+            self._tool(row, self._lead(row), "delegation" if delegated else "tool_call")
         elif kind == "tool_result":
             self.results += 1
             if self.results > self.max_steps:
                 raise RuntimeError("harness_progress_limit")
-            call_id = _call_id(row.get("callId"))
-            status = row.get("status")
-            status = status if status in ("completed", "failed", "cancelled", "error") else "unknown"
-            self._emit(phase="tool_result", call_id=call_id, status=status)
+            self._tool(row, self._lead(row), "tool_result")
         elif kind == "final":
             self.finals += 1
             reason = row.get("reason")
@@ -935,36 +947,51 @@ class _Progress:
         session = _child_id(row.get("session"))
         parent = row.get("parent")
         event = row.get("event")
-        if session is None or not isinstance(event, str) or event not in OBSERVED or (
-                parent is not None and _child_id(parent) is None):
+        if not isinstance(event, str) or event not in OBSERVED:
             return
-        self.seen.add(session, parent, event, row)
+        if session is not None and (parent is None or _child_id(parent)):
+            self.seen.add(session, parent, event, row)
         if parent is not None and event in CHILD_PHASES:
-            self.receive_child({"id": session, "parent": parent, "phase": event, "turn": row.get("turn"),
-                                "step": row.get("step"), "callId": row.get("call"), "status": row.get("status")})
+            self.receive_child({**row, "id": session, "phase": event, "callId": row.get("call")})
+        elif event in ("tool/call", "tool/result"):
+            root = self.session if self.session and session in (self.session, "main-" + self.session) else None
+            self.trace.observe(root, event, {**row, "callId": row.get("call")})
 
     def receive_child(self, row):
         child = _child_id(row.get("id"))
         parent = _child_id(row.get("parent"))
-        if child is None or parent is None or child == parent or child == self.session:
-            return
-        if parent != self.session and parent not in self.children:
-            return
-        phases = CHILD_PHASES
         phase = row.get("phase")
-        if not isinstance(phase, str) or phase not in phases:
+        if not isinstance(phase, str) or phase not in CHILD_PHASES:
             return
-        if phase == "turn/start":
+        if self.session and parent == "main-" + self.session:
+            parent = self.session
+        valid = (self.session is not None and not self.root_conflict and child is not None and parent is not None
+                 and not child.startswith("main-") and child not in (parent, self.session)
+                 and (parent == self.session or parent in self.children)
+                 and self.parents.get(child, parent) == parent)
+        if valid and phase == "turn/start":
             self.children.add(child)
-        elif child not in self.children:
+        valid = valid and child in self.children
+        if not valid:
+            self.trace.lineage_gaps += 1
+            self.rejected += 1
+            if child in self.parents and parent != self.parents[child] and child not in self.trace.inventory.conflicts:
+                self._emit(phase="child_conflict", child_id=child, parent_session_id=parent or "-")
+            if phase not in ("tool/call", "tool/result") or self.rejected > self.max_steps:
+                return
+        else:
+            self.child_events += 1
+            if self.child_events > self.max_steps:
+                raise RuntimeError("harness_progress_limit")
+        fields = dict(child_id=child or "-", parent_session_id=parent or "-",
+                      turn=_int(row.get("turn"), self.max_steps), step=_int(row.get("step"), self.max_steps))
+        if phase in ("tool/call", "tool/result"):
+            if valid:
+                self.trace.observe(child, phase, row)
+            self._tool(row, child if valid else None, CHILD_PHASES[phase], **fields)
             return
-        self.child_events += 1
-        if self.child_events > self.max_steps:
-            raise RuntimeError("harness_progress_limit")
         status = row.get("status")
-        self._emit(phase=phases[phase], child_id=child, parent_session_id=parent,
-                   turn=_int(row.get("turn"), self.max_steps), step=_int(row.get("step"), self.max_steps),
-                   call_id=_call_id(row.get("callId")),
+        self._emit(phase=CHILD_PHASES[phase], **fields, call_id=None,
                    status=status if status in ("completed", "failed", "cancelled", "error", "interrupted") else None)
 
     def finish(self, returncode):
@@ -1491,6 +1518,7 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
                 if not worker.done:
                     _remove_container(docker, identity)
                 worker.close()
+                event("harness_tool_summary", progress_events=state.ordinal, **state.trace.inventory.counts())
                 event("harness_attempt_measured", **state.seen.measures(), **budget.measures())
         finally:
             try:

@@ -99,6 +99,12 @@ def decide(items: list, mem: MemIndex, *, labels: dict | None = None, shown: fro
         if scriptguard.is_person(mem.registry, type_key) and hasattr(mem, "persons"):     # amendment 38: a strong rule hit
             gn_hits, gn_refused = matching.given_name_hits(item, mem.persons(), text=text, answer_items=person_items)
             hits = list(dict.fromkeys([*hits, *gn_hits]))
+            if content_id:
+                weak = {h for h in gn_hits if mem.objs[h].get("content") != content_id
+                        and not matching.full_name_in_item(mem.strong_forms(h), item)}
+                weak_withdrawn.update(weak)
+                strong_hits -= weak
+                gn_hits = [h for h in gn_hits if h not in weak]
             strong_hits |= set(gn_hits)
         match = item.get("match", "new") if model else "new"
         picked = labels.get(match) if match != "new" else None
@@ -240,6 +246,9 @@ def _merge_refused(item, picked: str, type_key: str, hits: list, made_ids: set, 
     quote = quotes.check_texts(item)                   # amendment 39
     if not mergeguard.refuses(item["name"], quote, mem.strong_forms(picked), text=text):
         evidence = mergeguard.evidence(item["name"], quote, mem.strong_forms(picked), text=text)     # amendment 29, revision 2
+        if (evidence and content_id and scriptguard.is_person(mem.registry, type_key) and mergeguard.one_word(item["name"])
+                and obj.get("content") != content_id and not matching.full_name_in_item(mem.strong_forms(picked), item)):
+            return "form_weak"
         if evidence and all(_weak_form(f, picked, type_key, mem, made_ids, content_id) for f in evidence):
             return "form_weak"
         return None
@@ -260,7 +269,8 @@ def _weak_form(form: str, object_id: str, item_type: str, mem: MemIndex, made_id
         return False
     if content_id is not None and obj.get("content") == content_id:
         return False
-    return not mergeguard.anchored(form, mem.strong_forms(object_id))
+    return (bool(content_id and scriptguard.is_person(mem.registry, item_type))
+            or not mergeguard.anchored(form, mem.strong_forms(object_id)))
 
 
 def _weak_hit(item, object_id: str, type_key: str, mem: MemIndex, made_ids, content_id: str | None = None) -> bool:

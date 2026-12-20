@@ -229,7 +229,7 @@ export class GraphInbox extends Context.Service<GraphInbox, {
     const graphDataDir = yield* Config.String("GRAPH_DATA_DIR").pipe(Config.withDefault(""))
     const workspace = yield* CurrentWorkspace
     return yield* make({
-      dataDir: real, graphDataDir, status: graph.status, start: graph.start, env: workspace.env, workspace: workspace.id
+      disabled: workspace.checkInput !== undefined, dataDir: real, graphDataDir, status: graph.status, start: graph.start, env: workspace.env, workspace: workspace.id
     })
   }))
 }
@@ -517,6 +517,7 @@ const openRelease = (entries: ReadonlyArray<ModuleEntry>) =>
     .filter((entry) => entry.status === "accepted" || entry.status === "merged" && !String(entry.merged_into).startsWith("P-")).length
 
 export interface GraphInboxDeps {
+  readonly disabled?: boolean
   /** The data directory, as a real path. */
   readonly dataDir: string
   /** `GRAPH_DATA_DIR` as set, or "" for the default `<DATA_DIR>/graph`. */
@@ -542,6 +543,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphInboxDeps): Effect.fn
 
   // Judged without spawning, the first that fails.
   const unavailable = Effect.promise(async (): Promise<string | undefined> => {
+    if (deps.disabled) return "pipeline_disabled"
     if (!(await isFile(launch.mainPath))) return "module_missing"
     if (!isAbsolute(graphDir)) return "graph_data_dir_not_absolute"
     if (!(await isFile(join(graphDir, "graph.sqlite")))) return "graph_not_set_up"

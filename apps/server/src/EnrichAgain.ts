@@ -177,15 +177,19 @@ export class EnrichAgain extends Context.Service<EnrichAgain, {
         }
 
         // 3-5: the file, its place and its current version.
-        if (store.run(Queries.object, fileId) === undefined || store.run(Queries.file, fileId) === undefined) {
-          return yield* refuse("unknown_file", 404, "There is no file with this ID in this workspace.")
+        const currentFile = () => {
+          if (store.run(Queries.object, fileId) === undefined || store.run(Queries.file, fileId) === undefined) {
+            return refuse("unknown_file", 404, "There is no file with this ID in this workspace.")
+          }
+          if (fileInTrash(store, fileId)) {
+            return refuse("file_trashed", 409, "The file is in the trash. Restore it to enrich it again.")
+          }
+          if (store.run(Queries.file, fileId)?.version?.contentId !== contentId) {
+            return refuse("not_current", 409, "This is not the file's current version. Reload the page to see the current one.")
+          }
+          return Effect.void
         }
-        if (fileInTrash(store, fileId)) {
-          return yield* refuse("file_trashed", 409, "The file is in the trash. Restore it to enrich it again.")
-        }
-        if (store.run(Queries.file, fileId)?.version?.contentId !== contentId) {
-          return yield* refuse("not_current", 409, "This is not the file's current version. Reload the page to see the current one.")
-        }
+        yield* currentFile()
 
         // 6: the pipeline is ready.
         const availability = yield* view.availability
@@ -199,7 +203,7 @@ export class EnrichAgain extends Context.Service<EnrichAgain, {
             refuse("invalid_content_id", 400, "A content ID is sha256: and 64 lowercase hexadecimal digits."))
         )
         const version = asked.versions[0]
-        if (asked.versions.length !== 1 || version === undefined) {
+        if (asked.versions.length !== 1 || version === undefined || version.contentId !== contentId) {
           return yield* refuse("internal_error", 500, "The server couldn't tell where this version stands.", undefined, { error_class: "view_mismatch" })
         }
         const now = yield* clock.currentTimeMillis
@@ -223,6 +227,9 @@ export class EnrichAgain extends Context.Service<EnrichAgain, {
             { state: processing.state, ...(processing.why === undefined ? {} : { why: processing.why }) }
           )
         }
+
+        // The status read waited on a worker. The file may have changed or been trashed meanwhile.
+        yield* currentFile()
 
         // 9 (MCP only): today's limit for agents, reserved in the ledger.
         let reservation: { readonly id: number; readonly total: number } | undefined

@@ -95,13 +95,18 @@ def _media_identity(path):
     return _identity(info)
 
 
-def _speech_convert(item, trace, checkpoints, deadline, cancelled):
-    from .speech.runtime import transcribe
-    from .speech.probe_decode import MediaFailure
+def _speech_convert(item, trace, checkpoints, deadline, cancelled, *, revalidate=False):
+    from .speech.runtime import transcribe, verified_source
+    from .speech.probe_decode import Clock, MediaFailure
     from .speech.timeline import SpeechWireError, build_base, clock_label
 
     try:
         identity = _media_identity(item["source"])
+        if revalidate:
+            # A receipt can have waited across restarts. Refuse changed bytes before any model access.
+            clock = Clock(deadline if deadline is not None else monotonic() + 1200, cancelled)
+            with verified_source(item["source"], item["sha256"], clock, trace):
+                pass
         info, segments = transcribe(item["source"], item["sha256"], checkpoints, trace,
                                     deadline=deadline, cancelled=cancelled)
         metadata = {name: getattr(info, name) for name in
@@ -289,7 +294,8 @@ def convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=N
 
 def _media_convert(item, roles, trace, checkpoints, deadline, cancelled, conversion_unit, confirm_attempt):
     digest = item["sha256"]
-    native = _speech_convert(item, trace, checkpoints, deadline, cancelled)
+    native = _speech_convert(item, trace, checkpoints, deadline, cancelled,
+                             revalidate=getattr(getattr(roles, "effective", None), "offline", False))
     native_finished = monotonic()
     if (native.outcome != "done" or deadline is None or native_finished >= deadline
             or not os.environ.get("MEMORY_OS_T325_DIRECTORY")
@@ -324,6 +330,12 @@ def _convert(item: Row, roles: ModelRoles, trace, *, checkpoints=None, deadline=
         trace(9, "CONVERSION_SKIPPED", reason="unsupported_source")
         return StepResult("skipped", "unsupported_source")
     flow.started = monotonic()
+    if getattr(getattr(roles, "effective", None), "text_only", False):
+        if kind != "text":
+            trace(9, "CONVERSION_SKIPPED", reason="unsupported_format")
+            return StepResult("unsupported", "unsupported_format")
+        _selected(trace, flow, "earlier", "kind_not_switched")
+        return _earlier_convert(item, roles, trace)
     if kind == "media":
         _selected(trace, flow, "earlier", "kind_not_switched")
         return _media_convert(item, roles, trace, checkpoints, deadline, cancelled, conversion_unit, confirm_attempt)

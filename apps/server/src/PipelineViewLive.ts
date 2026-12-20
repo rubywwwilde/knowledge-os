@@ -363,7 +363,11 @@ export function makePipelineViewService(deps: ViewDeps) {
       : []
     const eligible = new Map(asked.map((digest) => [digest, neverOffered(digest) && passesBefore.started === passesBefore.handedOff]))
     const readStarted = queue.answers?.() ?? Number.MAX_SAFE_INTEGER
-    const reading = asked.length === 0 ? undefined : yield* Effect.promise(() => statusRead((client) => client.lookupMany(contextFor(asked[0]!), asked)))
+    const generation = queue.generation()
+    const lookup = asked.length === 0 ? undefined : yield* Effect.promise(() => statusRead((client) => client.lookupMany(contextFor(asked[0]!), asked)))
+    // A worker that has since exited cannot speak for its successor's attempts.
+    const reading = generation === queue.generation() ? lookup :
+      { kind: "failure" as const, reason: "pipeline_unavailable", retryable: true }
     const byDigest = new Map<string, ItemRow | null | LookupRefusal>()
     const unreadableRows = new Set<string>()
     if (reading !== undefined && "ok" in reading) {
@@ -373,7 +377,7 @@ export function makePipelineViewService(deps: ViewDeps) {
           return void byDigest.set(asked[index]!, raw)
         }
         const decoded = decodeRow(raw)
-        if (decoded === undefined) unreadableRows.add(asked[index]!)
+        if (decoded === undefined || decoded.sha256 !== asked[index]) unreadableRows.add(asked[index]!)
         else byDigest.set(asked[index]!, decoded)
       })
     }

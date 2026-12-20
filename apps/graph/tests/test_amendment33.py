@@ -324,16 +324,17 @@ def test_ii_d_a_person_known_by_a_first_name_is_asked(stand, capsys):
     assert [p.name for p in stand.objects("person")] == ["Берик Нурланов", "Ербол", "Ербол Сапаров"]
 
 
-def test_ii_e_a_second_look_same_stores_a_hint_that_anchors_nothing(stand, capsys):
+def test_ii_e_a_second_look_same_requires_evidence_for_the_full_name_on_both_sides(stand, capsys):
     p2(stand)
     known = stand.objects("person")[-1]
     capsys.readouterr()
     out = p1(stand, second=pairs_answer(same(1, P1_TEXT)))
     it = one_item(out)
-    assert (it["decision"], it["layer"], it["object_id"]) == ("enriched", "second_look", known.object_id)
-    assert len(stand.objects("person")) == 2
-    person = stand.objects("person")[-1]
-    assert person.name == "Ербол" and "Ербол Сапаров" in person.aliases and "Ербол Сапаров" in person.hints
+    assert (it["decision"], it["layer"], it["pairs"]) == ("unsure", "none", [known.object_id])
+    assert it["second_look"]["reason"] == "identity_uncertain" and it["second_look"]["same"]
+    assert len(stand.objects("person")) == 3
+    person = ObjectIndex(stand.env.store).get(known.object_id)
+    assert person.name == "Ербол" and person.aliases == person.hints == []
     assert person.strong_forms() == ["Ербол"]
     capsys.readouterr()
     out = stand.run(5, P0_TEXT, [obj("p", "person", "Ербол", P0_TEXT, match="K-0001")])
@@ -341,15 +342,17 @@ def test_ii_e_a_second_look_same_stores_a_hint_that_anchors_nothing(stand, capsy
     assert one_item(out)["second_look"]["cause"] == "form_weak"
 
 
-def test_ii_f_a_form_anchored_in_a_fuller_strong_name_still_merges(stand, capsys):
+def test_ii_f_a_given_name_alias_alone_cannot_join_two_contents(stand, capsys):
     p1_new = stand.run(4, P1_TEXT, [obj("p", "person", "Ербол Сапаров", P1_TEXT, aliases=["Ербол"])])
     assert one_item(p1_new)["decision"] == "new"
     capsys.readouterr()
     out = stand.run(3, P2_TEXT, [obj("p", "person", "Ербол", P2_TEXT, match="K-0001")])
     err = capsys.readouterr().err
     it = one_item(out)
-    assert (it["decision"], it["layer"]) == ("enriched", "model") and out.counts["form_weak"] == 0 and "SECOND_LOOK_ASKED" not in err
-    assert len(stand.objects("person")) == 2
+    assert (it["decision"], it["layer"]) == ("unsure", "none") and out.counts["form_weak"] == 1
+    assert_weak_pair(out, stand.objects("person")[1], err)
+    assert len(stand.objects("person")) == 3
+
 
 
 def test_ii_g_a_rerun_of_the_note_keeps_its_own_one_word_object(stand, capsys):

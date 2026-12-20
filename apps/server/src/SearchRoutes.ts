@@ -19,10 +19,12 @@
 //
 // Every answer says `Cache-Control: no-store` and carries `X-Operation-Id`. The route writes one event of its own,
 // `SEARCH_REQUEST_REFUSED`, for a call it refuses before the search function; the search function writes the rest.
+import { CitationInput, makeCitation } from "./CitationPreview.ts"
 import { Effect, Layer, Schema, SchemaAST, SchemaIssue, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { randomUUID } from "node:crypto"
 import * as LocalOnly from "./LocalOnly.ts"
+import { Readback, refusedVersion, VersionInput } from "./KwizReadback.ts"
 import { AnswerRequestBody, makeAnswer } from "./McpAnswer.ts"
 import { makeSearch, SearchParameters } from "./McpSearch.ts"
 import { Search } from "./Search.ts"
@@ -94,6 +96,7 @@ const invalidRequest = (error: Schema.SchemaError, bytes: number) => {
 // The route without the Lake copy and the search module, so tests and main.ts can provide them.
 export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const searchFor = yield* makeSearch
+  const readCitation = yield* makeCitation
   const answerFor = yield* makeAnswer
   const searchModule = yield* Search
 
@@ -105,6 +108,7 @@ export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
 
   const refused = (operationId: string, block = "SEARCH_REQUEST_REFUSED") => (error: Refusal) =>
     trace(block, {
+      ...(block === "CITATION_REJECTED" ? { channel: "http" } : {}),
       operation_id: operationId,
       reason: error.reason,
       field: error.field,
@@ -138,7 +142,7 @@ export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const post = Effect.fnUntraced(function*<A>(
     operationId: string,
     decode: (json: unknown, bytes: number) => Effect.Effect<A, Refusal>,
-    run: (input: A) => Effect.Effect<{ readonly _tag: "Success"; readonly success: unknown } | { readonly _tag: "Failure"; readonly failure: { readonly message: string; readonly kind: "request" | "module" } }>
+    run: (input: A) => Effect.Effect<{ readonly _tag: "Success"; readonly success: unknown } | { readonly _tag: "Failure"; readonly failure: { readonly message: string; readonly kind: "request" | "module" | "missing" } }>
   ) {
     const request = yield* HttpServerRequest.HttpServerRequest
     if (!isJson(request.headers["content-type"])) {
@@ -157,11 +161,27 @@ export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     const answered = yield* run(input)
     if (answered._tag === "Success") return reply(operationId, answered.success)
     const failure = answered.failure
-    return reply(operationId, { message: failure.message, operationId }, failure.kind === "request" ? 400 : 502)
+    return reply(operationId, { message: failure.message, operationId }, failure.kind === "request" ? 400 : failure.kind === "missing" ? 404 : 502)
   })
 
   // Strict, as the tool decodes its arguments: an unknown field, at any level, is a refusal.
   const strictly = { onExcessProperty: "error", errors: "all" } satisfies SchemaAST.ParseOptions
+  const readback = yield* Readback
+  if (readback) {
+    const decode = Schema.decodeUnknownEffect(VersionInput)
+    yield* router.add("POST", "/files/versions", Effect.suspend(() => {
+      const operationId = randomUUID()
+      return post(operationId,
+        (json, bytes) => decode(json, strictly).pipe(Effect.mapError(error => invalidRequest(error, bytes))),
+        input => readback.versions(input, operationId, "http").pipe(Effect.mapError(error => ({
+          kind: "missing" as const, message: error.message
+        })), Effect.result)
+      ).pipe(Effect.catchTag("Refusal", () => Effect.sync(() => {
+        refusedVersion(operationId, "http", "invalid_request")
+        return reply(operationId, { operationId, message: "Invalid file version request." }, 400)
+      })))
+    }))
+  }
   const search = (operationId: string) =>
     post(operationId,
       (json, bytes) => decodeParameters(json, strictly).pipe(Effect.mapError((error) => invalidRequest(error, bytes))),
@@ -189,6 +209,18 @@ export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
       return answer(operationId).pipe(Effect.catchTag("Refusal", refused(operationId, "ANSWER_REQUEST_REFUSED")))
     })
   )
+
+  yield* router.add("POST", "/notes/citation", Effect.suspend(() => {
+    const operationId = randomUUID()
+    pipelineTrace("Citation", "CITATION_REQUESTED", { operation_id: operationId, channel: "http", attempt: 1 })
+    return post(operationId,
+      (json, bytes) => Schema.decodeUnknownEffect(CitationInput)(json, strictly).pipe(Effect.mapError(() =>
+        new Refusal({ reason: "invalid_request", message: "Invalid citation request.", status: 400, bytes }))),
+      (input) => readCitation(operationId, input, "http").pipe(Effect.map((result) =>
+        "preview" in result ? { _tag: "Success" as const, success: result } :
+          { _tag: "Failure" as const, failure: { kind: "request" as const, message: result.message } }))
+    ).pipe(Effect.catchTag("Refusal", refused(operationId, "CITATION_REJECTED")))
+  }))
 
   // Whether an answer can be asked here: the page shows its block only when this says `configured`.
   yield* router.add(

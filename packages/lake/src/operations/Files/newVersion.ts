@@ -17,6 +17,7 @@ import { operation } from "../internal/operation.ts"
 export interface NewVersionInput {
   readonly id: string
   readonly version: VersionInput
+  readonly manualUpload?: boolean
 }
 
 export const newVersionWithOutcome = operation(
@@ -24,6 +25,9 @@ export const newVersionWithOutcome = operation(
   Effect.fnUntraced(function*(lake: LakeService, input: NewVersionInput) {
     const read = lake.read
     const { file, object } = yield* requireFile(read, input.id)
+    if (input.manualUpload && (object.trashed || file.folderId !== null)) {
+      return yield* new ChangeRefused({ id: file.id, message: "Choose a live uploaded file." })
+    }
     if (file.gone) {
       return yield* new ChangeRefused({
         id: file.id,

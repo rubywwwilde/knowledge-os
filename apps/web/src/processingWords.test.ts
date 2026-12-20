@@ -47,6 +47,18 @@ describe("the words of a state", () => {
     assert.strictEqual(describeProcessing({ ...base, state: "ready_base", final: true, why: "no_eligible_text" }).label, "Not enriched")
   })
 
+  it("distinguishes a stopped conversion worker from automatic retry", () => {
+    const unavailable = { ...base, state: "unavailable" as const, why: "pipeline_down" }
+    for (const cause of ["model_config_check_failed", "worker_binding", "child_exited"]) {
+      const stopped = describeProcessing(unavailable, { state: "down", reason: "conversion_restart_required_" + cause })
+      assert.strictEqual(stopped.label, "Conversion stopped")
+      assert.include(stopped.title, cause)
+      assert.include(stopped.title, "restart the app")
+      assert.notInclude(stopped.title, "by itself")
+      assert.include(describeProcessing(unavailable, { state: "down", reason: cause }).title, "by itself")
+    }
+  })
+
   it("names the pipeline's reason when it is down", () => {
     const shown = describeProcessing({ ...base, state: "unavailable", why: "pipeline_down" }, { state: "down", reason: "startup_timeout" })
     assert.strictEqual(shown.label, "Pipeline not running")

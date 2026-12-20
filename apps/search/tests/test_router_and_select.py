@@ -122,7 +122,7 @@ def test_the_router_gets_only_the_question_and_its_word_decides(make, capfd):
     assert body["messages"][1]["content"] == QUESTION and body["messages"][0]["content"].startswith("You route a question")
     assert body["max_tokens"] == 16 and "response_format" not in body and body["reasoning_effort"] == "none"
     line = written(err)
-    assert line["graph_decided_by"] == "router" and line["prompt_version"] == "a8" and float(line["route_cost"]) > 0
+    assert line["graph_decided_by"] == "router" and line["prompt_version"] == "a9" and float(line["route_cost"]) > 0
     rig.stub.route_fn = lambda body: "search"
     assert rig.ask()["answer"]["graph"]["state"] == "off"
     assert written(capfd.readouterr().err)["graph_decided_by"] == "router"

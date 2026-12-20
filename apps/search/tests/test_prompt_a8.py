@@ -1,4 +1,4 @@
-"""SPEC-106 Amendment 7 (T-129), AC-25: prompt `a8` sends four new rules in the system message and one reminder line in the user message,
+"""SPEC-106 Amendment 7 (T-129), AC-25: prompt `a9` sends four new rules in the system message and one reminder line in the user message,
 and `a6`'s count line ("2 to 5 short statements"); nothing else of the request changes. `a6`'s head and user message are held here as
 literals to compare with. A stub is the only model; every text is invented."""
 
@@ -91,9 +91,12 @@ REMINDER = ("Answer only what the question asks, with the steps that lead to the
 CITES = "- Every statement cites the numbers of the passages that support it, in `cites`, and says nothing the cited passages do not say."
 
 
+COPY = "- Copy every quotation exactly as one continuous span from a cited passage, including names and headings even in the same script or language. Keep independent facts in separate statements."
+
+
 def undone(system: str) -> str:
     """The four new lines of a8 taken back (its count line is a6's already)."""
-    return system.replace("\n".join(NEW_LINES) + "\n", "", 1)
+    return system.replace(COPY + "\n", "", 1).replace("\n".join(NEW_LINES) + "\n", "", 1)
 
 
 def messages_of(stub, name="answer"):
@@ -106,7 +109,8 @@ def holds_the_edits(system: str, user: str, *, last: str | None):
     lines = system.split("\n")
     at = lines.index(CITES)
     assert lines[at + 1:at + 5] == NEW_LINES and all(system.count(line) == 1 for line in NEW_LINES)
-    assert lines[at + 5].startswith(("- Words of a passage in another script", "- Give each fact once."))
+    assert system.count(COPY) == 1 and lines[lines.index(COPY)+1].startswith("- Give each fact once.")
+    assert lines[at + 5] == COPY or lines[at + 5].startswith("- Words of a passage in another script")
     assert user.count(REMINDER) == 1 and user.count("Answer only what the question asks") == 1
     tail = user.split(REMINDER)[1]
     assert tail == ("" if last is None else "\n\n" + last), tail
@@ -121,8 +125,8 @@ PASSAGES = [{"n": 1, "topic": "Раунд", "context": "Условия", "text":
 LINKS = ['[G1] task "x" — about → person "y" | passage 1', '[G2] task "z" — about → person "y" | passage 2 (no longer current)']
 
 
-def test_the_constants_name_the_prompt_a8_and_leave_the_check_and_the_router_alone():
-    assert answer_module.PROMPT_VERSION == "a8" and answer_module.CHECK_VERSION == "c2" and answer_module.ROUTE_VERSION == "r1"
+def test_the_constants_name_the_prompt_a9_and_leave_the_check_and_the_router_alone():
+    assert answer_module.PROMPT_VERSION == "a9" and answer_module.CHECK_VERSION == "c2" and answer_module.ROUTE_VERSION == "r1"
     assert answer_module.REMINDER == REMINDER and answer_module.PROMPT_HEAD.count(LINE_2_TO_5) == 1 and "1 to 5" not in answer_module.PROMPT_HEAD
     assert (answer_module.PROMPT_LINKS, answer_module.PROMPT_TAIL) == (A6_LINKS, A6_TAIL)
     assert (answer_module.MAX_STATEMENTS, answer_module.STATEMENT_CHARS, answer_module.ANSWER_CHARS, answer_module.MAX_TOKENS) == (8, 400, 1200, 1200)
@@ -164,7 +168,7 @@ def only_the_messages_differ(body):
     ("What is the option pool?", [unit(1, CYR, "Условия раунда")], "Раунд", "Latin", True),
     ("Q3?", [unit(1, CYR, "Условия раунда")], "Раунд", None, True),
 ])
-def test_the_three_shapes_send_the_lines_in_both_messages_and_the_log_says_a8(rig, capfd, query, passages, topic, script, other):
+def test_the_three_shapes_send_the_lines_in_both_messages_and_the_log_says_a9(rig, capfd, query, passages, topic, script, other):
     reply = ANSWER if script != "Latin" else {**ANSWER, "statements": [{"text": "The pool is ten percent.", "cites": [1]}]}
     made, stub = rig(lambda body: reply, result=fake_search(passages, topic=topic))
     made.ask(query=query)
@@ -177,7 +181,7 @@ def test_the_three_shapes_send_the_lines_in_both_messages_and_the_log_says_a8(ri
     if script == "Cyrillic":
         assert "quotation marks" not in system + user and "half" not in system
     err = capfd.readouterr().err
-    assert written(err)["prompt_version"] == "a8" and checked(err)["check_version"] == "c2"
+    assert written(err)["prompt_version"] == "a9" and checked(err)["check_version"] == "c2"
 
 
 def test_a_half_answer_keeps_the_lines_and_its_check_is_c2(rig, capfd):
@@ -188,7 +192,7 @@ def test_a_half_answer_keeps_the_lines_and_its_check_is_c2(rig, capfd):
     system, user = (m["content"] for m in messages_of(stub))
     holds_the_edits(system, user, last=SHORT.format("Cyrillic"))
     err = capfd.readouterr().err
-    assert written(err)["prompt_version"] == "a8" and written(err)["answerable_overruled"] == "true" and checked(err)["check_version"] == "c2"
+    assert written(err)["prompt_version"] == "a9" and written(err)["answerable_overruled"] == "true" and checked(err)["check_version"] == "c2"
 
 
 def test_a_graph_answer_puts_the_reminder_after_the_links_block(make, capfd):
@@ -205,7 +209,7 @@ def test_a_graph_answer_puts_the_reminder_after_the_links_block(make, capfd):
     assert after == "\n\n" + SHORT.format("Latin")                                  # the script instruction alone, the last line
     assert system.endswith("\n" + SHORT.format("Latin"))
     assert all(line in system for line in NEW_LINES) and "Links from the graph are given after the passages" in system
-    assert written(err)["prompt_version"] == "a8" and checked(err)["check_version"] == "c2"
+    assert written(err)["prompt_version"] == "a9" and checked(err)["check_version"] == "c2"
 
 
 def test_the_retry_resends_the_first_messages_with_the_a8_lines_and_the_check_and_router_bodies_are_unchanged(make, capfd):
@@ -225,13 +229,13 @@ def test_the_retry_resends_the_first_messages_with_the_a8_lines_and_the_check_an
     assert REMINDER not in json.dumps(check) and not any(line in json.dumps(check) for line in NEW_LINES)
     (route,) = (call["body"] for call in routes(rig))
     assert route["messages"] == [{"role": "system", "content": A6_ROUTE_PROMPT}, {"role": "user", "content": ASK}] and "response_format" not in route
-    assert written(err)["prompt_version"] == "a8" and written(err)["retried"] == "1" and checked(err)["check_version"] == "c2"
+    assert written(err)["prompt_version"] == "a9" and written(err)["retried"] == "1" and checked(err)["check_version"] == "c2"
     assert (answer_module.CHECK_PROMPT, answer_module.ROUTE_PROMPT) == (A6_CHECK_PROMPT, A6_ROUTE_PROMPT)
 
 
-def test_the_documentation_of_the_search_app_names_a8_and_no_longer_a7():
+def test_the_documentation_of_the_search_app_names_a9_and_no_longer_a7():
     text = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text(encoding="utf-8")
-    assert "its prompt `a8` (2 to 5 statements" in text and not re.search(r"\ba[67]\b", text) and "1 to 5" not in text
+    assert "its prompt `a9` (2 to 5 statements" in text and not re.search(r"\ba[67]\b", text) and "1 to 5" not in text
 
 
 @pytest.mark.parametrize("links,script,other", [(False, None, True), (False, "cyrillic", False), (False, "latin", True), (True, "cyrillic", False),

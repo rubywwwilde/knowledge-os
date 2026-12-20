@@ -58,7 +58,8 @@ export const GraphRunRoutes = HttpRouter.use(Effect.fnUntraced(function*(router)
   })
 
   yield* router.add("GET", "/graph/run", Effect.gen(function*() {
-    return reply(randomUUID(), yield* graph.status)
+    const operationId = randomUUID()
+    return reply(operationId, yield* graph.readStatus("http", operationId))
   }))
 
   yield* router.add("POST", "/graph/run", Effect.suspend(() => {

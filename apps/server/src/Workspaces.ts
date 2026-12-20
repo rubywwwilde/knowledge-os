@@ -35,13 +35,14 @@ import { GraphInbox } from "./GraphInbox.ts"
 import { GraphInboxRoutes } from "./GraphInboxRoutes.ts"
 import { GraphRun } from "./GraphRun.ts"
 import { GraphRunRoutes } from "./GraphRunRoutes.ts"
-import { isInside } from "./Inside.ts"
+import { isInside, isInsideAsWritten } from "./Inside.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import { McpRoutes } from "./Mcp.ts"
 import { ModelsRoutes } from "./ModelsRoutes.ts"
 import * as Pipeline from "./Pipeline.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 import { ProcessingRoutes } from "./ProcessingRoutes.ts"
+import { ReadbackLive } from "./KwizReadback.ts"
 import { SearchRoutes } from "./SearchRoutes.ts"
 import * as Search from "./Search.ts"
 import * as ServerLake from "./ServerLake.ts"
@@ -52,6 +53,7 @@ import { UploadRoutes, Uploads } from "./Upload.ts"
 import { WatchedFiles } from "./WatchedFiles.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
 import * as WebApp from "./WebApp.ts"
+import { unmarked, type WatchPolicy } from "./KwizProfile.ts"
 import { CurrentWorkspace, defaultWorkspaceId, defaultWorkspaceName, type Workspace } from "./Workspace.ts"
 import { settingNames, workspaceEnvironment } from "./WorkspaceEnvironment.ts"
 
@@ -114,6 +116,7 @@ export const app = Layer.mergeAll(
   Layer.provideMerge(EnrichAgainLive),
   Layer.provideMerge(GraphInboxLive),
   Layer.provideMerge(WatchLive),
+  Layer.provideMerge(ReadbackLive),
   Layer.provideMerge(SearchLive),
   Layer.provideMerge(GraphLive),
   Layer.provideMerge(Layer.mergeAll(BlobsLive, UploadsLive)),
@@ -176,7 +179,8 @@ class WorkspaceMismatch extends Schema.TaggedError<WorkspaceMismatch>()("Workspa
 export const buildWorkspace = <A, E, R>(
   stack: Layer.Layer<A, E, R>,
   workspace: Workspace,
-  parent: Scope.Scope
+  parent: Scope.Scope,
+  operationId?: string
 ): Effect.Effect<Built, E | WorkspaceMismatch, StackNeeds<R>> =>
   Effect.gen(function*() {
     const startedAt = yield* Clock.currentTimeMillis
@@ -207,7 +211,7 @@ export const buildWorkspace = <A, E, R>(
     )
     const finishedAt = yield* Clock.currentTimeMillis
     pipelineTrace("Workspaces", "WORKSPACE_STARTED", {
-      workspace: workspace.id, default: workspace.id === defaultWorkspaceId, duration_ms: finishedAt - startedAt
+      operation_id: operationId, workspace: workspace.id, default: workspace.id === defaultWorkspaceId, duration_ms: finishedAt - startedAt
     }, 7)
     return { workspace, context: services, handler, scope }
   })
@@ -246,6 +250,7 @@ const RegistryFile = Schema.Struct({ version: Schema.Literal(1), workspaces: Sch
 
 // Why the server refuses to start with its workspaces as they are. The log line and the message name it.
 export type InvalidReason =
+  | "profile_required"
   | "registry_unreadable"
   | "registry_not_json"
   | "registry_version"
@@ -388,6 +393,7 @@ const listed = (workspace: Workspace) => ({
   name: workspace.name,
   default: workspace.id === defaultWorkspaceId,
   address: `${workspace.base}/`,
+  ...(workspace.checkInput ? { fileVersions: true } : {}),
   mcp: `${workspace.base}/mcp`
 })
 
@@ -401,11 +407,12 @@ const generatedId = () => Array.from({ length: 10 }, () => idAlphabet[randomInt(
  * used, a workspace directory that is missing, a default store inside `<root>/workspaces/`, or a stack that fails to build
  * stops the start before the server listens, with one `WORKSPACES_INVALID` line.
  */
-export const start = <A, E, R>(stack: Layer.Layer<A, E, R>) =>
+export const start = <A, E, R>(stack: Layer.Layer<A, E, R>, checkInput?: WatchPolicy) =>
   Effect.gen(function*() {
     const path = yield* Path.Path
     const serverScope = yield* Effect.scope
-    const root = yield* DataDir.ensured
+    const startupId = randomUUID()
+    const root = yield* DataDir.dataDir
     const workspacesDir = path.join(root, workspacesDirName)
     const registryPath = path.join(root, registryFileName)
     const blobSetting = yield* blobDir
@@ -417,10 +424,27 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>) =>
     const serverEnv = process.env
 
     const refuse = (error: WorkspacesInvalid) => {
-      pipelineTrace("Workspaces", "WORKSPACES_INVALID", { reason: error.reason, workspace: error.workspace }, 10)
+      if (error.reason === "profile_required") {
+        pipelineTrace("Kwiz", "KWIZ_SETUP", {
+          operation_id: startupId, step: "inventory", outcome: "refused", reason: error.reason,
+          recovery: "Restore access to ordinary stores or launch the marked stores separately with their matching profile."
+        }, 10)
+      }
+      pipelineTrace("Workspaces", "WORKSPACES_INVALID", { operation_id: startupId, reason: error.reason, workspace: error.workspace }, 10)
       return Effect.fail(error)
     }
+    // A stack can already clear staging and start workers before the other
+    // stacks finish building. Check every selected root on the registry side
+    // of that parallel boundary, including the ordinary workspace defaults.
+    const ordinary = (id: string, data: string, dirs: NodeJS.ProcessEnv) =>
+      Effect.try({
+        try: () => unmarked(data, dirs),
+        catch: () => invalid("profile_required", id, "Cannot confirm these stores are available for ordinary startup.")
+      })
     const startChecks = Effect.gen(function*() {
+      if (!checkInput) {
+        yield* ordinary(defaultWorkspaceId, root, { BLOB_DIR: defaultBlobs, GRAPH_DATA_DIR: graphSetting })
+      }
       // The default's stores must not be inside another workspace's place.
       const insideWorkspaces = (directory: string) =>
         writtenInside(path, directory, workspacesDir)
@@ -439,7 +463,9 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>) =>
       )
       const entries = Option.isNone(text) ? [] : yield* parseRegistry(root, text.value)
       for (const entry of entries) {
-        const there = yield* attempt(() => fs.stat(dataDirOf(path, root, entry.id))).pipe(
+        const data = dataDirOf(path, root, entry.id)
+        yield* ordinary(entry.id, data, directoriesOf(data))
+        const there = yield* attempt(() => fs.stat(data)).pipe(
           Effect.map((stats) => stats.isDirectory()),
           Effect.orElseSucceed(() => false)
         )
@@ -452,9 +478,33 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>) =>
           return yield* invalid("types_file_outside", entry.id, `The types file of the workspace ${entry.id} is outside its data directory.`)
         }
       }
+      // Joining a filename to the graph store normalizes the path. The
+      // graph and search children also use the absolute setting verbatim.
+      if (path.isAbsolute(graphSetting)) {
+        // Before the reserved directory exists, the earlier normalized
+        // check has no inode to compare. Check both future locations too.
+        const normalized = path.resolve(graphSetting)
+        const locations = normalized === graphSetting ? [graphSetting] : [graphSetting, normalized]
+        const results = yield* Effect.forEach(locations, (location) =>
+          isInsideAsWritten(location, workspacesDir).pipe(Effect.result))
+        // A confirmed overlap wins. Other lookup errors retain the existing startup policy.
+        const blocked = results.some((result) => result._tag === "Success" && result.success)
+        const failed = !blocked && results.some((result) => result._tag === "Failure")
+        pipelineTrace("Workspaces", "GRAPH_DIRECTORY_CHECK", {
+          operation_id: startupId, workspace: defaultWorkspaceId,
+          outcome: blocked ? "blocked" : failed ? "failed" : "clear",
+          reason: blocked ? "graph_data_dir_inside_workspaces" : failed ? "lookup_failed" : "clear",
+          error_class: failed ? "Unreadable" : undefined
+        }, failed ? 10 : 9)
+        if (blocked) {
+          return yield* invalid("graph_data_dir_inside_workspaces", defaultWorkspaceId,
+            "Move GRAPH_DATA_DIR outside the reserved workspaces directory.")
+        }
+      }
       return entries
     })
     let entries: ReadonlyArray<Entry> = yield* startChecks.pipe(Effect.catch(refuse))
+    yield* DataDir.ensured
 
     // What the stack needs from the server, kept for the workspaces created later.
     const needs = yield* Effect.context<StackNeeds<R>>()
@@ -462,15 +512,16 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>) =>
     // request keeps its Scope, so what a route ties to it ends with the request (a WebSocket's client, an MCP session's
     // stream), not with the server.
     const serverServices = Context.omit(Scope.Scope)(yield* Effect.context<RequestNeeds<R>>()) as Context.Context<RequestNeeds<R>>
-    const build = (workspace: Workspace) => buildWorkspace(stack, workspace, serverScope).pipe(Effect.provideContext(needs))
-    const all = [undefined, ...entries].map((entry) => workspaceOf(path, root, entry, serverEnv, defaultStores))
+    const build = (workspace: Workspace, operationId: string) =>
+      buildWorkspace(stack, workspace, serverScope, operationId).pipe(Effect.provideContext(needs))
+    const all = [undefined, ...entries].map((entry) => ({ ...workspaceOf(path, root, entry, serverEnv, defaultStores), checkInput }))
     // All at once: each workspace's children start with the server, and none waits for another's.
     const started = yield* Effect.forEach(all, (workspace) =>
-      build(workspace).pipe(
+      build(workspace, startupId).pipe(
         // A failure or a defect of its own; not the interruption of the others when one fails.
         Effect.onExit((exit) =>
           Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
-            ? Effect.sync(() => pipelineTrace("Workspaces", "WORKSPACES_INVALID", { reason: "build_failed", workspace: workspace.id }, 10))
+            ? Effect.sync(() => pipelineTrace("Workspaces", "WORKSPACES_INVALID", { operation_id: startupId, reason: "build_failed", workspace: workspace.id }, 10))
             : Effect.void
         )
       ), { concurrency: "unbounded" })
@@ -588,7 +639,7 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>) =>
         )
         // Any end but success, a defect included, leaves nothing. A failed build has closed its own scope, which ends
         // whatever children it had started.
-        const built = yield* Effect.exit(build(workspace))
+        const built = yield* Effect.exit(build(workspace, operationId))
         if (Exit.isFailure(built)) {
           yield* removeDirectory
           return creationFailed("build_failed", `The workspace ${id} could not be started; nothing was kept.`)
@@ -608,11 +659,15 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>) =>
     const registryRoutes = (request: HttpServerRequest.HttpServerRequest) =>
       Effect.gen(function*() {
         if (request.method === "GET" || request.method === "HEAD") {
-          return HttpServerResponse.jsonUnsafe({ workspaces: (yield* list).map(listed) })
+          const headers = checkInput?.setupId ? {
+            "cache-control": "no-store", "x-kwiz-upload": "1", "x-kwiz-setup": checkInput.setupId
+          } : { "cache-control": "no-store" }
+          return HttpServerResponse.jsonUnsafe({ workspaces: (yield* list).map(listed) }, { headers })
         }
         if (request.method !== "POST") {
           return HttpServerResponse.jsonUnsafe({ message: "Only GET and POST are taken here." }, { status: 405, headers: { allow: "GET, POST" } })
         }
+        if (checkInput) return HttpServerResponse.jsonUnsafe({ message: "This profile supports one workspace." }, { status: 403 })
         // Made only when the body is refused: `refused` writes its log line.
         const malformed = () => refused({ status: 400, reason: "body_invalid", message: "Send JSON with a name and, if you like, an id." })
         if (!(request.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return malformed()
@@ -645,16 +700,23 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>) =>
       Context.merge(serverServices, request)
     ))
 
-    return { dispatcher, list } satisfies Workspaces
+    const protectedDispatch = Effect.gen(function*() {
+      const { url } = yield* HttpServerRequest.HttpServerRequest
+      const response = yield* dispatcher
+      return /^\/(?:w\/default\/)?(?:content\/|mcp(?:\?|$)|files\/versions(?:\?|$))/.test(url)
+        ? HttpServerResponse.setHeader(response, "cache-control", "no-store") : response
+    })
+    return { dispatcher: checkInput ? protectedDispatch : dispatcher, list } satisfies Workspaces
   })
 
 /**
  * The server: its workspaces started, then `listen` built and the dispatcher served on it with the request log and the
  * listen line. The server listens only once every workspace's Lake is open, so no request waits on a stack being built.
  */
-export const serve = <A, E, R, LE, LR>(stack: Layer.Layer<A, E, R>, listen: Layer.Layer<HttpServer.HttpServer, LE, LR>) =>
-  Layer.unwrap(Effect.map(start(stack), (workspaces) =>
-    HttpServer.serve(workspaces.dispatcher, HttpMiddleware.logger).pipe(
+export const serve = <A, E, R, LE, LR>(stack: Layer.Layer<A, E, R>, listen: Layer.Layer<HttpServer.HttpServer, LE, LR>, checkInput?: WatchPolicy) =>
+  Layer.unwrap(Effect.map(start(stack, checkInput), (workspaces) =>
+    // Raw URLs include the names of uploaded files.
+    (checkInput ? HttpServer.serve(workspaces.dispatcher) : HttpServer.serve(workspaces.dispatcher, HttpMiddleware.logger)).pipe(
       HttpServer.withLogAddress,
       Layer.provideMerge(listen)
     )))

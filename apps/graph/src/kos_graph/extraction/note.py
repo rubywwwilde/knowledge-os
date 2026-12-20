@@ -284,7 +284,8 @@ def _speech_note(reader, note: bytes) -> NoteRead:
     if read.get("guide_version") != SPEECH_GUIDE_VERSION:
         raise ReaderRefused("guide_version_not_read")
     transcript, timeline = read["transcript"], read["timeline"]
-    fragments = [{"id": n, "start": timeline[n][2], "end": timeline[n][3], "anchor": f"speech-s{n}", "unit": f"segment:{n}"}
+    fragments = [{"id": n, "start": timeline[n][2], "end": timeline[n][3], "anchor": f"speech-s{n}", "unit": f"segment:{n}",
+                  "start_ms": timeline[n][0], "end_ms": timeline[n][1]}
                  for n in range(1, len(timeline))]
     segments = [text.encode() for text in read["segments"]]
     spans = {ident: {**span, "fragment": span["segment"],

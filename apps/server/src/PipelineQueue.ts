@@ -113,6 +113,7 @@ export type Acknowledgement =
   | { readonly ok: false; readonly reason: string; readonly retryable: boolean }
 
 export interface QueueDeps {
+  readonly holdMedia?: boolean
   readonly clock?: () => number
   /** Runs `run` after `ms`; the returned function cancels it. */
   readonly timer?: (run: () => void, ms: number) => () => void
@@ -341,6 +342,12 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       finish(result) {
         if (finished) return
         finished = true
+        if (!result.ok && result.waiting && request.kind === "watch") {
+          // Release only the observation slot. Nothing is reported as a
+          // terminal outcome, so a later reconciliation can verify it again.
+          trace("OBSERVATION_HELD", { operationId, digest, request, baseline }, { epoch: result.epoch, reason: result.reason })
+          return
+        }
         // A failure that is only the host's loss of sight (a transport failure, a passed limit) leaves the version
         // owed a report: the service goes on with it, and a later reconciliation finds its result.
         // A failure settles the epoch it judged; a refusal of a request, which judged none, settles nothing.
@@ -396,6 +403,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   function context(job: Job): PipelineClientContext {
     const primary = job.entries[0]!
     return {
+      holdMedia: deps.holdMedia === true && primary.request.kind === "watch",
       digest: job.digest,
       operationId: primary.operationId,
       signal: job.controller.signal,
@@ -495,10 +503,18 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       return endJob(job, failure(job, "dispatch_failed", true))
     } finally {
       submitting -= 1
+      // A suspended description can free the last slot after a new child became ready.
+      if (stateOf(job) === "ended" && request.kind === "again" && request.step === "describe") pump()
     }
     if (stateOf(job) === "ended") return
     // A worker that has come and gone since the submission started took it with it.
     if (job.generation !== generation || client !== active) {
+      // The client captured the baseline immediately before the non-idempotent POST.
+      // The old child may have opened an epoch. Only observe it on recovery.
+      if (request.kind === "again" && request.step === "describe" && job.baseline !== undefined) {
+        suspend(job)
+        return pump()
+      }
       if (request.kind === "watch" && deps.reconcile !== undefined) {
         // The worker may have committed the receipt before the host got its reply. Reconcile the durable item
         // on the new worker before sending a fresh request. Deferred registrations are still held by the host.
@@ -876,7 +892,17 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         cancel = timer(() => resolve({ ok: false, reason: "not_acknowledged", retryable: true }), REPROCESS_ACK_MS)
       })
       try {
-        return await Promise.race([acknowledged, ...(ended === undefined ? [] : [ended]), late])
+        const reply = await Promise.race([acknowledged, ...(ended === undefined ? [] : [ended]), late])
+        // A failed preliminary read sends nothing. A lost reply after that read may conceal
+        // a committed restart. Use the same uncertain outcome as an acknowledgement timeout
+        // so an agent's reservation stays in the ledger. A definite refusal still releases it.
+        if (!reply.ok && step === "describe" && job?.entries[0]?.request === request && job.baseline !== undefined &&
+            (["request_timeout", "transport_failed", "invalid_response", "child_exited", "dispatch_failed"].includes(reply.reason) ||
+              reply.reason === closed)) {
+          jobTrace("DESCRIPTION_ACK_UNCERTAIN", job, { reason: reply.reason, baseline: job.baseline }, 9)
+          return { ok: false, reason: "not_acknowledged", retryable: true }
+        }
+        return reply
       } finally {
         cancel?.()
       }
@@ -935,7 +961,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     ): boolean {
       const ask = askedDescribe.get(digest)
       if (ask === undefined) return false
-      // A held job is re-sent to whichever child comes; an ended one was last given to a child that may have gone.
+      // An unsent job stays in intake. A sent request belongs to its original child.
       if (jobs.get(digest) !== ask.job || ask.job.state === "ended") {
         if (ask.job.generation !== generation) { askedDescribe.delete(digest); return false }
       }
@@ -995,7 +1021,11 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       for (const job of [...jobs.values()]) {
         const watch = job.entries[0]!.request.kind === "watch"
         const lostReply = job.lastRefusal === "request_timeout" || job.lastRefusal === "transport_failed"
-        if (job.state === "submitted" || job.state === "observing" || (watch && lostReply && deps.reconcile !== undefined && job.state !== "submitting")) {
+        const request = job.entries[0]!.request
+        const sentDescription = job.state === "submitting" && request.kind === "again" &&
+          request.step === "describe" && job.baseline !== undefined
+        if (sentDescription || job.state === "submitted" || job.state === "observing" ||
+            (watch && lostReply && deps.reconcile !== undefined && job.state !== "submitting")) {
           suspend(job)
           suspended += 1
         }

@@ -15,6 +15,18 @@ describe("decodeModelConfigCheck", () => {
     expect(check.envNames).toEqual(["KEY_ONE", "KEY_TWO"])
   })
 
+  it("accepts an explicit locality only on an unambiguous graph job without changing manual admission", () => {
+    const direct = { job: "extract_graph", state: "configured", locality: "local" }
+    const read = (...jobs: Array<unknown>) => decodeModelConfigCheck(answer({ jobs }))!.extractGraph!
+    expect(read(direct).locality).toBe("local")
+    for (const locality of [null, undefined, "localhost", "LOCAL", true, ["local"], { value: "local" }]) {
+      const job = read({ ...direct, locality })
+      expect(job.locality).toBeUndefined()
+      expect(job.state).toBe("configured")
+    }
+    expect(read(direct, { ...direct, locality: "cloud" }).locality).toBeUndefined()
+  })
+
   it("reads an empty configuration", () => {
     const check = decodeModelConfigCheck(answer({ models_configured: false, models: [], env_names: [] }))!
     expect(check.modelsConfigured).toBe(false)

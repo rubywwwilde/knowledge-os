@@ -20,6 +20,7 @@ import { lstat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BlobStore, Changed } from "./BlobStore.ts"
+import { admitRoot } from "./FolderAdmission.ts"
 import * as FolderWatch from "./FolderWatch.ts"
 import * as Look from "./Look.ts"
 import type { Registration } from "./PipelineQueue.ts"
@@ -70,11 +71,9 @@ const cafe = "Café"
 
 // The watch on the folder at `directory`, running until the scope closes, as the server starts
 // it for a folder that was added (FolderWatches.ts): refused when the server's data is inside
-// the folder. A folder that isn't there keeps its path as given.
+// the folder.
 const watching = Effect.fnUntraced(function*(directory: string, options?: FolderWatch.Options) {
-  const fs = yield* FileSystem.FileSystem
-  const root = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory))
-  yield* FolderWatch.refuseDataInside(root)
+  const root = yield* admitRoot(directory)
   yield* Effect.forkScoped(FolderWatch.watch(root, options))
 })
 
@@ -739,6 +738,7 @@ describe("The folder watch", () => {
       yield* pass(archive)
       yield* pass(inbox)
       const before = yield* files
+      const archiveId = (yield* folders).find((folder) => folder.name === "Archive")?.id
 
       // The same directory at another path: the same folder, with the same files. The object keeps
       // the name it had. A list that can't be written fails this pass too.
@@ -748,7 +748,8 @@ describe("The folder watch", () => {
       assert.include(error.reason, "can't be written")
       yield* fs.remove(`${list}.new`, { recursive: true })
       const renamed = yield* unchanged(logged(pass(`${parent}/Old archive`)))
-      assert.include(renamed.lines.join("\n"), `is at ${parent}/Old archive now`)
+      assert.include(renamed.lines.join("\n"), `folder ${archiveId} moved.`)
+      assert.notInclude(renamed.lines.join("\n"), parent)
       // Now at the path the other folder had: still itself, so its files aren't taken for new
       // versions of the other folder's files.
       yield* fs.remove(inbox, { recursive: true })
@@ -785,7 +786,8 @@ describe("The folder watch", () => {
       const { lines, result } = yield* logged(pass(root))
       assert.deepStrictEqual(result, { inFolder: 2, recorded: 0, moved: 0, newVersions: 1, gone: 0, notRead: [], notSettled: [] })
       // The log says so: it may be another folder put in its place.
-      assert.include(lines.join("\n"), `another directory is at ${root}`)
+      assert.include(lines.join("\n"), `another directory replaced folder ${notes?.folderId}`)
+      assert.notInclude(lines.join("\n"), root)
       assert.strictEqual((yield* folders).length, 1)
       assert.strictEqual((yield* at("notes.md"))?.id, notes?.id)
     }))
@@ -983,13 +985,13 @@ describe("The folder watch", () => {
     Effect.gen(function*() {
       const inside = BlobStore.layer(`${root}/blobs`)
       const blobsIn = yield* Effect.flip(watching(root).pipe(Effect.provide(inside)))
-      assert.include(String(blobsIn), "blob store is inside the watched folder")
+      assert.include(String(blobsIn), "overlaps the server's blob store")
 
       const dataIn = yield* watching(root).pipe(
         Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: `${root}/kept/data` }))),
         Effect.flip
       )
-      assert.include(String(dataIn), "data directory is inside the watched folder")
+      assert.include(String(dataIn), "holds the server's data directory")
     }).pipe(Effect.scoped))
 
   // What starting the watch on `watched` says, when that is another spelling of the folder
@@ -1006,7 +1008,7 @@ describe("The folder watch", () => {
     "refuses it when the folder's path is written in another case than the disk has it",
     (parent) =>
       Effect.gen(function*() {
-        assert.include(yield* refusal(parent, "Library", "library"), "blob store is inside the watched folder")
+        assert.include(yield* refusal(parent, "Library", "library"), "overlaps the server's blob store")
       })
   )
 
@@ -1017,14 +1019,14 @@ describe("The folder watch", () => {
         const made = cafe.normalize("NFC")
         const watched = cafe.normalize("NFD")
         assert.notStrictEqual(made, watched)
-        assert.include(yield* refusal(parent, made, watched), "blob store is inside the watched folder")
+        assert.include(yield* refusal(parent, made, watched), "overlaps the server's blob store")
       })
   )
 
   withFolder("starts when the watched folder isn't there, as on a disk that isn't plugged in", (parent) =>
     // Nobody can say what a folder that isn't there holds, and that must not stop its watch,
     // which tries again every minute.
-    watching(`${parent}/Unplugged`).pipe(Effect.scoped))
+    Effect.forkScoped(FolderWatch.watch(`${parent}/Unplugged`)).pipe(Effect.asVoid, Effect.scoped))
 
   withFolder("watches a folder that the blob store is beside, though its path starts with the folder's", (parent) =>
     Effect.gen(function*() {
@@ -1177,3 +1179,28 @@ describe("The hint of a file's name", () => {
     assert.strictEqual(FolderWatch.hintOfName("data.bin"), undefined)
   })
 })
+
+withFolder("a displaced store after copying prevents even the first gone event", (root) =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const blobs = yield* BlobStore
+    yield* write(root, "vanish.md", "old")
+    yield* write(root, "edit.md", "one")
+    yield* pass(root)
+    yield* fs.remove(root + "/vanish.md")
+    yield* write(root, "edit.md", "two")
+    yield* write(root, "new.md", "three")
+    const old = blobs.directory + "/incoming"
+    const away = old + "-away"
+    let copied = 0
+    const switched = BlobStore.of({
+      ...blobs,
+      put: (...args) => blobs.put(...args).pipe(Effect.tap(() =>
+        ++copied === 2 ? fs.rename(old, away).pipe(Effect.orDie) : Effect.void))
+    })
+    const error = yield* unchanged(Effect.flip(pass(root).pipe(Effect.provideService(BlobStore, switched))))
+    assert.strictEqual(error.code, "ENOENT")
+    assert.strictEqual((yield* at("edit.md"))?.version?.contentId, sha256("one"))
+    yield* fs.rename(away, old)
+    assert.deepInclude(yield* pass(root), { gone: 1, newVersions: 1, recorded: 1 })
+  }))

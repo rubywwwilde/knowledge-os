@@ -14,6 +14,7 @@ type TraceFields = Record<string, string | number | boolean | null | undefined>
 type Trace = (fn: string, block: string, fields: TraceFields, importance?: number) => void
 
 export type PipelineClientContext = {
+  readonly holdMedia?: boolean
   readonly digest: string
   readonly operationId: string
   readonly deadline: number
@@ -47,6 +48,7 @@ export type ClientResult =
       readonly baseline?: number | undefined
     } & VerifiedNote)
   | {
+      readonly waiting?: true
       readonly ok: false; readonly digest: string; readonly reason: string; readonly baseline?: number | undefined
       readonly retryable?: boolean
       /** The epoch an observation judged when it failed (known only to an observation, never to a refusal of a request). */
@@ -259,6 +261,17 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
       history.verifyReceipt()
     }
 
+    if (ctx.holdMedia && baseline === undefined && itemId && history && initial.kind === "media" &&
+        !initial.final && initial.stages.convert.state === "waiting") {
+      // A fresh submission came via observeSubmission with a checked receipt.
+      // A reconciliation came via the item lookup, without a submission ID.
+      if (!receipt) await updateHistory(ctx, history)
+      history.verifyWaiting(initial.epoch)
+      log(ctx, "pipelineObserve", "MEDIA_WAIT_VERIFIED", {
+        item_id: itemId, epoch: initial.epoch, via: receipt ? "receipt" : "lookup"
+      }, 9)
+      return { ok: false, waiting: true, digest: ctx.digest, epoch: initial.epoch, reason: "media_waiting" }
+    }
     while (true) {
       judged.epoch = undefined
       let target = expectedEpoch
@@ -411,7 +424,7 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
     while (true) {
       let reply: Snapshot
       try {
-        reply = await read(ctx, true, undefined, submissionId)
+        reply = await read(ctx, !(ctx.holdMedia && hint === "media"), undefined, submissionId)
       } catch (error) {
         if (!(error instanceof PipelineFailure) || error.status !== 404 || error.reason !== "submission_not_found") throw error
         if (hint !== "media" && replayed) throw error

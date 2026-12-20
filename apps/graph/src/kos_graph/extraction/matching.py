@@ -8,6 +8,7 @@ merge never rewrites an ID and `same_as` is never written here.
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass, field
 
@@ -262,6 +263,22 @@ def _refusal_cause(item: dict, known, text: str | None = None, index=None, regis
     return "merge_unquoted" if mergeguard.refuses(item["name"], quote, known.forms(), text=text) else "alias_hint"
 
 
+def full_name_in_item(forms, item):
+    """An adjacent full name cannot identify a second, independent short mention."""
+    if not item:
+        return False
+    passage = normalise(quotes.plain(quotes.decoded_text(item.get("quote_at_range") or item.get("quote") or "")))
+    name = normalise(item["name"])
+    for form in forms:
+        full = normalise(form)
+        if mergeguard.one_word(form) or name not in full.split() and name != full:
+            continue
+        rest, hits = re.subn(r"(?<!\w)" + re.escape(full) + r"(?!\w)", " ", passage)
+        if hits and not re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", rest):
+            return True
+    return False
+
+
 def _weak_form(index, form: str, object_id: str, item_type: str, registry, content_id: str | None = None, item=None) -> bool:
     """Amendment 29, revision 2: a form is weak for an item of `item_type` when it has exactly one word and that word matches, by
     `mergeguard.shares_word`, a word of a stored form of another known object of a compatible type. Amendment 33: or when it is not anchored
@@ -275,7 +292,9 @@ def _weak_form(index, form: str, object_id: str, item_type: str, registry, conte
     if content_id is not None and getattr(index, "made_by_content", lambda _o: None)(object_id) == content_id:
         return False
     known = index.get(object_id)
-    return (known is not None and not mergeguard.anchored(form, known.strong_forms())
+    return (known is not None and (not mergeguard.anchored(form, known.strong_forms())
+            or content_id and scriptguard.is_person(registry, item_type)
+            and not full_name_in_item(known.strong_forms(), item))
             and not (registry and scriptguard.is_person(registry, item_type)
                      and item and (item.get("explicit_nickname") == form or (
                          nickname.exact_use(item, form)
@@ -286,6 +305,9 @@ def _weak_pick(item: dict, known, index, registry, text: str | None, content_id:
     """Amendment 29, revision 2: the pick passes the guard over the strong forms (the caller checked) and every form of its evidence is weak."""
     quote = quotes.check_texts(item)
     evidence = mergeguard.evidence(item["name"], quote, known.strong_forms(), text=text)
+    if (evidence and content_id and scriptguard.is_person(registry, item["type"]) and mergeguard.one_word(item["name"])
+            and not full_name_in_item(known.strong_forms(), item)):
+        return _weak_form(index, item["name"], known.object_id, item["type"], registry, content_id, item)
     return bool(evidence) and all(_weak_form(index, f, known.object_id, item["type"], registry, content_id, item) for f in evidence)
 
 
@@ -438,6 +460,15 @@ def decide(items: list, block: CandidateBlock, index, *, has_meeting: bool, regi
             gn_hits, why = given_name_hits(item, persons, text=text, answer_items=person_items)
             if why is not None:
                 given_refused[ident] = why
+            if gn_hits and content_id:
+                # A given key is useful for finding a candidate, not
+                # identifying someone across files by a first name.
+                weak = {h for h in gn_hits if index.made_by_content(h) != content_id
+                        and not full_name_in_item(index.get(h).strong_forms(), item)}
+                stored = list(dict.fromkeys(stored + gn_hits))
+                weak_withdrawn.update(weak)
+                strong_stored = [h for h in strong_stored if h not in weak]
+                gn_hits = [h for h in gn_hits if h not in weak]
             if gn_hits:
                 given_hit[ident] = set(gn_hits)
                 stored = list(dict.fromkeys(stored + gn_hits))
@@ -465,6 +496,14 @@ def decide(items: list, block: CandidateBlock, index, *, has_meeting: bool, regi
             if known_pick is not None and scriptguard.pick_refused(registry, item["name"], known_pick.type_key, known_pick.name,
                                                                    known_pick.forms()):
                 refused_pick, picked, match = picked, None, "new"
+        # A later rendering of an unresolved local name keeps its own
+        # identity. Do not restore the foreign object, repeat the pair
+        # publication or promote this item's aliases on a retry.
+        if content_id and weak_withdrawn and scriptguard.is_person(registry, type_key):
+            local = [h for h in weak_withdrawn if index.made_by_content(h) == content_id]
+            if len(local) == 1 and index.pair_targets(local[0]):
+                decisions[ident] = Decision(ident, "enriched", "placeholder", local[0])
+                continue
         placeholder = index.placeholder_of(item["name"], strong_stored)      # revision 4: among strong hits only
         if placeholder is not None and match != M_REC:
             group = set(strong_stored)
@@ -596,6 +635,9 @@ def alias_plan(index, item, decision, taken: dict | None = None, registry=None, 
     name as written and the aliases. Amendment 25: for a Person (its subtypes included), a form in another script than the Person's name
     is added only when it passes `scriptguard`; a form that does not is appended to `refused` as `{form, reason}` and is neither added nor
     counted among the kept ones (the guard runs after the owner's forms were removed and before amendment 22's check)."""
+    if (decision.layer == "placeholder" and scriptguard.is_person(registry, item["type"])
+            and index.pair_targets(decision.object_id)):
+        return [], list(item["aliases"])
     taken = taken if taken is not None else {}
     judged = None                    # (the Person's name, its forms) when the guard applies
     if decision.decision in ("enriched", "retyped"):

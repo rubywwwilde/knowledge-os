@@ -492,24 +492,27 @@ def test_the_broker_forwards_1_mib_under_the_passes_bound_and_refuses_it_by_defa
     assert status == 200, body
     assert len(upstream.bodies[0]) > 1 << 20
     default = real_broker(Upstream(), limit=.10)
-    assert b"size" in refusal_of(default, 400 * 1024)
+    assert refusal_of(default, 400 * 1024) == "size"
 
 
 def refusal_of(path, length):
     """The reply to a request that only announces `length` bytes: the broker answers from the header, before reading a body."""
-    sock = socket.socket(socket.AF_UNIX)
-    sock.connect(path)
-    sock.sendall(f"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n".encode())
-    sock.settimeout(5)
-    reply = sock.recv(4096)
-    sock.close()
-    assert b" 400 " in reply.split(b"\r\n")[0]
-    return reply
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(5)
+        sock.connect(path)
+        sock.sendall(f"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n".encode())
+        # The status, headers and JSON body can arrive in separate reads.
+        with http.client.HTTPResponse(sock) as response:
+            response.begin()
+            body = json.loads(response.read())
+            assert response.status == 400
+            assert body["type"] == "error"
+            return body["error"]["message"]
 
 
 def test_the_broker_refuses_a_request_over_16_mib_with_size(real_broker):
     path = real_broker(Upstream(), request_max_bytes=harness_broker.PASSES_REQUEST_MAX_BYTES, max_requests=harness_broker.PASSES_MAX_REQUESTS)
-    assert b"size" in refusal_of(path, (16 << 20) + 1)
+    assert refusal_of(path, (16 << 20) + 1) == "size"
 
 
 def test_requests_81_and_1000_are_forwarded_under_max_requests_4000_and_the_4001st_is_refused():

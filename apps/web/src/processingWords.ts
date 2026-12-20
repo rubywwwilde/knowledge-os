@@ -29,6 +29,7 @@ export const ProcessingAnswer = Schema.Struct({
   final: Schema.Boolean,
   note: Schema.Boolean,
   noteSha256: Schema.optionalKey(Schema.String),
+  descriptionAttempts: Schema.optionalKey(Schema.Struct({ epoch: Schema.Int, count: Schema.Int })),
   // What the conversion did not read, by job and reason (SPEC-111 W2): no stricter than the server's output.
   notRead: Schema.optionalKey(Schema.Array(Schema.Struct({ job: Schema.String, reason: Schema.String, units: Schema.Number }))),
   // Present (true) only when the version's description failed or hit its spend cap and can be run again (SPEC-114).
@@ -295,6 +296,14 @@ const describeState = (processing: Processing, pipeline?: Availability): Describ
       }
       if (why === "pipeline_down") {
         const reason = pipeline?.state === "down" ? pipeline.reason : undefined
+        const stopped = "conversion_restart_required_"
+        if (reason?.startsWith(stopped)) {
+          return {
+            label: "Conversion stopped",
+            title: `Conversion stopped (${reason.slice(stopped.length)}). Restore the installed worker, matching policy and store, then restart the app.`,
+            tone: "warn"
+          }
+        }
         if (reason === "disabled") {
           return { label: "Pipeline not running", title: "The pipeline is switched off on this server.", tone: "warn" }
         }

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import signal
+import uuid
 from pathlib import Path
 
 from kos_graph import log, registry as registry_mod, retype as retype_mod
-from kos_graph.errors import GraphError, InputRefused, UsageError
+from kos_graph.errors import GraphError, InputRefused, LakeError, UsageError
 from kos_graph.extraction import EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, extractor_version, draft as draft_mod, model as model_mod, persist, prompt as prompt_mod
 from kos_graph.extraction import material as material_mod, reference as reference_mod, run as run_mod, source as source_mod
 from kos_graph.extraction.index import ObjectIndex
@@ -38,6 +40,7 @@ def add_parsers(top, common) -> None:
     process.add_argument("--mcp")
     process.add_argument("--content-id", action="append", default=[])
     process.add_argument("--all", action="store_true")
+    process.add_argument("--scheduled-local", action="store_true")
     process.add_argument("--again", action="store_true")
     process.add_argument("--answer-file", action="append", default=[])
     process.add_argument("--passes", choices=("staged", "single"), default="staged")
@@ -211,10 +214,15 @@ def _configure(a, environ):
         model_mod.log_configured(setup, injected=True)
         return injected, setup, None, None
     try:
-        setup = model_mod.configure(environ)
+        setup = model_mod.configure(environ, scheduled=True) if a.scheduled_local else model_mod.configure(environ)
     except model_mod.ConfigRefused as refused:
+        if a.scheduled_local:
+            log.event(9, "model", "SCHEDULED_ROUTE_REFUSED", reason=refused.reason)
+            raise InputRefused(refused.reason) from None
         model_mod.log_refused(refused.reason)
         return None, None, refused.reason, None
+    if a.scheduled_local:
+        log.event(8, "model", "SCHEDULED_ROUTE_CONFIRMED", locality="local", route="direct")
     model_mod.log_configured(setup)
     return model_mod.ModelSource(setup), setup, None, None
 
@@ -232,6 +240,8 @@ def _process(run) -> int:
     from kos_graph.session import Session
     a, environ = run.args, os.environ
     harness = a.route == "harness"
+    if a.scheduled_local and (harness or a.again or not a.all or a.content_id or a.answer_file or a.live_pass or a.passes != "staged"):
+        raise UsageError("scheduled_local_required")
     if not harness and (a.spend_cap is not None or a.harness_probe or a.bundle_dir or sampling_mod.given(a)):
         raise UsageError("harness_option_on_direct_route")
     if harness and a.passes == "single":            # SPEC-096: the Harness route answers the staged run only
@@ -288,20 +298,37 @@ def _process(run) -> int:
     client = run.client
     params = run_mod.Params(store=store, index=index, registry=registry, run_id=run.run_id, source=source, setup=setup,
                             config_refusal=refusal, passes=a.passes, live_source=live, harness=harness_route)
-    params.lake_files = [(o["id"], o["name"]) for o in client.list_objects("system:file")      # SPEC-103 E: once per command
+    files = client.list_objects("system:file")      # The selection and file mentions use one snapshot.
+    params.lake_files = [(o["id"], o["name"]) for o in files
                          if not o.get("trashed") and isinstance(o.get("id"), str) and isinstance(o.get("name"), str)]
     totals = {"notes": 0, "done": 0, "unchanged": 0, "skipped": 0, "not_done": 0, "claims_refused": 0}
     cost, cost_unknown = 0.0, 0
-    plan = _plan(client, a, params, registry)
+    revisit = a.all and not a.again and not a.content_id
+    if revisit:
+        selected = source_mod.snapshot(client, [o["id"] for o in files if not o.get("trashed")], lambda: _check_stop(params))
+        plan = [_read_item(client, params, Planned(cid, file_id=file)) for cid, file in selected.items()]
+        items = _ready_plan(client, plan, params)
+    else:
+        plan = items = _plan(client, a, params, registry)
     stopped, refused_in_a_row = None, 0
-    for n, item in enumerate(plan, 1):
+    for n, item in enumerate(items, 1):
         outcome = _one(run, params, item, today, enter_batches, a.again)
         totals["notes"] += 1
         totals[{"handoff": "done"}.get(outcome.result, outcome.result)] += 1
         totals["claims_refused"] += outcome.counts.get("refused", 0) if outcome.result == "handoff" else 0
         cost += outcome.counts.get("cost", 0.0)
         cost_unknown += outcome.counts.get("cost_unknown", 0)
+        if revisit:
+            # Retain the completed prefix and its spending on a later failed identity read.
+            run.result = {**totals, "cost_usd": round(cost, 6), "cost_unknown": cost_unknown}
+            if harness_route is not None:
+                run.result["harness_cost_usd"] = round(harness_route.spent, 6)
+            if outcome.identity_error is not None:
+                raise outcome.identity_error
         refused_in_a_row = refused_in_a_row + 1 if outcome.reason == "provider_refused" else 0
+        if outcome.reason == "scheduled_local_required" and n < len(plan):
+            stopped = {"stopped": outcome.reason, "not_started": len(plan) - n}
+            break
         if harness and outcome.reason in harness_mod.INFRASTRUCTURE and n < len(plan):   # SPEC-089: no further note run starts
             stopped = {"stopped": outcome.reason, "not_started": len(plan) - n}
             break
@@ -442,7 +469,111 @@ def _plan(client, a, params, registry) -> list:
     return plan
 
 
+def _check_stop(params):
+    if params.harness is not None and params.harness.cancelled():
+        log.event(9, "extract", "NOTE_DISPATCH_STOPPED", reason="cancelled")
+        params.harness.end()
+        raise InterruptedError("cancelled")     # An injected terminator may return.
+
+
+def _trace_item(item, block, stage, reason, run=None):
+    # A real holder ID is a UUID. Never log arbitrary text from a malformed ID.
+    try:
+        holder = str(uuid.UUID(item.file_id))
+    except ValueError:
+        holder = hashlib.sha256(item.file_id.encode()).hexdigest()
+    fetched = item.fetched
+    log.event(8, "extract", block, stage=stage, content_id=item.content_id, lake_id=holder,
+              note_sha256=(fetched.note_content_id or "-").split(":")[-1] if fetched else "-",
+              epoch=fetched.epoch if fetched and fetched.epoch is not None else "-", reason=reason,
+              **({"run": run} if run else {}))
+
+
+def _read_item(client, params, item, *, revisit=False):
+    """Readiness follows read_note, never a stale processing row."""
+    stop = lambda: _check_stop(params)
+    previous = item.fetched
+    try:
+        fresh = source_mod.fetch_note(client, item.content_id, planning=True, stop=stop)
+        if fresh.reason == "version_changed" or (revisit and (not fresh.found or fresh.epoch != previous.epoch)):
+            item.fetched = previous or fresh
+            item.skip = "version_changed"
+            return item
+        item.fetched = fresh
+        if not fresh.found:
+            item.skip = "no_note"
+        elif not fresh.final:
+            item.skip = "not_final"
+            if not revisit:
+                _trace_item(item, "NOTE_WAITING", "plan", item.skip)
+        elif fresh.state != "ready":
+            item.skip = "not_enriched"
+        else:
+            details = source_mod.file_details(client, item.file_id, item.content_id, stop)
+            if details is None:
+                item.skip = "version_changed"
+                return item
+            item.modified, item.file_name = details
+            item.skip = None
+            try:
+                note = read_note_bytes(fresh.data, params.reader)
+                refs = reference_mod.resolve_references(note.seeds.date.value if note.seeds.date else None,
+                                                        note.records_meeting, item.modified)
+                item.sort = reference_mod.day_order(refs.document_date, refs.modified_at, item.content_id)
+            except ReaderRefused:
+                pass     # The note run records the reader's verdict.
+        return item
+    except LakeError:
+        _trace_item(item, "NOTE_IDENTITY", "revisit" if revisit else "plan", "identity_unavailable")
+        raise
+    finally:
+        if item.skip == "version_changed":
+            _trace_item(item, "NOTE_IDENTITY", "revisit" if revisit else "plan", item.skip)
+
+
+def _ready_plan(client, plan, params):
+    """Two finite groups share one command, including its spend cap and early-stop counters."""
+    pending = []
+    for item in sorted(plan, key=lambda entry: entry.sort):
+        _check_stop(params)
+        if item.skip == "not_final":
+            pending.append(item)
+        else:
+            yield item
+    stop = lambda: _check_stop(params)
+    for start in range(0, len(pending), source_mod.BATCH):
+        group = pending[start:start + source_mod.BATCH]
+        try:
+            rows = source_mod.holders(client, [entry.file_id for entry in group], stop)
+        except LakeError:
+            log.event(9, "extract", "NOTE_IDENTITY", stage="revisit", count=len(group), reason="identity_unavailable")
+            raise
+        for item in group:
+            stop()
+            row = rows.get(item.file_id)
+            if not row or row["contentId"] != item.content_id:
+                item.skip = "version_changed"
+            else:
+                _read_item(client, params, item, revisit=True)
+            _trace_item(item, "NOTE_REVISITED", "revisit", item.skip or "ready")
+    for item in sorted(pending, key=lambda entry: entry.sort):
+        stop()
+        yield item
+
+
 def _one(run, params, item, today, enter_batches, again):
+    def current(stage, note_run=None):
+        try:
+            valid = source_mod.current(run.client, item.fetched, item.file_id, lambda: _check_stop(params))
+        except LakeError:
+            _trace_item(item, "NOTE_IDENTITY", stage, "identity_unavailable", note_run)
+            raise
+        _trace_item(item, "NOTE_IDENTITY", stage, "current" if valid else "version_changed", note_run)
+        return valid
+
+    checked = run.args.all and not again and not run.args.content_id
+    if checked and not item.skip and not current("extract"):
+        item.skip = "version_changed"
     if item.skip:
         f = item.fetched
         return run_mod.record_skip(params, content_id=item.content_id, reason=item.skip,
@@ -450,7 +581,7 @@ def _one(run, params, item, today, enter_batches, again):
     f = item.fetched
     outcome = run_mod.process_note(params, content_id=item.content_id, note=f.data, epoch=f.epoch if f.epoch is not None else 0, file=item.file_id,
                                    file_name=item.file_name, modified_at=item.modified, again=again, expected_note_content_id=f.note_content_id,
-                                   pages=f.pages, state=f.state, final=f.final)
+                                   pages=f.pages, state=f.state, final=f.final, current=current if checked else None)
     if outcome.result != "handoff":
         return outcome
     try:

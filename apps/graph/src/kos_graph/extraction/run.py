@@ -16,10 +16,11 @@ from dataclasses import dataclass, field
 from kos_graph import widening as widening_mod
 from kos_graph import retype as retype_mod
 from kos_graph import fault, log
+from kos_graph.errors import LakeError
 from kos_graph.extraction import EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, extractor_version as route_version, batch as batch_mod, draft as draft_mod, matching, conceptbar, nickname
 from kos_graph.extraction import egress as egress_mod, model as model_mod, repeats as repeats_mod, secondlook, stage_blocks, stages as stages_mod
 from kos_graph.inbox import place as inbox_place
-from kos_graph.extraction import note as note_mod, persist, prompt as prompt_mod, quotes, reference as reference_mod, taskcheck, tasknames, givenname
+from kos_graph.extraction import note as note_mod, evidence, persist, prompt as prompt_mod, quotes, reference as reference_mod, taskcheck, tasknames, givenname
 from kos_graph.extraction.index import ObjectIndex
 from kos_graph.extraction.normalize import normalise, sentences
 from kos_graph.extraction.registry_view import ModelView
@@ -57,6 +58,7 @@ class Outcome:
     counts: dict = field(default_factory=dict)
     file: str | None = None
     started: float | None = None
+    identity_error: LakeError | None = None
     quota: object | None = None       # the QuotaExhausted that ended the run (SPEC-074 Amendment 3), else None
     refused: object | None = None     # the ProviderRefused that ended the run (SPEC-069 amendment 26), else None
 
@@ -126,7 +128,7 @@ def _calls_totals(calls: list) -> dict:
 
 def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, file: str | None = None, modified_at=None,
                  again: bool = False, expected_note_content_id: str | None = None, pages: int = 1, state: str = "ready",
-                 final: bool = True, file_name: str | None = None) -> Outcome:
+                 final: bool = True, file_name: str | None = None, current=None) -> Outcome:
     """Steps 3 to 13 for one content whose note is `final` and `ready`. `file` is the app's file ID the modification time was
     read from (else the producer's key `content:<content ID>`), `modified_at` that file version's `modifiedAt`, `file_name` that
     file's name as the app shows it, which names the content's object (SPEC-069 amendment 35)."""
@@ -180,6 +182,14 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
                 and previous["prompt_digest"] == digest):         # the registry version is no longer part of it (SPEC-074)
             if previous["epoch"] == epoch:
                 return _skip(params, run, "unchanged", started, "unchanged")
+            if current is not None:
+                try:
+                    if not current("render", run):
+                        return _skip(params, run, "version_changed", started)
+                except LakeError as failure:
+                    failed = _not_done(params, run, "identity_unavailable", started, [])
+                    failed.identity_error = failure
+                    return failed
             with store.tx():
                 index.add_rendering(content_id, note_content_id, epoch, run)
             return _skip(params, run, "epoch_updated", started, "unchanged")
@@ -303,7 +313,11 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
         calls = getattr(error, "calls", [])
         with store.tx():
             persist.put_calls(store, run, calls)
-        outcome = _not_done(params, run, error.reason, started, calls, None if staged or not calls else {"single": model_mod.pass_stat(calls)})
+        stats = None if staged or not calls else {"single": model_mod.pass_stat(calls)}
+        if staged and getattr(getattr(params.source, "setup", None), "scheduled", False):
+            stats = {name: model_mod.pass_stat([c for c in calls if c.stage == name])
+                     for name in dict.fromkeys(c.stage for c in calls if c.stage)}
+        outcome = _not_done(params, run, error.reason, started, calls, stats)
         outcome.quota = error if isinstance(error, model_mod.QuotaExhausted) else None
         outcome.refused = error if isinstance(error, model_mod.ProviderRefused) else None
         return outcome
@@ -402,7 +416,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
                                      items={draft_mod.ikey(i): i for i in live}, index=index, judged=sl_judged, listed=sl_listed,
                                      number=max((c.attempt for c in got.calls), default=0) + 1, labels=block.labels,
                                      causes=causes1)
-        except model_mod.QuotaExhausted as error:               # no credit: the run ends `not_done`, its calls kept, nothing written
+        except (model_mod.QuotaExhausted, model_mod.ScheduledRouteRefused) as error:
             calls = [*got.calls, *getattr(error, "calls", [])]
             with store.tx():
                 persist.put_calls(store, run, calls)
@@ -410,7 +424,8 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
             if getattr(error, "calls", None):
                 stats["second_look"] = model_mod.pass_stat(error.calls)
             outcome = _not_done(params, run, error.reason, started, calls, stats)
-            outcome.quota = error
+            if isinstance(error, model_mod.QuotaExhausted):
+                outcome.quota = error
             return outcome
         got.calls.extend(looked.calls)
         round2: list = []
@@ -478,6 +493,24 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
     named_doer = tasknames.check(items, index, block.labels)      # SPEC-069 amendment 37: a warning only, the name is kept
     tasknames.log_count(log, run, named_doer)
 
+    # Check after all extraction requests, including a second look, and before the first publication write.
+    if current is not None:
+        error = None
+        try:
+            valid = current("publish", run)
+        except LakeError as failure:
+            error, valid = failure, False
+        if not valid:
+            with store.tx():
+                persist.put_calls(store, run, got.calls)
+            stats = dict(stage_stats) if staged else {"single": model_mod.pass_stat(extraction_calls)}
+            if sl_stat is not None:
+                stats["second_look"] = sl_stat
+            reason = "identity_unavailable" if error is not None else "version_changed"
+            failed = _not_done(params, run, reason, started, got.calls, stats)
+            failed.identity_error = error
+            return failed
+
     # step 12: the draft and the index rows of the new objects, in one transaction
     placing = (lambda: inbox_place.place(store, run, items, proposals)) if staged else None
     meeting_id, draft, draft_id, placed = _store_step(params, run, read, refs, seeds, items, decisions, new_ids, content_id, note_content_id,
@@ -493,6 +526,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
     facts = batch_mod.NoteFacts(file or f"content:{content_id}", content_id, epoch, note_content_id, refs, seeds,
                                 read.records_meeting, meeting_id, file_name=file_name, file_mentions=file_mentions)
     built = batch_mod.build(facts, draft, index, view)
+    evidence.prepare(built, facts, draft, read, index)
     s = built.stats
     log.event(7, "handoff", "BATCH_BUILT", run=run, objects=s["objects"], claims=s["claims"], by_model=s["by_model"],
               by_code=s["by_code"], dates_kept=s["dates_kept"], parties_unresolved=s["parties_unresolved"], complete=True,
@@ -654,6 +688,7 @@ def complete_handoff(params: Params, outcome: Outcome, answer: dict) -> None:
         for i, (a, b) in built.pair_claims.items():
             if i < len(claim_answers) and claim_answers[i].get("assertion"):
                 index.set_pair_claim(a, b, claim_answers[i]["assertion"])
+        evidence.bind(store, outcome.draft, claim_answers)
         persist.put_writes(store, outcome.run, _digest(built.batch), built.batch, refs, claim_answers, outcome.run)
         _fill_lake_ids(store, index, outcome)
         retype_handed(store, answer)
