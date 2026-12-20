@@ -613,6 +613,9 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _stream(self, response, call):
+        # SSE permits omitting the space after the colon. Keep the cloud parser unchanged.
+        local = call.recipient.get("free") is True
+        prefix = b"data:" if local else b"data: "
         total = 0
         while total <= MAX_STREAM:
             _remaining(call.deadline)
@@ -622,8 +625,16 @@ class Handler(BaseHTTPRequestHandler):
             total += len(line)
             if len(line) > 65536 or total > MAX_STREAM:
                 raise ValueError("response_size")
-            if line.startswith(b"data: ") and line.strip() != b"data: [DONE]":
-                event = json.loads(line[6:])
+            if line.startswith(prefix) and line.rstrip() not in (b"data: [DONE]", b"data:[DONE]"):
+                event = json.loads(line[len(prefix):])
+                if local:
+                    if not isinstance(event, dict):
+                        raise ValueError("upstream_stream")
+                    if event.get("type") == "content_block_start":
+                        block = _object(event.get("content_block"))
+                        if block.get("type") == "tool_use":
+                            # Local tools may supply all arguments in later input_json_delta events.
+                            block.setdefault("input", {})
                 call.observe(event)
                 for holder in (event, _object(event.get("message"))):
                     if isinstance(holder.get("usage"), dict):

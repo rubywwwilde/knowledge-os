@@ -3,6 +3,8 @@
 import importlib.util
 import os
 import stat
+import time
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -171,6 +173,9 @@ def test_brokers_reach_a_free_recipient_by_dockers_host_name(broker, monkeypatch
         def __init__(self, host, port, timeout):
             opened.append((host, port))
 
+        def connect(self):
+            pass
+
         def request(self, *args):
             pass
 
@@ -178,6 +183,11 @@ def test_brokers_reach_a_free_recipient_by_dockers_host_name(broker, monkeypatch
             return None
 
     monkeypatch.setattr(module.http.client, "HTTPConnection", Connection)
-    module._request("k", b"{}", __import__("time").monotonic() + 30, _recipient())
-    module._request("k", b"{}", __import__("time").monotonic() + 30, _recipient(free=False))
+    deadline = time.monotonic() + 30
+    for recipient in (_recipient(), _recipient(free=False)):
+        if broker == "graph":
+            module._request(SimpleNamespace(key="k", raw=b"{}", deadline=deadline, session=None,
+                                            recipient=recipient, budget=module.Budget(1, 2, free=recipient["free"])))
+        else:
+            module._request("k", b"{}", deadline, recipient)
     assert opened == [("host.docker.internal", 9001), ("127.0.0.1", 9001)]

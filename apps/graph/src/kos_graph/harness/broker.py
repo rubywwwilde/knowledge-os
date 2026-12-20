@@ -1098,6 +1098,9 @@ class Handler(BaseHTTPRequestHandler):
         """Reads the upstream stream to its end into memory, observing each event as the broker always has (`observe`, `shape`, the usage rewrite),
         and returns `(lines, failure)`: the lines it would have written to the worker, in order, and the error that ended the stream early (a
         broken stream or one past its bound), else None. Nothing is written to the worker here."""
+        # SSE permits omitting the space after the colon. Keep the cloud parser unchanged.
+        local = call.recipient.get("free") is True
+        prefix = b"data:" if local else b"data: "
         lines, total = [], 0
         bound = max(MAX_STREAM, STREAM_BYTES_PER_TOKEN * self.server.sampling["max_output"])     # SPEC-104 C7.4: 8 MiB at a cap of 32,768
         try:
@@ -1109,8 +1112,16 @@ class Handler(BaseHTTPRequestHandler):
                 total += len(line)
                 if total > bound or len(line) > 65536:     # the total and one line are the same bound, told from a broken stream (F12)
                     raise ValueError("response_size")
-                if line.startswith(b"data: ") and line.strip() != b"data: [DONE]":
-                    event = json.loads(line[6:])
+                if line.startswith(prefix) and line.rstrip() not in (b"data: [DONE]", b"data:[DONE]"):
+                    event = json.loads(line[len(prefix):])
+                    if local:
+                        if not isinstance(event, dict):
+                            raise ValueError("upstream_stream")
+                        if event.get("type") == "content_block_start":
+                            block = _object(event.get("content_block"))
+                            if block.get("type") == "tool_use":
+                                # Local tools may supply all arguments in later input_json_delta events.
+                                block.setdefault("input", {})
                     call.observe(event)
                     call.shape(event)
                     for holder in (event, _object(event.get("message"))):
