@@ -69,7 +69,7 @@ const setup = async (scenario: Record<string, unknown> = {}, running = false, op
         name: "test", version: "0", path: "/mcp", protocols: [McpProtocol.v2025_06_18], allowedOrigins: [], allowSessionTermination: true
       })
     ).pipe(Layer.provide([
-      InboxToolHandlers.pipe(Layer.provide([Layer.succeed(GraphInbox, api), Layer.mock(GraphRun)({ status })])),
+      InboxToolHandlers.pipe(Layer.provide([Layer.succeed(GraphInbox, api), Layer.mock(GraphRun)({ status, readStatus: () => status })])),
       LocalOnly.layer, HttpServer.layerServices, NodeServices.layer
     ])),
     { disableLogger: true }
@@ -160,6 +160,18 @@ describe("the inbox's MCP tools", () => {
       }
       for (const key of Object.keys(mine.inputSchema.properties ?? {})) expect(hidden.has(key) && key !== "route", `${mine.name}.${key}`).toBe(false)
     }
+  })
+
+  it("returns a distinct read ID with each status, keeping the active run and never starting a job", async () => {
+    const world = await setup({}, true)
+    const reads = await Promise.all([world.call("graph_run_status", {}), world.call("graph_run_status", {})])
+    const ids = reads.map(({ result }) => {
+      expect(result.structuredContent.running.operationId).toBe("run-1")
+      expect(result.structuredContent.requestId).toMatch(/^[0-9a-f-]{36}$/)
+      return result.structuredContent.requestId
+    })
+    expect(new Set(ids).size).toBe(2)
+    expect(world.started).toEqual([])
   })
 
   it("read the inbox through the module, with its run_id in the answer", async () => {

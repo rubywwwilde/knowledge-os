@@ -37,6 +37,7 @@ import * as LocalOnly from "./LocalOnly.ts"
 import { PipelineToolHandlers, PipelineTools, ReadNoteTool } from "./McpPipeline.ts"
 import { AnswerToolHandlers, AnswerTools } from "./McpAnswer.ts"
 import { ReadCitationTool } from "./McpCitation.ts"
+import { makeModelsReader } from "./ModelsRoutes.ts"
 import { VersionTool } from "./KwizReadback.ts"
 import { SearchToolHandlers, SearchTools } from "./McpSearch.ts"
 import { reportingStoreErrors } from "./LakeStoreError.ts"
@@ -580,7 +581,20 @@ export const instructions = [
 // tools, not even one on this machine; CLI clients such as Claude Code send none.
 // `allowSessionTermination` lets a client end its own session with `DELETE /mcp` (204), so a program that asks once and
 // leaves, such as the search console (SearchCommand.ts), does not keep an entry in memory until the server restarts.
+const HealthTools = Toolkit.make(Tool.make("workspace_health", {
+  description: "Read this workspace's services, queues, model checks, free space and verified backup history. No probe, retry or repair.",
+  parameters: Tool.EmptyParams, success: Schema.Record(Schema.String, Schema.Unknown)
+}).annotateMerge(Context.make(Tool.Strict, true).pipe(
+  Context.add(Tool.OpenWorld, false), Context.add(Tool.Readonly, true),
+  Context.add(Tool.Destructive, false), Context.add(Tool.Idempotent, true)
+)))
+const HealthHandlers = HealthTools.toLayer(Effect.gen(function*() {
+  const read = yield* makeModelsReader
+  return HealthTools.of({ workspace_health: () => read("mcp").pipe(Effect.map(({ health }) => health)) })
+}))
+
 export const McpRoutes = Layer.mergeAll(
+  McpServer.toolkit(HealthTools),
   McpServer.toolkit(LakeTools),
   McpServer.toolkit(PipelineTools),
   McpServer.toolkit(SearchTools),
@@ -600,4 +614,4 @@ export const McpRoutes = Layer.mergeAll(
     allowedOrigins: [],
     allowSessionTermination: true
   })
-).pipe(Layer.provide([LakeToolHandlers, PipelineToolHandlers, SearchToolHandlers, AnswerToolHandlers, InboxToolHandlers, LocalOnly.layer]))
+).pipe(Layer.provide([HealthHandlers, LakeToolHandlers, PipelineToolHandlers, SearchToolHandlers, AnswerToolHandlers, InboxToolHandlers, LocalOnly.layer]))

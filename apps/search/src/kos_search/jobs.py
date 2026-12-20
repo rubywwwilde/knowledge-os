@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from kos_search import log
+from kos_search import log, trace
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 USER_AGENT = "kos-search/1"
@@ -216,6 +216,9 @@ class Outcome:
     in_tokens: int | None = None    # `usage.prompt_tokens` alone (no fallback), for the log
     cached_tokens: int | None = None  # `usage.prompt_tokens_details.cached_tokens`, for the log
 
+    attempt_id: str | None = None
+    request_id: str | None = None
+
     @property
     def ok(self) -> bool:
         return self.kind == "ok"
@@ -261,6 +264,11 @@ def _retry_after(headers) -> float | None:
 class _Attempt:
     def __init__(self, number: int) -> None:
         self.number = number
+        self.attempt_id = str(uuid.uuid4())
+        self.request = trace.request.get()
+        self.parent_attempt_id = None
+        self.dispatched = self.cut = self.body_complete = False
+        self.http_status = None
         self.started = time.monotonic()
         self.cancelled = threading.Event()
         self.response = None
@@ -269,6 +277,8 @@ class _Attempt:
 
     def cancel(self) -> None:
         self.cancelled.set()
+        if self.request:
+            trace.emit("PROVIDER_CANCELLED", **self.request.fields, attempt_id=self.attempt_id, dispatched=self.dispatched)
         response = self.response
         if response is not None:
             try:
@@ -296,8 +306,8 @@ def _figure(usage: dict, dotted: str):
 def _sanitize_upstream(value) -> str:
     if not isinstance(value, str):
         return "-"
-    cleaned = re.sub(r"[^A-Za-z0-9_]", "", value)[:32]
-    return cleaned or "-"
+    # A reply's provider field is arbitrary remote data, including when it looks like a short word.
+    return trace.opaque(value)[:32] if 0 < len(value) <= 1024 else "-"
 
 
 def rotated_routing(routing) -> dict | None:
@@ -517,7 +527,12 @@ class CloudJob:
 
     def _worker(self, attempt: _Attempt, key: Secret, path: str, body: bytes, validate, end: float, results: queue.Queue) -> None:
         try:
-            outcome = self._send(attempt, key, path, body, validate, end)
+            outcome = None
+            try:
+                outcome = self._send(attempt, key, path, body, validate, end)
+            finally:
+                if attempt.request:
+                    attempt.request.finish(attempt, outcome)
             if not attempt.cancelled.is_set():
                 results.put((attempt, outcome))
         finally:
@@ -538,10 +553,13 @@ class CloudJob:
             left = end - time.monotonic()
             if left <= 0:
                 return done("timeout", "timeout")
+            if attempt.request:
+                attempt.request.dispatch(attempt)
             response = self.opener.open(request, timeout=left)
         except urllib.error.HTTPError as error:
             retry = _retry_after(error.headers)
             code = error.code
+            attempt.http_status = code
             try:
                 error.close()
             except Exception:
@@ -565,6 +583,8 @@ class CloudJob:
             return done("bad_answer", "-")
         attempt.response = response
         status = str(getattr(response, "status", 200))
+        if re.fullmatch(r"[1-5][0-9]{2}", status):
+            attempt.http_status = int(status)
         try:
             chunks, size = [], 0
             while True:
@@ -577,6 +597,15 @@ class CloudJob:
                     pass
                 chunk = response.read1(65536)
                 if not chunk:
+                    # read1 may report EOF even when Content-Length has not been satisfied.
+                    try:
+                        remaining = getattr(response, "length", None)
+                    except Exception:
+                        remaining = None
+                        if attempt.request:
+                            trace.gap(attempt.request.fields["operation_id"], "transport")
+                    attempt.cut = type(remaining) is int and remaining > 0
+                    attempt.body_complete = not attempt.cut
                     break
                 chunks.append(chunk)
                 size += len(chunk)
@@ -632,10 +661,14 @@ class CloudJob:
 
     def _log_call(self, op: str, purpose: str, number: int, outcome: Outcome, documents: int) -> None:
         extra = {}
+        if outcome.request_id:
+            extra["request_id"] = outcome.request_id
+        if outcome.attempt_id:
+            extra["attempt_id"] = outcome.attempt_id
         if self.role in ("answer", "route"):
             extra["out_tokens"] = outcome.out_tokens if outcome.out_tokens is not None else "-"
             extra["allowance"] = format_number(outcome.allowance) if outcome.allowance is not None else "-"
-        extra["finish_reason"] = outcome.finish_reason or "-"
+        extra["finish_reason"] = outcome.finish_reason if outcome.finish_reason in ("stop", "length", "content_filter", "tool_calls", "function_call") else "-"
         extra["reply_bytes"] = outcome.reply_bytes if outcome.reply_bytes is not None else "-"
         extra["in_tokens"] = outcome.in_tokens if outcome.in_tokens is not None else "-"
         extra["cached_tokens"] = outcome.cached_tokens if outcome.cached_tokens is not None else "-"
@@ -648,6 +681,12 @@ class CloudJob:
     def call(self, op: str, purpose: str, path: str, payload: dict, validate, documents: int, *, hedge_after: float | None,
              deadline: float, session: str | None = None) -> Outcome:
         """One call with a whole-call deadline and, when `hedge_after` is given, one hedge. Moves the state once."""
+        with trace.Request(op, self.role, purpose) as request:
+            request.result = self._call(op, purpose, path, payload, validate, documents, hedge_after, deadline, session)
+            request.result.request_id = request.fields["request_id"]
+            return request.result
+
+    def _call(self, op, purpose, path, payload, validate, documents, hedge_after, deadline, session):
         key, reason = self.ensure_key()
         if key is None:
             outcome = Outcome(reason or "key_missing", key_refused=True)
@@ -695,6 +734,10 @@ class CloudJob:
                 return False
             attempt = _Attempt(n)
             attempt.session = session
+            if n == 2:
+                attempt.parent_attempt_id = attempts[0].attempt_id
+            elif attempt.request:
+                attempt.parent_attempt_id = attempt.request.fields.get("retry_of")
             attempts.append(attempt)
             try:
                 threading.Thread(target=self._worker, args=(attempt, key, path, hedge_body if n == 2 and hedge_body is not None else body, validate, end, results), daemon=True,
@@ -708,9 +751,18 @@ class CloudJob:
         def numbered(attempt: _Attempt) -> int:
             return attempt.number if purpose in NUMBERED_PER_ATTEMPT else number
 
+        def record(attempt, result):
+            if attempt.request:
+                result.request_id = attempt.request.fields["request_id"]
+            if attempt.dispatched:
+                result.attempt_id = attempt.attempt_id
+            self._log_call(op, purpose, numbered(attempt), result, documents)
+
         hedged = False
         if not launch(1, True):         # every slot stayed taken by calls that hang until the deadline
             outcome = Outcome("timeout", "timeout", elapsed_ms=int((time.monotonic() - start) * 1000), requests=0)
+            if trace.request.get():
+                outcome.request_id = trace.request.get().fields["request_id"]
             self._log_call(op, purpose, 1 if purpose in NUMBERED_PER_ATTEMPT else number, outcome, documents)   # nothing was sent, and the log says so
             return outcome
         open_attempts = 1
@@ -733,20 +785,16 @@ class CloudJob:
                     if not pending.done:
                         pending.done = True
                         pending.cancel()
-                        self._log_call(op, purpose, numbered(pending),
-                                       Outcome("timeout", "timeout", elapsed_ms=int((time.monotonic() - pending.started) * 1000)),
-                                       documents)
+                        record(pending, Outcome("timeout", "timeout", elapsed_ms=int((time.monotonic() - pending.started) * 1000)))
                 return Outcome("timeout", "timeout", elapsed_ms=int((time.monotonic() - start) * 1000), requests=len(attempts))
             attempt.done = True
-            self._log_call(op, purpose, numbered(attempt), outcome, documents)
+            record(attempt, outcome)
             if outcome.ok:
                 for other in attempts:
                     if not other.done:
                         other.done = True
                         other.cancel()
-                        self._log_call(op, purpose, numbered(other),
-                                       Outcome("abandoned", "abandoned", elapsed_ms=int((time.monotonic() - other.started) * 1000)),
-                                       documents)
+                        record(other, Outcome("abandoned", "abandoned", elapsed_ms=int((time.monotonic() - other.started) * 1000)))
                 outcome.requests = len(attempts)
                 return outcome
             last = outcome
@@ -771,20 +819,8 @@ class CloudJob:
             self.thread.join(timeout=5)
 
     def probe(self, probe_payload: dict, validate, documents: int) -> Outcome:
-        op = log.new_operation_id()
-        key, reason = self.ensure_key()
-        if key is None:
-            outcome = Outcome(reason or "key_missing", key_refused=True)
-            self.observe(outcome, "key", op)
-            return outcome
-        with self.cond:
-            self.attempts += 1
-            number = self.attempts
-        outcome = self._adopted(self._run(op, "probe", key, "/embeddings" if self.role == "embed" else "/rerank",
-                                          json.dumps(probe_payload).encode(), validate, documents, None,
-                                          self.timing.probe_deadline, number))
-        self.observe(outcome, "probe", op)
-        return outcome
+        return self.call(log.new_operation_id(), "probe", "/embeddings" if self.role == "embed" else "/rerank",
+                         probe_payload, validate, documents, hedge_after=None, deadline=self.timing.probe_deadline)
 
     def _supervise(self, probe_payload: dict, validate, documents: int) -> None:
         log.event(8, "model_state" if self.role == "embed" else "reranker_state", f"{self.prefix}_LOADING",

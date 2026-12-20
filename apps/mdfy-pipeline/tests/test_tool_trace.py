@@ -85,18 +85,19 @@ for (let i=0; i<data.length; i+=1357) send(data.subarray(i, i+1357))
     return result
 
 
-def capture(monkeypatch, rows):
+def capture(monkeypatch, rows, broker_rows=()):
     monkeypatch.setattr(harness_worker, "PILOT_CHARGED", 0.)
     monkeypatch.setenv(harness_worker.PILOT_CAP_ENV, "10")
     raw = BASE.encode()
     worker = good_worker_rows(raw)
     worker[-1]["carrier_proposal"] = base64.b64encode(json.dumps(good()).encode()).decode()
-    fake_generate(monkeypatch, worker[:2] + rows + worker[2:])
+    fake_generate(monkeypatch, worker[:2] + rows + worker[2:], broker_rows)
     monkeypatch.setattr(harness_worker, "_drain_broker", lambda *a: True)
     output = io.StringIO()
     handler = logging.StreamHandler(output)
     handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
-    monkeypatch.setattr(door.logger, "level", logging.INFO)
+    previous = door.logger.level
+    door.logger.setLevel(logging.INFO)
     stopping = threading.Event()
     verdict = []
 
@@ -116,6 +117,7 @@ def capture(monkeypatch, rows):
         door.Door._run_step(service, item, "describe", "b" * 32, "a" * 32, time.monotonic())
     finally:
         door.logger.removeHandler(handler)
+        door.logger.setLevel(previous)
     assert verdict and "sensitive" not in output.getvalue() and READ not in output.getvalue()
     return verdict, relay(output.getvalue())
 

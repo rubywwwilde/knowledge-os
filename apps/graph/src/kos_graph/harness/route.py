@@ -20,7 +20,7 @@ from pathlib import Path
 
 from kos_graph import fault, log
 from kos_graph.extraction import draft as draft_mod, model as model_mod, persist, quotes, taskcheck
-from kos_graph.harness import inputs, passes as passes_mod, pins, runner as runner_mod
+from kos_graph.harness import broker, inputs, passes as passes_mod, pins, runner as runner_mod
 from kos_graph.harness.sampling import Sampling
 
 INFRASTRUCTURE = runner_mod.INFRASTRUCTURE + ("harness_budget", "harness_key_refused")     # reasons that end the note run and start no further one (a key is the command's, m1.3)
@@ -43,6 +43,15 @@ REVIEW_TWO_MAX_REMARKS = 5        # ... when its check dropped at most this many
 def _one_decimal(value):
     """A seconds figure with one decimal (`125.3`), or `-` when the runner found it missing or out of range."""
     return "-" if value is None else f"{value:.1f}"
+
+
+def _tool_counts(counts):
+    """Tool names arrive from the worker. Preserve totals and keep its labels private."""
+    safe = {}
+    for name, count in counts.items():
+        label = name if name in broker.TOOL_NAMES or name == "unnamed" else "other"
+        safe[label] = safe.get(label, 0) + count
+    return safe or "-"
 
 
 def _dash(value):
@@ -588,7 +597,21 @@ class HarnessRoute:
 
     def _emit(self, run, stage, number, event, **f):
         head = dict(run=run, stage=stage, **{"pass": number})
+        if event == "provider_gap":
+            log.event(9, "harness", "GRAPH_PROVIDER_GAP", **head, reason=f["reason"])
+            return
+        if event in ("provider_requested", "provider_dispatched", "provider_finished", "provider_closed"):
+            log.event(7, "harness", event.upper(), **head, provider_stage="graph_harness", **f)
+            return
+        if f.get("tool") and f["tool"] not in broker.TOOL_NAMES:
+            f["tool"] = "other"
+        if f.get("finish") and f["finish"] not in broker.STOP_REASONS:
+            f["finish"] = "other"
+        if "request_id" in f:
+            head["request_id"] = f["request_id"]
         if event == "model_request":
+            if "reserved" in f:
+                head["reserved_usd"] = f"{f['reserved']:.8f}"
             log.event(7, "harness", "HARNESS_MODEL_REQUEST", **head, request=f.get("n"), repeats=_dash(f.get("repeats")), period=_dash(f.get("period")),
                       write_repeats_seen=_dash(f.get("write_repeats_seen")), bytes=f.get("bytes"),
                       tool=_dash(f.get("tool")), calls=_dash(f.get("calls")), sig=_dash(f.get("sig")), idle=_dash(f.get("idle")),
@@ -617,7 +640,7 @@ class HarnessRoute:
         elif event == "refused":
             permanent = f.get("permanent")
             log.event(7, "harness", "HARNESS_BROKER_REFUSED", **head, reason=f.get("reason"), status=f.get("status"),
-                      permanent="-" if permanent is None else ("true" if permanent else "false"), cause=f.get("cause") or "-")
+                      permanent="-" if permanent is None else ("true" if permanent else "false"), cause=f["cause"] if f.get("cause") in broker.CAUSES else "-")
 
     @staticmethod
     def _log_checked(run, stage, number, fields: dict, changed) -> None:
@@ -625,14 +648,15 @@ class HarnessRoute:
 
     def _log_end(self, run, stage, number, result, record, changed) -> None:
         head = dict(run=run, stage=stage, **{"pass": number})
-        log.event(5, "harness", "HARNESS_PROGRESS", **head, steps=result.steps, tool_calls=result.tool_calls or "-",
-                  child_tool_calls=result.child_tool_calls or "-", child_tools="named" if result.child_tools_named else "lead_only",
+        log.event(5, "harness", "HARNESS_PROGRESS", **head, steps=result.steps, tool_calls=_tool_counts(result.tool_calls),
+                  child_tool_calls=_tool_counts(result.child_tool_calls), child_tools="named" if result.child_tools_named else "lead_only",
                   child_starts=result.child_starts, child_ends=result.child_ends)
+        final = result.final_kind if result.final_kind in ("none", "completed", "failed", "max_output", "max-tokens", "cancelled", "error") else "other"
         log.event(8, "harness", "HARNESS_PASS_ENDED", **head, outcome=record.outcome, reason=record.reason or "-", changed=changed,
                   requests=len(result.requests), delegations=result.delegations, largest_request_bytes=result.largest_request, budget_waits=result.budget_waits,
                   seconds=result.seconds, cost=f"{result.charged:.8f}", uncertain=int(result.rows_lost), cut=int(result.cut),
                   parts=result.parts_read, parts_dropped=result.parts_dropped, tokens_out_max=result.tokens_out_max,
-                  exit_status="-" if result.exit_status is None else result.exit_status, exit_stage=result.exit_stage, final_kind=result.final_kind, stderr_cause=result.stderr_cause,
+                  exit_status="-" if result.exit_status is None else result.exit_status, exit_stage=result.exit_stage, final_kind=final, stderr_cause=result.stderr_cause,
                   bound=result.bound, kept_parts=result.kept_parts, collect=result.collect, ceiling_usd=f"{result.ceiling_usd:.8f}",
                   repeat_max=_dash(result.repeat_max), repeat_period=_dash(result.repeat_period),   # Amendment (g), g3
                   write_repeat_max=_dash(result.write_repeat_max),   # SPEC-104 C9.5

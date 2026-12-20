@@ -10,7 +10,8 @@
 // - No answer holds a key or any part of it, a key's variable name or file path, a provider's base URL, a weights path, a request
 //   field other than `provider.order`, the check's `errors` or any text of a note: `ModelConfigCheck.decodePage` keeps only the
 //   fields listed in the specification, each checked against its form.
-import { Effect, Layer } from "effect"
+import { healthReader } from "./WorkspaceHealth.ts"
+import { Effect, Layer, Option } from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
 import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
@@ -149,19 +150,29 @@ export function answerOf(
   }
 }
 
-export const ModelsRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
-  const check = yield* ModelsPageCheck
-  const dataDir = yield* DataDir.dataDir
+export const makeModelsReader = Effect.gen(function*() {
+  const check = Option.getOrUndefined(yield* Effect.serviceOption(ModelsPageCheck))
+  const health = yield* healthReader
+  const dataDir = (yield* CurrentWorkspace).dataDir || (yield* DataDir.dataDir.pipe(Effect.orElseSucceed(() => "")))
   // `realpath(DATA_DIR)`, the path the pipeline's check was given; a directory that cannot be resolved is used as named.
   const real = yield* Effect.promise(() => realpath(dataDir).catch(() => dataDir))
   const worker = (yield* CurrentWorkspace).checkInput?.worker
   const configPath = worker?.config ?? join(real, "models.toml")
 
-  yield* router.add("GET", "/configuration/models", Effect.suspend(() => {
+  return Effect.fnUntraced(function*(channel: "http" | "mcp") {
     const operationId = randomUUID()
+    const state: ModelsPageState = check ? yield* check.latest : { kind: "not_checked" }
+    const answer = yield* Effect.promise(() => answerOf(operationId, state, () => digestOf(configPath, worker !== undefined)))
+    return { ...answer, health: yield* health(channel, check, state, answer) }
+  })
+})
+
+export const ModelsRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
+  const read = yield* makeModelsReader
+  yield* router.add("GET", "/configuration/models", Effect.suspend(() => {
     return Effect.gen(function*() {
-      const state = yield* check.latest
-      const answer = yield* Effect.promise(() => answerOf(operationId, state, () => digestOf(configPath, worker !== undefined)))
+      const answer = yield* read("http")
+      const { operationId } = answer
       const jobs = answer.stages.flatMap((stage) => stage.jobs)
       pipelineTrace("ModelsRoutes", "MODELS_PAGE_ANSWERED", {
         operation_id: operationId,

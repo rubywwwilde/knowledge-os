@@ -2,15 +2,16 @@
 // opaque handle crosses the wire only in a response or POST body, never in a URL.
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import * as Queries from "@knowledge-os/lake/queries"
-import { Clock, Effect, Option, Schema, Semaphore } from "effect"
-import { createHash, randomBytes } from "node:crypto"
+import { Cause, Clock, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import { randomBytes, randomUUID } from "node:crypto"
 import { BlobStore } from "./BlobStore.ts"
 import { Box, type Destination } from "./Citation.ts"
+import { citationTrace, fragmentFields, originalOffset, sha256, statementId, traceChoices } from "./CitationTrace.ts"
 import { contentIdForm } from "./FileTrash.ts"
 import type { AnswerPassage, AnswerStatement } from "./McpAnswer.ts"
 import type { Channel } from "./McpSearch.ts"
-import { beginRead } from "./OriginalRead.ts"
-import { pipelineTrace, runCitationPreview } from "./PipelineProcess.ts"
+import { beginRead, previewOpen } from "./OriginalRead.ts"
+import { runCitationPreview } from "./PipelineProcess.ts"
 import { PipelineView } from "./PipelineView.ts"
 import { largest } from "./ReadFile.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
@@ -40,10 +41,11 @@ const Preview = Schema.Union([
     choices: Schema.optionalKey(Schema.Array(Schema.Union([Page, Frame, Paragraph, Time])))
   })
 ])
-type Preview = typeof Preview.Type
+export type Preview = typeof Preview.Type
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Preview))
 type Passage = typeof AnswerPassage.Type
 type Binding = {
+  readonly citationId: string
   readonly channel: Channel
   readonly workspaceId: string
   readonly operationId: string
@@ -57,6 +59,7 @@ type Binding = {
   readonly target: Destination
   readonly quotes: ReadonlyArray<string>
   offered: number
+  offeredBy: string
 }
 
 export function references<A>(now: () => bigint) {
@@ -103,9 +106,15 @@ function registry(store: LakeStore["Service"], clock: Clock.Clock) {
   return current
 }
 
-export function citationTrace(block: string,
-  fields: Parameters<typeof pipelineTrace>[2]) {
-  pipelineTrace(block === "CITATION_RESOLVED" ? "McpAnswer" : "Citation", block, fields)
+function identity(binding: Binding) {
+  const { passage: p, statement, fileId } = binding
+  return {
+    citation_id: binding.citationId, purpose: statement ? "citation" as const : "passage" as const,
+    statement: statementId(statement), passage: p.n, sent_bytes: p.sentBytes, epoch: p.note.epoch,
+    digest: contentIdForm.test(p.contentId) ? p.contentId.slice(7) : undefined, note_sha256: p.note.contentId.slice(7),
+    file_id: /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$|^[a-f0-9]{32}$/.test(fileId) ? fileId : undefined,
+    file_sha256: sha256(fileId), version_sha256: sha256(binding.versionAt)
+  }
 }
 
 export function issueCitation(store: LakeStore["Service"], clock: Clock.Clock, channel: Channel, operationId: string,
@@ -120,15 +129,16 @@ export function issueCitation(store: LakeStore["Service"], clock: Clock.Clock, c
   const quotes = [...claim.matchAll(/"([^"]+)"|“([^”]+)”|«([^»]+)»|„([^“”]+)[“”]|‘([^’]+)’/gu)]
     .map((match) => match.slice(1).find(Boolean)!)
   const offered = statement && target.kind === "passage" ? target.choices?.length ?? 0 : 0
-  const reference = registry(store, clock).issue({
-    operationId, channel, workspaceId, fileId, versionAt, statement: statement?.id, claim, role, passage: p, target, quotes, offered
-  })
-  citationTrace("CITATION_ISSUED", {
-    operation_id: operationId, attempt: 1, channel, purpose: statement ? "citation" : "passage", statement: statement && /^s\d+$/.test(statement.id) ? statement.id : undefined,
-    passage: p.n, kind: target.kind, file_id: /^[a-f0-9-]{32,36}$/.test(fileId) ? fileId : undefined,
-    digest: p.contentId.slice(7), note_sha256: p.note.contentId.slice(7),
-    epoch: p.note.epoch, sent_bytes: p.sentBytes, choices: offered
-  })
+  const binding: Binding = {
+    citationId: randomUUID(), operationId, channel, workspaceId, fileId, versionAt, statement: statement?.id,
+    claim, role, passage: p, target, quotes, offered, offeredBy: operationId
+  }
+  const reference = registry(store, clock).issue(binding)
+  const fields = { operation_id: operationId, attempt: 1, channel, ...identity(binding) }
+  citationTrace("CITATION_ISSUED", { ...fields, kind: target.kind, choices: offered })
+  if (offered && target.kind === "passage" && target.choices) {
+    traceChoices(fields, target.choices.map(row => ({ ...row, kind: "time" })))
+  }
   return { ...target, reference, fileId, contentId: p.contentId, noteContentId: p.note.contentId, epoch: p.note.epoch }
 }
 
@@ -194,22 +204,23 @@ function project(binding: Binding, note: Buffer, source: string, audioStream: nu
     frames, sourceRange: p.sourceRange, locations: p.locations }, bytes, path)
 }
 
+function readFields(operationId: string, choice: number | undefined, channel: Channel, binding?: Binding) {
+  return {
+    operation_id: operationId, channel, attempt: 1, choice,
+    ...(binding && identity(binding)), answer_operation_id: binding?.operationId,
+    mode: !binding ? undefined : binding.context ? "context" : "exact",
+    offered_by: choice && binding?.offered ? binding.offeredBy : undefined
+  }
+}
+
 export const makeCitation = Effect.gen(function*() {
   const store = yield* LakeStore
   const bindings = registry(store, yield* Clock.Clock)
   const view = yield* PipelineView
   const blobs = yield* BlobStore
   const workspace = yield* CurrentWorkspace
-  return Effect.fnUntraced(function*(operationId: string, input: typeof CitationInput.Type, channel: Channel) {
-    const entry = bindings.read(input.reference)
-    const binding = entry?.channel === channel && entry.workspaceId === workspace.id ? entry : undefined
-    const fields = {
-      operation_id: operationId, answer_operation_id: binding?.operationId, channel, attempt: 1,
-      purpose: !binding ? undefined : binding.statement ? "citation" as const : "passage" as const,
-      mode: binding?.context ? "context" : "exact", sent_bytes: binding?.passage.sentBytes,
-      statement: binding?.statement && /^s\d+$/.test(binding.statement) ? binding.statement : undefined,
-      passage: binding?.passage.n, choice: input.choice
-    }
+  const read = Effect.fnUntraced(function*(operationId: string, input: typeof CitationInput.Type, channel: Channel,
+    binding: Binding | undefined, fields: ReturnType<typeof readFields>) {
     const denied = (reason: string) => {
       citationTrace("CITATION_REJECTED", { ...fields, reason, fallback: true })
       return { operationId, answerOperationId: binding?.operationId, reason, message: reason + ". Request a fresh answer." } as const
@@ -224,12 +235,12 @@ export const makeCitation = Effect.gen(function*() {
     const valid = () => bindings.read(input.reference) === binding &&
       store.run(Queries.object, fileId)?.trashed === false &&
       store.run(Queries.fileVersionAt, fileId, p.contentId) === binding.versionAt
-    const read = () => view.note(p.contentId).pipe(Effect.timeout(2500), Effect.orElseSucceed(() => undefined))
+    const readNote = () => view.note(p.contentId).pipe(Effect.timeout(2500), Effect.orElseSucceed(() => undefined))
     const check = Effect.fnUntraced(function*() {
       if (!valid()) return undefined
-      const note = yield* read()
+      const note = yield* readNote()
       if (!note?.found || !valid() || note.epoch !== p.note.epoch || "sha256:" + note.sha256 !== p.note.contentId ||
-        createHash("sha256").update(note.markdown).digest("hex") !== note.sha256) return undefined
+        sha256(note.markdown) !== note.sha256) return undefined
       return Buffer.from(note.markdown)
     })
     const note = yield* check()
@@ -237,8 +248,7 @@ export const makeCitation = Effect.gen(function*() {
     const end = p.range.offset + p.range.bytes
     if (p.range.offset < 0 || p.range.bytes <= 0 || end > note.length ||
       (note[p.range.offset]! & 192) === 128 || (end < note.length && (note[end]! & 192) === 128)) return denied("invalid_location")
-    citationTrace("CITATION_VALIDATED", { ...fields, digest: p.contentId.slice(7),
-      note_sha256: p.note.contentId.slice(7), epoch: p.note.epoch, offset: p.range.offset, bytes: p.range.bytes })
+    citationTrace("CITATION_VALIDATED", { ...fields, offset: p.range.offset, bytes: p.range.bytes })
     const version = store.run(Queries.file, fileId)?.version
     if (!version || !valid()) return denied("changed")
     if (version.size > largest) return denied("original_size_limit")
@@ -246,42 +256,50 @@ export const makeCitation = Effect.gen(function*() {
     const stream = headerEnd > 0 ? /^audio_stream: (\d{1,10})$/m.exec(note.toString("utf8", 0, headerEnd))?.[1] : undefined
     const words = (text: string) => text.normalize("NFC").toLowerCase().trim().replace(/\s+/gu, " ")
     const sent = words(p.sentText ?? p.text)
-    for (const [i, q] of binding.quotes.entries()) {
+    if (binding.quotes.length > 256) citationTrace("CITATION_GAP", { ...fields, reason: "quotation_limit" })
+    for (const [i, q] of binding.quotes.slice(0, 256).entries()) {
       const quote = words(q)
       const hits = quote ? sent.split(quote).length - 1 : 0
       citationTrace("CITATION_QUOTATION", { ...fields, quotation: i + 1, matches: hits,
         context_only: !hits && !!quote && words(Array.from(p.context).slice(0, 200).join("")).includes(quote) })
     }
+    let offset: number | undefined
     let preview = yield* workers.withPermit(Effect.scoped(Effect.gen(function*() {
       if (!valid()) return undefined
-      const op = yield* beginRead(channel, p.contentId.slice(7))
-      op.fields.answer_operation_id = binding.operationId
-      op.fields.preview_operation_id = operationId
-      const original = yield* blobs.open(p.contentId, op, largest).pipe(Effect.result)
+      const op = yield* beginRead(channel, p.contentId.slice(7), {
+        answer_operation_id: binding.operationId, preview_operation_id: operationId, citation_id: binding.citationId
+      })
+      const original = yield* blobs.open(p.contentId, previewOpen(op, 1), largest).pipe(Effect.result)
       if (original._tag === "Failure" || !original.success.bytes || original.success.size !== version.size) {
         op.state.result = "error"
         return undefined
       }
       const bytes = original.success.bytes
       if (!valid()) return undefined
-      const result = yield* project(binding, note, note.toString("utf8", p.range.offset, end),
+      const source = note.toString("utf8", p.range.offset, end)
+      const result = yield* project(binding, note, source,
         stream === undefined ? undefined : Number(stream), bytes, input.choice, workspace.env.PATH)
       // A renderer can outlive a replacement. Reopen and verify the named
       // blob before returning, under the same size and concurrency limits.
       if (result.kind !== "passage") {
-        const verified = yield* blobs.open(p.contentId, op, largest).pipe(Effect.result)
+        const verified = yield* blobs.open(p.contentId, previewOpen(op, 2), largest).pipe(Effect.result)
         if (verified._tag === "Failure" || verified.success.size !== version.size) {
           op.state.result = "error"
           return undefined
         }
       }
       yield* blobs.guard
+      if (result.kind === "text" && binding.target.kind === "text") offset = originalOffset(bytes, source, result.text)
       return result
     }))).pipe(Effect.orElseSucceed(() => undefined))
     if (!preview) return denied("missing_original")
     if (preview.kind === "passage" && preview.reason === "invalid_choice") return denied("invalid_choice")
     if (!(yield* check())) return denied("changed")
-    if (preview.kind === "passage" && preview.choices) binding.offered = preview.choices.length
+    if (preview.kind === "passage" && preview.choices) {
+      binding.offered = preview.choices.length
+      binding.offeredBy = operationId
+      traceChoices(fields, preview.choices)
+    }
     if (preview.kind === "time") {
       const target = binding.target
       const row = target.kind === "time" ? target : target.kind === "passage" && input.choice
@@ -293,33 +311,37 @@ export const makeCitation = Effect.gen(function*() {
         preview.endMs < row.endMs || preview.endMs > row.endMs + (binding.context ? 1000 : 0) ||
         preview.endMs - preview.startMs > 120000) return denied("invalid_location")
       if (!binding.context) {
+        const contextId = randomUUID()
         const contextReference = preview.contextUnavailable ? undefined : bindings.derive(input.reference, {
-          ...binding, context: true, target: { ...row, passage: p.n, kind: "time" }, offered: 0
+          ...binding, citationId: contextId, context: true, target: { ...row, passage: p.n, kind: "time" }, offered: 0
         })
         if (contextReference) {
-          citationTrace("CITATION_CONTEXT_ISSUED", { ...fields, segment: row.segment })
+          citationTrace("CITATION_CONTEXT_ISSUED", { ...fields, context_id: contextId, segment: row.segment })
           preview = { ...preview, contextReference }
         }
       }
+    }
+    if (preview.kind === "text" && offset === undefined) {
+      citationTrace("CITATION_GAP", { ...fields, reason: "text_range" })
     }
     citationTrace("CITATION_RETURNED", {
       ...fields, kind: preview.kind, matches: preview.kind === "passage" ? preview.choices?.length : 1, fallback: preview.kind === "passage",
       reason: preview.kind === "passage" ? preview.reason : "ready",
       choices: preview.kind === "passage" ? preview.choices?.length : undefined,
-      ...(preview.kind === "time" ? { segment: preview.segment, samples: preview.sampleCount,
-        requested_start_ms: preview.transcriptStartMs, requested_end_ms: preview.transcriptEndMs,
-        audio_stream: preview.audioStream, context_unavailable: preview.contextUnavailable, start_ms: preview.startMs, end_ms: preview.endMs } :
-        preview.kind === "frame" ? { picture: preview.number } :
-        preview.kind === "page" ? { page: preview.number, left: preview.bbox.left, top: preview.bbox.top,
-          right: preview.bbox.right, bottom: preview.bbox.bottom,
-          page_width: preview.bbox.pageWidth, page_height: preview.bbox.pageHeight } :
-        preview.kind === "paragraph" ? { paragraph: preview.paragraph } : {})
+      ...fragmentFields(preview, offset)
     })
     return { operationId, answerOperationId: binding.operationId, workspace: workspace.id, purpose: fields.purpose, ...(statement ? { statement } : {}), passage: p.n,
       fileId, contentId: p.contentId, noteContentId: p.note.contentId, epoch: p.note.epoch, preview } as const
-  }, (effect, operationId, _input, channel) => effect.pipe(
-    Effect.onInterrupt(() => Effect.sync(() => citationTrace("CITATION_CANCELLED", {
-      operation_id: operationId, channel, reason: "cancelled"
+  })
+  return Effect.fnUntraced(function*(operationId: string, input: typeof CitationInput.Type, channel: Channel) {
+    const entry = bindings.read(input.reference)
+    const binding = entry?.channel === channel && entry.workspaceId === workspace.id ? entry : undefined
+    const fields = readFields(operationId, input.choice, channel, binding)
+    return yield* read(operationId, input, channel, binding, fields).pipe(Effect.onExit(exit => Effect.sync(() => {
+      if (Exit.isFailure(exit)) {
+        if (Cause.hasInterrupts(exit.cause)) citationTrace("CITATION_CANCELLED", { ...fields, reason: "cancelled" })
+        else citationTrace("CITATION_FAILED", { ...fields, reason: "unexpected" })
+      }
     })))
-  ))
+  })
 })

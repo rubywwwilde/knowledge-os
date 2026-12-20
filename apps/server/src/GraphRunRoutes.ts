@@ -11,7 +11,7 @@
 // - `202 { operationId }` when started; `409 { reason }` when not (`already_running` with `operationId`, `host_shutdown`, or the
 //   availability's reason).
 //
-// Every answer says `Cache-Control: no-store` and carries `X-Operation-Id`. No answer holds a path, a key, a URL, a key reference, a
+// Every answer says `Cache-Control: no-store` and carries `X-Operation-Id` (the holder when busy) and `X-Request-Id` (this request). No answer holds a path, a key, a URL, a key reference, a
 // note's text, a name, an alias, a quote or a proposal's name: only codes, counts, times and identifiers.
 import { Effect, Layer, Schema, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
@@ -38,8 +38,8 @@ const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unkno
 export const GraphRunRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const graph = yield* GraphRun
 
-  const reply = (operationId: string, body: unknown, status = 200) =>
-    HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store", "x-operation-id": operationId } })
+  const reply = (operationId: string, body: unknown, status = 200, requestId = operationId) =>
+    HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store", "x-operation-id": operationId, "x-request-id": requestId } })
 
   // The request's body, at most `maxBody` bytes: a longer one is read to its end and thrown away, as SearchRoutes.ts does, because
   // stopping early destroys the connection and the caller would get no answer.
@@ -80,13 +80,13 @@ export const GraphRunRoutes = HttpRouter.use(Effect.fnUntraced(function*(router)
     }).pipe(
       Effect.catchTag("GraphRunBadRequest", (error) =>
         Effect.sync(() => {
-          pipelineTrace("GraphRunRoutes", "GRAPH_RUN_REQUEST_REFUSED", { operation_id: operationId, status: error.status }, 9)
+          pipelineTrace("GraphRunRoutes", "GRAPH_RUN_REQUEST_REFUSED", { operation_id: operationId, trigger: "manual", status: error.status }, 9)
           return reply(operationId, { message: error.message, operationId }, error.status)
         })),
       Effect.catchTag("GraphRunRefused", (error: GraphRunRefused) =>
         Effect.succeed(reply(error.running ?? operationId, {
           reason: error.reason, ...(error.running === undefined ? {} : { operationId: error.running })
-        }, 409)))
+        }, 409, operationId)))
     )
   }))
 })).pipe(Layer.provide(LocalOnly.layer))

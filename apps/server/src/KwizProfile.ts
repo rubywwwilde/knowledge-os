@@ -16,7 +16,8 @@ export const Profile = Schema.Struct({
   inputs: Schema.NonEmptyArray(Schema.String)
 })
 export type Profile = typeof Profile.Type
-export type WatchPolicy = ((path: string) => "profile_conflict" | "profile_lookup_failed" | undefined) & { readonly setupId?: string; readonly worker?: Conversion | undefined }
+export type BackupRoot = { readonly path: string; readonly identity: string; readonly profileHash: string }
+export type WatchPolicy = ((path: string) => "profile_conflict" | "profile_lookup_failed" | undefined) & { readonly setupId?: string; readonly backupRoots?: ReadonlyArray<BackupRoot>; readonly worker?: Conversion | undefined }
 export const recovering = ".kwiz-restoring"
 export const stampName = ".kwiz-stamp"
 export const recordName = ".kwiz-setup.json"

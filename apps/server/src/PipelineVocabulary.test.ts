@@ -19,13 +19,22 @@ const token = "a".repeat(64)
 const stamp = "2026-11-24 00:00:00,000"
 const operation = "0192f5a47a2b7c3d8e9f0a1b2c3d4e5f"
 
-const relay = (facts: string, models: ReadonlyArray<string> = []) => {
+// A provider field must be valid on its own event and invalid on an unrelated one.
+const providerSample = new Map<string, string>([
+  ...["request_id", "provider_stage", "vision_call", "vision_mode", "vision_unit", "diagram_retry", "occurrence", "pass_role"]
+    .map((key) => [key, "PROVIDER_REQUESTED"] as const),
+  ...["attempt_id", "parent_attempt_id", "attempt_kind"].map((key) => [key, "PROVIDER_DISPATCHED"] as const),
+  ...["provider_outcome", "provider_reason", "http_status"].map((key) => [key, "PROVIDER_FINISHED"] as const),
+  ...["winner_id", "pending_attempt_id", "dispatch_count"].map((key) => [key, "PROVIDER_CLOSED"] as const)
+])
+
+const relay = (facts: string, models: ReadonlyArray<string> = [], name = "SOME_BLOCK") => {
   const relayed: Array<{ fields: Record<string, unknown> }> = []
   const dropped: Array<Record<string, unknown>> = []
   pipelineStderr(token, (_fn, block, fields) => {
     if (block === "RELAY_DROPPED") dropped.push(fields)
     else relayed.push({ fields })
-  }, new Set(models))(Buffer.from(`${stamp} [IMP:8][fn][SOME_BLOCK] ${facts}\n`))
+  }, new Set(models))(Buffer.from(`${stamp} [IMP:8][fn][${name}] ${facts}\n`))
   return { relayed, dropped }
 }
 
@@ -44,7 +53,9 @@ describe("the module's vocabulary of trace keys", () => {
     for (const [key, form] of Object.entries(vocabulary.keys)) {
       const sample = vocabulary.forms[form]!.sample
       const facts = key === "operation_id" || key === "operation" ? `${key}=${operation}` : `operation_id=${operation} ${key}=${sample}`
-      const { relayed, dropped } = relay(facts, key === "model" ? [sample] : [])
+      const block = providerSample.get(key)
+      if (block) expect(relay(facts).dropped, key).toHaveLength(1)
+      const { relayed, dropped } = relay(facts, key === "model" ? [sample] : [], block)
       expect(dropped, key).toEqual([])
       expect(relayed, key).toHaveLength(1)
       const got = relayed[0]!.fields[key]
@@ -143,9 +154,10 @@ describe("the module's vocabulary of trace keys", () => {
   it("drops a line whole for a value outside its key's form, and counts it", () => {
     for (const [key, form] of Object.entries(vocabulary.keys)) {
       if (key === "operation_id" || key === "operation" || form === "model") continue
-      const { relayed, dropped } = relay(`operation_id=${operation} ${key}=not.a.value!`)
+      const block = providerSample.get(key) ?? "SOME_BLOCK"
+      const { relayed, dropped } = relay(`operation_id=${operation} ${key}=not.a.value!`, [], block)
       expect(relayed, key).toEqual([])
-      expect(dropped, key).toEqual([{ dropped_lines: 1, dropped_block: "SOME_BLOCK" }])
+      expect(dropped, key).toEqual([{ dropped_lines: 1, dropped_block: block }])
     }
   })
 

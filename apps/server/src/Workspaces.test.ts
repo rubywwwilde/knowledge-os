@@ -909,6 +909,39 @@ const until = async (condition: () => Promise<boolean>, what: string, ms = 20_00
 }
 
 describe("one server with the default and two workspaces", () => {
+  it("keeps HTTP and MCP health reads on the selected stack and writes no data", async () => {
+    const root = freshRoot()
+    const graph = freshRoot()
+    const { port } = await serveOn("app", root, { GRAPH_DATA_DIR: graph })
+    assert.equal((await create(port, { name: "Synthetic Name", id: "separate" })).status, 201)
+    const before = listing(root)
+    for (const [prefix, id] of [["", "default"], ["/w/separate", "separate"]] as const) {
+      const url = `http://127.0.0.1:${port}${prefix}/configuration/models`
+      const http = await fetch(url)
+      const { health } = await http.json() as any
+      assert.equal(http.headers.get("cache-control"), "no-store")
+      assert.equal(health.operationId, http.headers.get("x-operation-id"))
+      assert.equal(health.workspace, id)
+      assert.equal(health.services.pipeline.state, "disabled")
+      assert.equal(health.services.search.state, "disabled")
+      assert.equal(health.queues[0].count, 0)
+      assert.equal(health.queues[1].count, null)
+      assert.equal(health.storage[2].reason, prefix ? "storage_unavailable" : null)
+      const agent = await mcpAt(port, prefix + "/mcp")
+      const read = await agent.call("workspace_health", {}) as any
+      assert.notEqual(read.operationId, health.operationId)
+      assert.equal(read.workspace, id)
+      assert.deepEqual(read.services, health.services)
+      assert.deepEqual(read.queues, health.queues)
+      assert.equal(read.storage[2].reason, health.storage[2].reason)
+      assert.notInclude(JSON.stringify(read), "Synthetic Name")
+      assert.notInclude(JSON.stringify(read), root)
+      assert.equal((await fetch(url, { headers: { origin: "https://foreign.invalid" } })).status, 403)
+      assert.deepEqual(blocks("WORKSPACE_HEALTH_READ").filter(r => r.workspace === id).map(r => r.operation_id),
+        [health.operationId, read.operationId])
+    }
+    assert.deepEqual(listing(root), before)
+  })
   it("keeps each workspace's Lake, files, folders and sync apart", async () => {
     const root = freshRoot()
     // The default's graph store outside the root: no other workspace may watch it or a folder that holds it.

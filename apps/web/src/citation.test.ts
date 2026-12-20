@@ -49,6 +49,20 @@ describe("citation navigation", () => {
     }
   })
 
+  it("keeps free text, credentials and oversized statement IDs out of browser events", () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {})
+    try {
+      const reference = "d".repeat(64)
+      const attempt = activate({ ...citation, statement: "s" + "1".repeat(1000), target: { ...target, reference } })
+      report(attempt, "FALLBACK", "private-marker", reference)
+      const record = info.mock.calls[1]![1]
+      assert.deepInclude(record, { channel: "http", read_kind: "preview", reason: "unknown", attempt_id: attempt.attemptId })
+      for (const text of [reference, attempt.statement!, "private-marker"]) assert.notInclude(JSON.stringify(info.mock.calls), text)
+    } finally {
+      info.mockRestore()
+    }
+  })
+
   it("requires the tab selection and the exact workspace, holder and passage address", () => {
     const { path, key } = original(citation)
     assert.strictEqual(selectedCitation("chosen", path, key), citation)
@@ -87,6 +101,7 @@ describe("citation navigation", () => {
       const outcome = await pending
       assert.isTrue("reason" in outcome)
       assert.lengthOf(fetch.mock.calls, 1)
+      assert.equal(new Headers(fetch.mock.calls[0]![1]?.headers).get("x-citation-attempt"), attempt.attemptId)
       assert.notInclude(String(fetch.mock.calls[0]![0]), "a".repeat(64))
     } finally {
       fetch.mockRestore()

@@ -15,8 +15,9 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { Cause, Clock, Context, Effect, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import { randomUUID } from "node:crypto"
-import { type Channel, SearchParameters, SourceLocation, trimQuery } from "./McpSearch.ts"
-import { citationTrace, issueCitation } from "./CitationPreview.ts"
+import { type Channel, SearchParameters, SourceLocation, trimQuery, searchTraceFields } from "./McpSearch.ts"
+import { citationTrace, sha256, statementId } from "./CitationTrace.ts"
+import { issueCitation } from "./CitationPreview.ts"
 import { Destination, resolver } from "./Citation.ts"
 import { PipelineView } from "./PipelineView.ts"
 import { contentIdForm, reduceFileIds } from "./FileTrash.ts"
@@ -24,7 +25,7 @@ import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
 import { Engines, Search, type SearchApi, SearchState, type AnswerRequest } from "./Search.ts"
 
 const trace = (block: string, fields: TraceFields, importance: number) =>
-  Effect.sync(() => pipelineTrace("McpAnswer", block, fields, importance))
+  Effect.sync(() => pipelineTrace("McpAnswer", block, searchTraceFields(fields), importance))
 
 const errorClassOf = (cause: Cause.Cause<unknown>) => {
   const error = Cause.squash(cause)
@@ -55,11 +56,13 @@ export const AnswerParameters = Schema.Struct({
 })
 export type AnswerInput = typeof AnswerParameters.Type
 
+const operationForm = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u
+
 /** The route's body: the tool's input and, when the page shows a search, the operation of that search (the child reuses its passages). */
 export const AnswerRequestBody = Schema.Struct({
   ...AnswerParameters.fields,
   searchOperationId: Schema.optionalKey(
-    Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/u))
+    Schema.String.check(Schema.isPattern(operationForm))
   )
 })
 
@@ -379,21 +382,21 @@ const withDestinations = Effect.fnUntraced(function*(
     return observed === "matched" ? undefined : observed
   }
   const blocked = new Map<number, Status>()
-  const checkProof = (passage: number, data: typeof ClaimEvidence.Type) => {
+  const checkProof = (passage: number, data: typeof ClaimEvidence.Type, kind: "fact" | "review", ordinal: number) => {
     const issue = statusOf(passage, data)
     if (issue) {
       if (blocked.get(passage) !== "changed") blocked.set(passage, issue)
       citationTrace("CLAIM_PROOF_UNAVAILABLE", { operation_id: operationId, channel, passage,
-        epoch: data.epoch, reason: issue, fallback: true })
+        epoch: data.epoch, reason: issue, fallback: true, proof_kind: kind, proof_ordinal: ordinal })
     }
     return issue
   }
-  const facts = body.graph.facts.map(fact => {
-    const evidenceStatus = fact.evidence && checkProof(fact.passage, fact.evidence)
+  const facts = body.graph.facts.map((fact, index) => {
+    const evidenceStatus = fact.evidence && checkProof(fact.passage, fact.evidence, "fact", index + 1)
     return evidenceStatus ? { ...fact, verified: false, current: false, evidenceStatus } : fact
   })
-  const review = body.graph.review?.map(item => {
-    const evidenceStatus = checkProof(item.passage, item.evidence)
+  const review = body.graph.review?.map((item, index) => {
+    const evidenceStatus = checkProof(item.passage, item.evidence, "review", index + 1)
     return evidenceStatus ? { ...item, evidenceStatus } : item
   })
   const graph = { ...body.graph, facts, ...(review ? { review } : {}) }
@@ -425,13 +428,16 @@ const withDestinations = Effect.fnUntraced(function*(
         !(target.kind === "passage" && target.reason === "limit")
         ? { passage, kind: "unavailable", reason: issue === "changed" ? "changed" : "unreadable" }
         : target ?? { passage, kind: "unavailable", reason: "no_current_file" }
+      const destination = p && holder ? issueCitation(store, clock, channel, operationId, statement, p, result, workspaceId, holder) : result
       citationTrace("CITATION_RESOLVED", {
-        operation_id: operationId, channel, statement: `s${i + 1}`, passage,
+        operation_id: operationId, channel, purpose: "citation", statement: statementId(statement.id), passage,
+        file_sha256: holder && sha256(holder), issued: destination.reference !== undefined,
+        digest: p && contentIdForm.test(p.contentId) ? p.contentId.slice(7) : undefined,
         note_sha256: p && contentIdForm.test(p.note.contentId) ? p.note.contentId.slice(7) : undefined,
         epoch: p?.note.epoch, kind: result.kind, reason: "reason" in result ? result.reason : undefined,
         segment: result.kind === "time" ? result.segment : undefined
       })
-      return p && holder ? issueCitation(store, clock, channel, operationId, statement, p, result, workspaceId, holder) : result
+      return destination
     })
   }))
   // Extended rendered prefixes stay server-side. Keep the public passage excerpt bounded.
@@ -446,7 +452,10 @@ const withDestinations = Effect.fnUntraced(function*(
     const reference = destination?.reference
     const reason = !file ? "no_current_file" : blocked.get(p.n) ??
       (target && "reason" in target ? target.reason : observations.get(p.n) === "changed" ? "changed" : "unreadable")
-    if (!reference) citationTrace("SOURCE_UNAVAILABLE", { operation_id: operationId, channel, passage: p.n, reason })
+    if (!reference) citationTrace("SOURCE_UNAVAILABLE", { operation_id: operationId, channel, purpose: "passage", passage: p.n, reason,
+      file_sha256: file && sha256(file), epoch: p.note.epoch,
+      digest: contentIdForm.test(p.contentId) ? p.contentId.slice(7) : undefined,
+      note_sha256: contentIdForm.test(p.note.contentId) ? p.note.contentId.slice(7) : undefined })
     return reference ? { ...article, sourceReference: reference } : { ...article, sourceUnavailable: reason }
   })
   return { ...body, graph, passages: published, statements }
@@ -549,6 +558,7 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
     operation_id: operationId, channel, query_chars: queryChars, in_trash: reduced.dropped, state: body.state, reason: body.reason, complete, passages: body.passages.length,
     kept: body.statements.length, removed: body.removed, graph: body.graph.state, facts: body.graph.facts.length,
     removed_meaning: body.removedMeaning, search_reused: child.searchReused,
+    search_operation_id: operationForm.test(child.searchOperationId) ? child.searchOperationId : undefined,
     elapsed_ms: (yield* clock.currentTimeMillis) - started
   }, 9)
   if (unavailableReasons.has(body.state)) {

@@ -1,5 +1,6 @@
 """One bounded Chat Completions exchange. The parent enforces a wall-clock deadline."""
 
+from contextvars import ContextVar
 import http.client
 import json
 import os
@@ -153,6 +154,16 @@ def stream_exchange(request, response, limits, first=b""):
     return {"content": "".join(content)}
 
 
+# Private to this transport invocation. The adapter may witness the identity at
+# connection.request. The model sees only the original payload and headers.
+_receipt = ContextVar("receipt", default=None)
+
+
+def current_attempt_id():
+    receipt = _receipt.get()
+    return receipt["attempt_id"] if receipt is not None else None
+
+
 def exchange(request):
     check_request(request)
     speech = request.get("speech")
@@ -172,9 +183,14 @@ def exchange(request):
             headers[request["session_header"]] = request["session"]
         if request["key"]:
             headers["Authorization"] = "Bearer " + request["key"]
-        connection.request("POST", endpoint.path.rstrip("/") + "/chat/completions",
-                           json.dumps(request["payload"], ensure_ascii=False).encode(), headers)
+        body = json.dumps(request["payload"], ensure_ascii=False).encode()
+        receipt = _receipt.get()
+        if receipt is not None:
+            receipt["dispatched"] = True
+        connection.request("POST", endpoint.path.rstrip("/") + "/chat/completions", body, headers)
         response = connection.getresponse()
+        if receipt is not None and 100 <= response.status <= 599:
+            receipt["http_status"] = response.status
         if speech is not None and 300 <= response.status < 400:
             return {"error": "speech_redirect_refused"}
         if response.status != 200:
@@ -251,6 +267,7 @@ def finish(result):
 
 
 def main():
+    receipt = {}
     try:
         try:
             request = json.load(sys.stdin)
@@ -258,6 +275,9 @@ def main():
             raise RequestInvalid() from None
         if type(request) is not dict:
             raise RequestInvalid()
+        attempt = request.get("attempt_id")
+        if isinstance(attempt, str) and SESSION_FORM.fullmatch(attempt):
+            receipt = {"attempt_id": attempt, "dispatched": False}
         check_request(request)
         limits = request.get("progress")
         if ("parent_pid" in request or limits is not None) and hasattr(signal, "setitimer"):
@@ -287,7 +307,8 @@ def main():
             signal.signal(signal.SIGALRM, check_owner)
             signal.setitimer(signal.ITIMER_REAL, beat, beat)
             check_owner(None, None)
-        result = exchange(request)
+        with _receipt.set(receipt or None):
+            result = exchange(request)
     except RequestInvalid:
         result = {"error": "model_request_invalid"}
     except Stopped as stop:
@@ -298,7 +319,7 @@ def main():
         result = {"error": "model_unreachable", "transport_error": transport_error(error)}
     except (KeyError, IndexError, ValueError, TypeError, AttributeError, RecursionError):
         result = {"error": "model_answer_invalid"}
-    finish(result)
+    finish({**result, **receipt})
 
 
 if __name__ == "__main__":

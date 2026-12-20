@@ -5,19 +5,20 @@ import { Cause, Effect, Exit } from "effect"
 import { traceFor, type TraceFields } from "./PipelineProcess.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 
-export const beginRead = Effect.fnUntraced(function*(channel: "http" | "mcp", digest?: string) {
+export const beginRead = Effect.fnUntraced(function*(channel: "http" | "mcp", digest?: string,
+  preview?: { answer_operation_id: string; preview_operation_id: string; citation_id: string }) {
   const id = randomUUID()
   const write = traceFor((yield* CurrentWorkspace).id)
   const handler = channel === "http" ? "Content" : "ReadFile"
-  const fields: TraceFields = { operation_id: id, channel, digest }
+  const fields: TraceFields = { ...preview, operation_id: id, channel, digest }
   const state: TraceFields = {}
   let stage = "request"
   let failed = false
   const log = (block: string, facts: TraceFields = {}, importance = 9) =>
     write(block.startsWith("BLOB_") ? "BlobStore" : handler, block, { ...fields, stage, ...facts }, importance)
-  const failure = (code: string, errorClass: string, block = "ORIGINAL_FAILED") => {
+  const failure = (code: string, errorClass: string, block = "ORIGINAL_FAILED", openOrdinal?: number) => {
     failed = true
-    log(block, { reason: code, code, error_class: errorClass }, 10)
+    log(block, { reason: code, code, error_class: errorClass, open_ordinal: openOrdinal }, 10)
   }
   let cancelled = false
   const observe = (exit: Exit.Exit<unknown, unknown>) => Effect.sync(() => {
@@ -39,3 +40,11 @@ export const beginRead = Effect.fnUntraced(function*(channel: "http" | "mcp", di
 })
 
 export type OriginalRead = Effect.Success<ReturnType<typeof beginRead>>
+
+// Preview reads keep both descriptors open until scope exit. Capture the
+// ordinal in the descriptor's own callbacks, including reverse-order closes.
+export const previewOpen = (read: OriginalRead, ordinal: 1 | 2): OriginalRead => ({
+  ...read,
+  log: (block, facts, importance) => read.log(block, { ...facts, open_ordinal: ordinal }, importance),
+  failure: (code, errorClass, block) => read.failure(code, errorClass, block, ordinal)
+})

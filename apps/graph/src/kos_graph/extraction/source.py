@@ -6,6 +6,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 
+from kos_graph import log
 from kos_graph.errors import LakeProtocolError, LakeRefused
 
 PAGE = 1_000_000
@@ -199,6 +200,7 @@ def snapshot(client, files, stop):
     for i in range(0, len(files), BATCH):
         for file, row in holders(client, files[i:i + BATCH], stop).items():
             cid = row["contentId"]
+            log.event(7, "extract", "GRAPH_HOLDER_OBSERVED", file_id=log.holder(file), content_id=cid)
             chosen[cid] = min(chosen.get(cid, file), file)
     return chosen
 

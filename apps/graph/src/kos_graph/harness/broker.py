@@ -46,6 +46,7 @@ from socketserver import ThreadingMixIn
 import sys
 import threading
 import time
+import uuid
 
 MODEL = "deepseek/deepseek-v4.1-flash"
 PROVIDER = {
@@ -92,10 +93,11 @@ USER_AGENT = "knowledge-os/1.0"
 ALLOWANCE_CAUSES = QUOTA_CODES
 ALLOWANCE_RETRY_SECONDS = 30
 SHORT_RETRY_AFTER = 60
-CAUSE_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
+CAUSES = frozenset(ALLOWANCE_CAUSES) | {"forbidden", "unauthorized", "invalid_api_key", "authentication_error",
+                                      "rate_limit_exceeded", "rate_limit_error", "permission_error", "overloaded_error"}
 PROVIDER_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
-STOP_REASON = re.compile(r"[a-z][a-z_]{0,31}\Z")       # SPEC-104 C6: the reply's stop reason, as the runner reads it
-TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
+STOP_REASONS = ("end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal", "model_context_window_exceeded")
+TOOL_NAMES = ("read", "read_file", "bash", "grep", "glob", "write", "edit", "workflow", "subagent", "subagent_fork", "job_output", "job_list")
 MODEL_FORM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 HOST_FORM = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 PATH_FORM = re.compile(r"/[!-~]{0,254}/messages")
@@ -122,6 +124,47 @@ def _record(event, **fields):
     with LOCK:
         sys.stdout.write(line + "\n")              # one write, so that two threads never interleave a line
         sys.stdout.flush()
+
+
+# One handler serves one logical generation at a time. A cut reserves
+# again, whereas the allowance resend shares the original reservation.
+_LOCAL = threading.local()
+
+
+class _Generation:
+    def __init__(self):
+        self.request_id = str(uuid.uuid4())
+        self.count = 0
+        self.last = self.pending = None
+        self.outcome, self.reason = "refused", "preflight"
+
+    def emit(self, event, **fields):
+        try:
+            _record(event, request_id=self.request_id, **fields)
+        except Exception:
+            pass  # A missing observation must never cause a resend.
+
+    def dispatch(self, call):
+        lineage = dict(attempt_kind="retry", parent_attempt_id=self.last) if self.last else dict(attempt_kind="initial")
+        self.last = call.attempt_id
+        self.count += 1
+        self.pending = call
+        self.emit("provider_dispatched", attempt_id=self.last, request=call.request, **lineage)
+
+    def finish(self, outcome, reason=None):
+        self.outcome, self.reason = outcome, reason
+        if self.pending is not None:
+            call, self.pending = self.pending, None
+            fields = {} if call.status is None else dict(http_status=call.status)
+            if reason:
+                fields["provider_reason"] = reason
+            self.emit("provider_finished", attempt_id=self.last, request=call.request, provider_outcome=outcome, **fields)
+
+    def close(self):
+        if self.pending is not None:
+            self.finish("unknown", "unknown")
+        fields = dict(provider_reason=self.reason) if self.reason else dict(winner_id=self.last)
+        self.emit("provider_closed", dispatch_count=self.count, provider_outcome=self.outcome, **fields)
 
 
 def _at(usage, path):
@@ -339,7 +382,8 @@ def last_turn(messages):
     uses = [block for block in said if block.get("type") == "tool_use"] if isinstance(said, list) else []
     if not uses or not isinstance(uses[0].get("name"), str):
         return {}
-    turn = {"tool": uses[0]["name"][:64], "calls": len(uses)}
+    name = uses[0]["name"]
+    turn = {"tool": name if name in TOOL_NAMES else "other", "calls": len(uses)}
     record = _turn_signature(messages[-2], messages[-1], jobs=True)
     if record is not None:
         turn["sig"] = int(hashlib.sha256(record.encode()).hexdigest()[:8], 16)
@@ -561,6 +605,8 @@ def _request(call):
             call.budget.sending += 1
         try:
             _remaining(deadline)
+            if (trace := getattr(call, "trace", None)) is not None:
+                trace.dispatch(call)
             connection.request("POST", recipient["path"], raw, headers)
         finally:
             with LOCK:
@@ -582,14 +628,14 @@ def _quota(body):
 
 
 def _cause(body):
-    """The error body's `code` (a string), else its `type`, lower-cased and kept when it is a bounded code, else `-`; never the message."""
+    """The error body's `code` (a string), else its `type`, lower-cased and kept when it is an allowed code, else `-`; never the message."""
     try:
         error = json.loads(body)["error"]
         value = error.get("code") if isinstance(error.get("code"), str) else error.get("type")
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return "-"
     value = value.lower() if isinstance(value, str) else ""
-    return value if CAUSE_FORM.fullmatch(value) else "-"
+    return value if value in CAUSES else "-"
 
 
 def _retry_after(response):
@@ -612,11 +658,144 @@ def _context_refusal(body):
     return any(isinstance(text, str) and any(word in text.lower() for word in CONTEXT_WORDS) for text in texts)
 
 
+class _ToolSyntax:
+    """Observe one Messages tool block at a time without assembling or saving arguments.
+
+    The two standalone brokers ship separately. Keep this grammar in sync via
+    test_harness_tool_stream. The limits apply to observation only, never delivery.
+    """
+    MAX_CHARS = 256 * 1024
+    MAX_DEPTH = 64
+    # Streaming JSON numbers. Symbols 0 and 1 denote zero and any nonzero digit.
+    NUMBERS = {
+        "minus": {"0": "zero", "1": "integer"},
+        "zero": {".": "dot", "e": "exponent"},
+        "integer": {"0": "integer", "1": "integer", ".": "dot", "e": "exponent"},
+        "dot": {"0": "fraction", "1": "fraction"},
+        "fraction": {"0": "fraction", "1": "fraction", "e": "exponent"},
+        "exponent": {"+": "sign", "-": "sign", "0": "digits", "1": "digits"},
+        "sign": {"0": "digits", "1": "digits"},
+        "digits": {"0": "digits", "1": "digits"},
+    }
+
+    def __init__(self):
+        self.index = self.state = None
+        self.stack = []
+        self.remaining = self.MAX_CHARS
+        self.escaped = self.invalid = self.limited = False
+        self.hex_left = 0
+        self.literal = ""
+
+    def observe(self, event):
+        if self.invalid or self.limited:
+            return
+        kind = event.get("type")
+        index = event.get("index")
+        if kind in ("content_block_start", "content_block_stop", "message_stop"):
+            # Some streams end the final block directly with message_stop.
+            if self.index is not None and kind == "content_block_stop" and (type(index) is not int or index != self.index):
+                self.invalid = True
+            if self.state not in (None, "done"):
+                self.invalid = True
+            self.index = self.state = None
+            if kind == "content_block_start" and _object(event.get("content_block")).get("type") == "tool_use":
+                if type(index) is int and 0 <= index <= 0x7fffffff:
+                    self.index = index
+                else:
+                    self.invalid = True
+        elif kind == "content_block_delta":
+            delta = _object(event.get("delta"))
+            if delta.get("type") != "input_json_delta":
+                self.invalid = self.index is not None
+                return
+            part = delta.get("partial_json")
+            if type(index) is not int or index != self.index or not isinstance(part, str):
+                self.invalid = True
+                return
+            self.remaining -= len(part)
+            if self.remaining < 0:
+                self.limited = True
+                return
+            if self.state is None:
+                self.state = "root"
+            for char in part:
+                if not self._step(char):
+                    self.invalid = not self.limited
+                    return
+
+    def _step(self, char):
+        state = self.state
+        if state in ("key_string", "string"):
+            if self.hex_left:
+                self.hex_left -= 1
+                return char in "0123456789abcdefABCDEF"
+            if self.escaped:
+                self.escaped = False
+                self.hex_left = 4 if char == "u" else 0
+                return char in '"\\/bfnrtu'
+            if char == '"':
+                self.state = "colon" if state == "key_string" else "after"
+            self.escaped = char == "\\"
+            return char >= " "
+        if self.literal:
+            if char != self.literal[0]:
+                return False
+            self.literal = self.literal[1:]
+            return True
+        if state in self.NUMBERS:
+            symbol = "1" if "1" <= char <= "9" else "e" if char == "E" else char
+            transition = self.NUMBERS[state].get(symbol)
+            if transition:
+                self.state = transition
+                return True
+            if state not in ("integer", "zero", "fraction", "digits"):
+                return False
+            state = self.state = "after"
+        if char in " \t\n\r":
+            return True
+        if char in "}]" and state in ("after", "first_key", "first_value"):
+            if not self.stack or self.stack.pop() != char:
+                return False
+            self.state = "after" if self.stack else "done"
+        elif state == "after" and char == ",":
+            self.state = "key" if self.stack[-1] == "}" else "value"
+        elif state in ("key", "first_key") and char == '"':
+            self.state = "key_string"
+        elif state == "colon" and char == ":":
+            self.state = "value"
+        elif state in ("root", "value", "first_value"):
+            if state == "root" and char != "{":
+                return False
+            if char in "{[":
+                if len(self.stack) >= self.MAX_DEPTH:
+                    self.limited = True
+                    return False
+                self.stack.append("}" if char == "{" else "]")
+                self.state = "first_key" if char == "{" else "first_value"
+            elif char == '"':
+                self.state = "string"
+            elif char in "tfn":
+                self.literal = {"t": "rue", "f": "alse", "n": "ull"}[char]
+                self.state = "after"
+            elif char == "-" or "0" <= char <= "9":
+                self.state = "minus" if char == "-" else "zero" if char == "0" else "integer"
+            else:
+                return False
+        else:
+            return False
+        return True
+
+
 class Call:
     """Records only allowlisted response attributes and bounded counters; never a body."""
 
     def __init__(self, key, payload, budget, deadline, recipient=None, session=None, repeats=0, period=0, turn=None, sampling=None, asked=None,
                  retry_of=None):
+        self.trace = getattr(_LOCAL, "trace", None)
+        self.attempt_id = None
+        self.stream_invalid = False
+        self.tool_syntax = _ToolSyntax()
+        self.identity = {"request_id": self.trace.request_id} if self.trace else {}
         self.key = key
         self.payload = payload       # the rebuilt request: a retry's body is made from it (SPEC-104 C12.2)
         self.recipient = recipient or OPENROUTER_RECIPIENT
@@ -629,7 +808,7 @@ class Call:
         if len(self.raw) > PASSES_REQUEST_MAX_BYTES:
             raise Capped("size")
         self.request, self.upper = budget.reserve(len(self.raw), payload["max_tokens"], {
-            "request_bytes": len(self.raw), "temperature": (sampling or DEFAULT_SAMPLING)["temperature"], "thinking": payload["thinking"]["type"],
+            **self.identity, "request_bytes": len(self.raw), "temperature": (sampling or DEFAULT_SAMPLING)["temperature"], "thinking": payload["thinking"]["type"],
             "top_p": _dash((sampling or DEFAULT_SAMPLING)["top_p"]), "thinking_budget": _dash((sampling or DEFAULT_SAMPLING)["thinking_budget"]),
             "max_output": payload["max_tokens"], "asked": asked if asked is not None else payload["max_tokens"],     # SPEC-104 C7.7
             "repeats": repeats, "period": period, "retry_of": _dash(retry_of), **(turn or {})}, deadline=deadline)
@@ -653,23 +832,28 @@ class Call:
         """Reads, from a stream event the broker already relays, the reply's stop reason and the types of its blocks (and the first tool's name).
         Nothing of a block's text, thinking or input is read."""
         kind = event.get("type")
+        if kind == "error":
+            self.stream_invalid = True
         if kind == "content_block_start":
             block = _object(event.get("content_block"))
             name = {"text": "text", "thinking": "thinking", "redacted_thinking": "thinking", "tool_use": "tool_use"}.get(block.get("type"))
             if name is not None:
                 self.blocks[name] += 1
                 tool = block.get("name")
+                if name == "tool_use" and not isinstance(block.get("input"), dict):
+                    self.stream_invalid = True
                 if name == "tool_use" and self.first_tool is None:
-                    self.first_tool = tool if isinstance(tool, str) and TOOL_NAME.match(tool) else "other"
+                    self.first_tool = tool if tool in TOOL_NAMES else "other"
         elif kind == "message_delta":
             reason = _object(event.get("delta")).get("stop_reason")
             if reason is not None:
-                self.stop_reason = reason if isinstance(reason, str) and STOP_REASON.match(reason) else "other"
+                self.stop_reason = reason if reason in STOP_REASONS else "other"
 
     def open(self):
         # A resend shares the reservation, not the first response's 429.
         # Until this attempt receives a status its charge is unknown.
         self.status = None
+        self.attempt_id = str(uuid.uuid4())
         try:
             connection, response = _request(self)
         except DeadlineExpired:
@@ -678,10 +862,16 @@ class Call:
             self.skipped = True
             raise
         self.status = response.status
+        if self.trace and self.status != 200:
+            self.trace.finish("refused" if 400 <= self.status < 500 else "failed", "http_status")
         return connection, response
 
     def observe(self, value):
         row = _object(value)
+        try:
+            self.tool_syntax.observe(row)
+        except Exception:
+            self.tool_syntax.limited = True  # A diagnostic failure cannot break a worker stream.
         for holder in (row, _object(row.get("message"))):
             claimed = holder.get("provider")
             if claimed is not None and self.recipient["upstream_pin"]:   # the upstream is judged only where the route pins it
@@ -722,7 +912,7 @@ class Call:
         if self.skipped or self.status == 401 or (not self.recipient["upstream_pin"] and self.status is not None and self.status != 200):
             cost = 0.
         self.budget.settle(self.upper, cost)
-        _record("outcome", request=self.request, status=self.status, provider=self.provider, cost_usd=cost,
+        _record("outcome", request=self.request, **self.identity, status=self.status, provider=self.provider, cost_usd=cost,
                 **({"skipped": True} if self.skipped else {}),
                 allowance_usd=_number(self.allowance),
                 charged_upper_usd=(self.upper if cost is None else cost), reserved_usd=self.upper,
@@ -821,6 +1011,11 @@ class Handler(BaseHTTPRequestHandler):
             self.current.delivered = "ok" if ok else "closed"
 
     def _reply(self, status, reason, record=True, kind="api_error", retry_after=None):
+        if getattr(self, "trace", None) and not self.trace.count:
+            if reason in ("budget", "requests", "share", "repeat", "size", "key_refused", "provider_refused", "provider_allowance"):
+                self.trace.finish("refused", reason)
+            elif reason == "timeout":
+                self.trace.finish("timeout", "timeout")
         if record:
             _record("denied", reason=reason, status=status)
         if self.wire is not None:
@@ -838,6 +1033,8 @@ class Handler(BaseHTTPRequestHandler):
             stopped = self.server.budget.stop(reason)
             if not self.server.announced:
                 self.server.announced = True
+                if "tool" in facts and facts["tool"] not in TOOL_NAMES:
+                    facts["tool"] = "other"
                 _record("stop", reason=stopped, **(facts if stopped == reason else {}))
             _record("denied", reason=stopped, status=400, permanent=True)
             return stopped
@@ -848,6 +1045,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._reply(429, reason, record=False)             # its denied row was written under the budget's lock
 
     def do_POST(self):
+        trace = self.trace = _LOCAL.trace = _Generation()
+        try:
+            trace.emit("provider_requested")
+            return self._generate()
+        finally:
+            del _LOCAL.trace
+            trace.close()
+
+    def _generate(self):
         if self.server.budget.closed:
             return
         if self.path != "/v1/messages":
@@ -954,6 +1160,20 @@ class Handler(BaseHTTPRequestHandler):
                     began = time.monotonic()
                     lines, failure = self._hold(response, call)
                     call.held = round(time.monotonic() - began, 1)
+                    if isinstance(failure, (DeadlineExpired, TimeoutError)):
+                        self.trace.finish("timeout", "timeout")
+                    elif failure is not None or call.stream_invalid:
+                        self.trace.finish("failed", "stream_invalid")
+                    elif not call.complete or call.stop_reason in ("max_tokens", "model_context_window_exceeded"):
+                        self.trace.finish("cut", "stream_cut")
+                    elif call.stop_reason == "refusal":
+                        self.trace.finish("refused", "provider_refused")
+                    elif call.tool_syntax.invalid:
+                        self.trace.finish("failed", "stream_invalid")
+                    elif call.tool_syntax.limited:
+                        self.trace.finish("unknown", "unknown")
+                    else:
+                        self.trace.finish("ok")
                 connection.close()
                 connection = None
                 if call.stop_reason != "max_tokens":        # C12.1: a reply that ended `max_tokens` is never written, a broken stream too
@@ -970,8 +1190,13 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 calls.append(retry)
         except DeadlineExpired:
+            self.trace.finish("timeout", "timeout")
             return self._reply(408, "timeout", record=False)
-        except (OSError, ValueError, RuntimeError, http.client.HTTPException):
+        except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
+            if isinstance(error, TimeoutError):
+                self.trace.finish("timeout", "timeout")
+            else:
+                self.trace.finish("failed", "transport")
             return self._reply(502, "upstream", record=False)
         finally:
             if connection is not None:
@@ -992,6 +1217,8 @@ class Handler(BaseHTTPRequestHandler):
             if not ok:
                 break
         call.delivered = "ok" if ok else "closed"
+        if not ok:
+            self.trace.finish("cancelled", "worker_closed")
         if failure is not None:
             if str(failure) == "provider":
                 _record("denied", reason="provider", status=502)

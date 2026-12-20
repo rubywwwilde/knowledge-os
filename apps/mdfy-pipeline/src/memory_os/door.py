@@ -6,7 +6,7 @@ import os
 import re
 from collections import Counter, deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +15,7 @@ from threading import Condition, Event, Thread
 from time import monotonic
 from uuid import UUID, uuid7
 
-from . import door_steps
+from . import door_steps, vision_trace
 from .converters import docling_route, granite_route
 from .door_source import (TAKE_MEDIA_SECONDS, MediaHashLane, SourceRefusal, check_document_source,
                           check_media_source, hash_source)
@@ -109,6 +109,7 @@ class Submission:
     refusal: tuple[int, str] | None = None
     receipt: dict | None = None
     names: tuple[str, ...] | None = None   # SPEC-113: None leaves the item's kept list as it is, a list replaces it at the commit
+    enqueued_at: str = field(default_factory=timestamp, compare=False, repr=False)
 
 
 @dataclass
@@ -119,6 +120,7 @@ class Restart:
     event: int | None = None
     step: str = "full"  # "describe" keeps the stored transcript and runs the description alone
     names: tuple[str, ...] | None = None   # SPEC-113, as `Submission.names`
+    enqueued_at: str = field(default_factory=timestamp, compare=False, repr=False)
 
 
 # The keys the host's relay writes itself: a fact that carries one would be dropped with its whole line (SPEC-090).
@@ -1268,7 +1270,8 @@ class Door:
         else:
             try:
                 self._inject(item, step)
-                result = self._execute(item, step, unit, trace, started, deadline, media)
+                with vision_trace.unit(trace):
+                    result = self._execute(item, step, unit, trace, started, deadline, media)
             except Exception as error:
                 # A unit fails alone: whatever a step raised ends this unit, and the worker goes on.
                 trace(10, "UNIT_FAILED", stage=step, reason="unexpected", error_class=_class(error))

@@ -42,6 +42,7 @@ Tools take IDs, never names. Names may repeat; an ID identifies exactly one obje
 | `trash` | `id` | The object, marked as in the trash |
 | `restore` | `id` | The object, back from the trash |
 | `read_file` | `id` of a file | The file as JSON, then the bytes of its current version: as text, a picture or an embedded resource (below) |
+| `workspace_health` | `{}` | Active workspace, observation time and read ID, services, queue summaries, model checks, free space and backup evidence |
 | `processing` | `fileIds` and/or `contentIds`: 1 to 200 IDs in all | `pipeline`, and per version its `state`, `final`, `note` and `stages`; `notHeld` (below) |
 | `read_note` | `fileId` or `contentId`; optional `offset`, `maxBytes`, `noteContentId` | The answer as JSON, then one page of the pipeline's note as text (below) |
 | `search` | `query`; optional `limit`, `unitsPerNote`, `versions`, `filters` | `search`, `index`, `engines`, and the best `notes`, each with its best passages (below) |
@@ -77,6 +78,60 @@ Unlike the other tools, `read_file` has no `structuredContent`: when a result ha
 A file that is gone from its folder reads too: its bytes stay in the blob store. A file in the trash gives no bytes: `read_file` refuses it (`isError: true`), names it as in the trash and points to `restore`; once restored, it reads as before. `read_file` refuses an object that isn't a file, a file over 10 MB, that is 10,000,000 bytes (the owner downloads it from the file's page), and a file whose bytes the server doesn't have. At that size the answer, with the bytes as base64, stays under 16 MiB, which is what Claude Code is said to read of one answer. The server reads at most two files from the blob store at once, since each read takes the whole file into memory. `read_file` reads only, and nothing the file brings is run.
 
 `read_file` isn't in the toolkit with the other tools (`apps/server/src/ReadFile.ts`): a toolkit tool answers with JSON only, so this one is registered on the MCP server directly, with the same strict input and hints.
+
+## Workspace health
+
+Use `workspace_health` with `{}` on this workspace's MCP address. It has
+the same fields as `health` on the local `GET /configuration/models` response.
+The Models page refreshes on demand. A read never starts work, contacts a
+model or attempts recovery. A caller correlates `operationId` (also the HTTP
+`X-Operation-Id`) with `WORKSPACE_HEALTH_READ` by workspace and
+`operation_id`. The event reports `channel` (`http` or `mcp`), `completeness`
+and the first gap's safe `reason`. Check individual fields even on a partial
+read. `observedAt` is UTC at the end of sampling. Services are sampled during
+the read, without a cross-service transaction.
+
+- `services` reports the pipeline and search supervisors separately from
+  activity and the graph's run slot. A stalled status read timed out after
+  1.5 seconds. It does not establish whether the child has stopped working.
+  Search activity counts requests for search and answers. Pending vectors
+  are the search child's status count, which has no queue-age field.
+  `latestError` combines the observed supervisor history, handoff, failed
+  current steps, search requests, note delivery, status errors and last
+  graph run. No error observed is a statement about these sources only.
+- `queues` gives waiting counts and the longest wait in milliseconds for
+  dispatch, submission, restart, conversion, description and index delivery.
+  Unknown counts are null with a reason. A null wait with zero waiting items
+  means no wait applies. `groups` separates attempts by state and reason,
+  including running and terminal steps excluded from waiting counts.
+  Attempts count dispatches or unreleased starts for that step and epoch.
+  Eligibility means due under the worker's current policy. Retry delays
+  give the earliest next retry in a group. Waits round down, delays round
+  up, to whole milliseconds. The worker uses the time a stage became due
+  and the hold last observed by the worker. Reading cannot probe weights
+  or release a hold. An unreconciled index queue is unknown.
+- `models` reports checked roles and permitted model names. The configuration
+  check has no model revision field, so `version` is null with
+  `versionReason: "not_reported"`. The configuration schema version and
+  model name do not establish the deployed revision. A changed file or
+  supervisor generation marks the previous check stale.
+- `storage` uses filesystem bytes available to this process per role. Several
+  roles may use the same volume. `backup` reads the private per-setup
+  verification receipt published in the selected backup directory after
+  a successful snapshot. It checks the profile and setup binding, workspace,
+  manifest digest, mandatory inventory and timestamp. `verifiedAt` is the
+  completion time and `ageMs` measures age since `capturedAt`. Older copies
+  without a receipt give no verification time. The receipt neither replaces
+  the saved CLI result nor tests current restorability. Freshness stays
+  unknown with `no_policy` regardless of a single restore's age limit.
+- Bounds per read include one authenticated 32 KiB response per ready
+  child, 128 groups per queue source, 100,000 host entries, 100,000
+  pending index entries, 10,000 pending or failed worker steps with a
+  200 ms iteration budget, the existing 1 MiB configuration digest limit,
+  64 checked roles and at most eight backup locations. Each receipt is
+  limited to 4 KiB and its manifest to 4 MiB. An incomplete observation
+  never reports a sampled prefix as the full queue. No paths, raw worker
+  rows, private inventory or credentials are returned.
 
 ## The pipeline's processing and notes
 

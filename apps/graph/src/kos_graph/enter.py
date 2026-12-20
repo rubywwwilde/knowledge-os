@@ -513,6 +513,9 @@ def _enter_batch(S: Session, bn: int, b: Batch) -> dict:
         emptied.after_withdrawal(S, b, batch_id, gone, supported)
     S.bump("batches")
     delta = {k: S.counts[k] - before[k] for k in S.counts if S.counts[k] != before[k]}
+    for result in results:
+        log.event(7, "enter", "GRAPH_ASSERTION_RESULT", **log.assertion_identity(result["key"]), batch=bn, claim=result["claim"], key=log.short(result["key"]),
+                  lake_id=log.holder(result["assertion"]), outcome=result["outcome"], action=result["detail"] or "-")
     log.event(8, "enter", "BATCH_DONE", batch=bn, **delta)
     return {"batch": bn, "refs": {**refs, **used}, "withdrawal": withdrawal, "claims": results}
 

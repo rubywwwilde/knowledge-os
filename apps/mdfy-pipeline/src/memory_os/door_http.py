@@ -15,6 +15,7 @@ from uuid import uuid7
 
 from .door import Door, DoorError
 from .door import _ref as validate_ref
+from .door_health import summary
 from .routes import HINTS
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,7 @@ _ROUTES = (
     ("read", "GET", re.compile(r"/v1/notes/([^/]+)")),
     ("again", "POST", re.compile(r"/v1/notes/([^/]+)/again")),
     ("changes", "GET", re.compile(r"/v1/changes")),
+    ("health", "GET", re.compile(r"/v1/health")),
     ("status", "GET", re.compile(r"/v1/status")),
     ("items", "GET", re.compile(r"/v1/items")),
     ("lookup", "POST", re.compile(r"/v1/items/lookup")),
@@ -34,7 +36,7 @@ _ROUTES = (
     ("log", "GET", re.compile(r"/v1/notes/([^/]+)/log")),
 )
 # Routes that only read: a request for one may carry `X-Log: failures`, and then writes no log line unless it fails.
-_READ_ONLY = frozenset({"read", "changes", "status", "items", "lookup", "queue", "log"})
+_READ_ONLY = frozenset({"read", "changes", "health", "status", "items", "lookup", "queue", "log"})
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
@@ -402,6 +404,8 @@ class DoorHandler(BaseHTTPRequestHandler):
             return door.changes(cursor, limit, fields.get("item"), operation,
                                 include_fragment_metadata=_include_fragment_metadata(fields))
         self._query(query, set())
+        if route == "health":
+            return summary(door)
         return door.status(operation)
 
     def _respond(self, status: int, operation: str, fields: dict):

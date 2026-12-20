@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import json
 import os
 import signal
-import uuid
 from pathlib import Path
 
 from kos_graph import log, registry as registry_mod, retype as retype_mod
@@ -477,11 +475,7 @@ def _check_stop(params):
 
 
 def _trace_item(item, block, stage, reason, run=None):
-    # A real holder ID is a UUID. Never log arbitrary text from a malformed ID.
-    try:
-        holder = str(uuid.UUID(item.file_id))
-    except ValueError:
-        holder = hashlib.sha256(item.file_id.encode()).hexdigest()
+    holder = log.holder(item.file_id)
     fetched = item.fetched
     log.event(8, "extract", block, stage=stage, content_id=item.content_id, lake_id=holder,
               note_sha256=(fetched.note_content_id or "-").split(":")[-1] if fetched else "-",
@@ -576,7 +570,7 @@ def _one(run, params, item, today, enter_batches, again):
         item.skip = "version_changed"
     if item.skip:
         f = item.fetched
-        return run_mod.record_skip(params, content_id=item.content_id, reason=item.skip,
+        return run_mod.record_skip(params, content_id=item.content_id, reason=item.skip, file=item.file_id,
                                    note_content_id=f.note_content_id if f else None, epoch=f.epoch if f else None)
     f = item.fetched
     outcome = run_mod.process_note(params, content_id=item.content_id, note=f.data, epoch=f.epoch if f.epoch is not None else 0, file=item.file_id,

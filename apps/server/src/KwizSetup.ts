@@ -367,7 +367,8 @@ const provision = Effect.fnUntraced(function*(env: NodeJS.ProcessEnv, step: Step
   if (state.stage !== "ready") progress.save("ready")
   step("conversion", "validate")
   const worker = conversion(profile, state.id, enabled, () => requireMatch(plan.check(profile.inputs[0]) === undefined))
-  return Object.assign(plan.check, { worker, setupId: state.id })
+  const backupRoots = profile.backups.map((path) => ({ path, identity: plan.binding.roots.find((entry) => entry.path === path)!.id, profileHash: plan.binding.hash }))
+  return Object.assign(plan.check, { worker, setupId: state.id, backupRoots })
 })
 
 // Only enumerated decisions and validated IDs reach stderr. Collapse failed

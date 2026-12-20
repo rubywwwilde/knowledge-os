@@ -61,8 +61,13 @@ def idle_state(ledger):
                                 idle_bound=runner.idle_bound_for(2001), check=lambda: (0, 0, ""))
     for row in ledger.rows():
         state.receive_broker(row)
-    assert state.no_progress and events[-1][0] == "no_progress"
-    assert events[-1][1]["idle"] == 120
+    # The final dispatch follows the reservation that tripped the idle bound.
+    decisions = [(name, fields) for name, fields in events if not name.startswith("provider_")]
+    assert state.no_progress and decisions[-1][0] == "no_progress"
+    assert decisions[-1][1]["idle"] == 120
+    dispatched = [f for name, f in events if name == "provider_dispatched"]
+    assert len(dispatched) == len({f["attempt_id"] for f in dispatched}) == 120
+    assert [f["request"] for f in dispatched] == list(range(1, 121))
     return state, events
 
 

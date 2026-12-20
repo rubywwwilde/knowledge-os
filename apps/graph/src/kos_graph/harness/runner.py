@@ -26,6 +26,7 @@ from hashlib import sha256
 from io import BytesIO
 
 from kos_graph.harness import pins
+from kos_graph.harness.broker import CAUSES
 from kos_graph.harness.inputs import bundle_digest
 from kos_graph.harness.sampling import Sampling
 
@@ -555,6 +556,57 @@ def strict_object(raw):
     return decoded
 
 
+_UUID = r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"
+_REASONS = ("preflight", "budget", "requests", "share", "size", "repeat", "key_refused", "provider_refused",
+            "provider_allowance", "timeout", "http_status", "stream_invalid", "stream_cut", "worker_closed", "transport", "unknown")
+
+
+def _provider_fields(row):
+    """Validate the broker's separate observation channel before logging any of it."""
+    event = row.get("event")
+    if not _safe(row.get("request_id"), _UUID):
+        return None
+    keys = {"event", "request_id"}
+    if event in ("provider_dispatched", "provider_finished"):
+        keys.update(("request", "attempt_id"))
+        if not _int(row.get("request"), 100_000) or not _safe(row.get("attempt_id"), _UUID):
+            return None
+    if event == "provider_dispatched":
+        keys.add("attempt_kind")
+        if row.get("attempt_kind") == "retry":
+            keys.add("parent_attempt_id")
+            if not _safe(row.get("parent_attempt_id"), _UUID):
+                return None
+        elif row.get("attempt_kind") != "initial":
+            return None
+    elif event in ("provider_finished", "provider_closed"):
+        keys.add("provider_outcome")
+        outcome = row.get("provider_outcome")
+        if outcome not in ("ok", "refused", "failed", "timeout", "cancelled", "cut", "unknown"):
+            return None
+        if outcome != "ok":
+            keys.add("provider_reason")
+            if row.get("provider_reason") not in _REASONS:
+                return None
+        if event == "provider_closed":
+            keys.add("dispatch_count")
+            if _int(row.get("dispatch_count"), 4) is None:
+                return None
+            if outcome == "ok":
+                keys.add("winner_id")
+                if not _safe(row.get("winner_id"), _UUID):
+                    return None
+        elif "http_status" in row:
+            keys.add("http_status")
+            if (_int(row["http_status"], 599) or 0) < 100:
+                return None
+    elif event != "provider_requested":
+        return None
+    if set(row) != keys:
+        return None
+    return {k: v for k, v in row.items() if k != "event"}
+
+
 class AttemptState:
     """What the event lines of one attempt came to. `receive_worker` and `receive_broker` take parsed lines; `result` is the end."""
 
@@ -565,6 +617,7 @@ class AttemptState:
         self.idle_bound = idle_bound
         self.check = check
         self.clock = clock or time.monotonic
+        self.provider_rows = 0
         self.forwarded = 0                # `request` rows seen: the requests the broker forwarded
         self.idle = 0                     # forwarded since the check that last saw progress, or since the start
         self.idle_max = 0
@@ -709,6 +762,19 @@ class AttemptState:
     def receive_broker(self, row: dict) -> None:
         kind = row.get("event")
         n = _int(row.get("request"), 100_000)
+        if isinstance(kind, str) and kind.startswith("provider_"):
+            self.provider_rows += 1
+            if self.provider_rows <= MAX_PASS_LINES:
+                fields = _provider_fields(row)
+                if fields is None:
+                    self.emit("provider_gap", reason="malformed")
+                else:
+                    self.emit(kind, **fields)
+            elif self.provider_rows == MAX_PASS_LINES + 1:
+                self.emit("provider_gap", reason="overflow")
+            return
+        request_id = _safe(row.get("request_id"), _UUID)
+        identity = {"request_id": request_id} if request_id else {}
         if kind == "ready":
             self.ready = True
         elif kind == "closed":
@@ -739,7 +805,12 @@ class AttemptState:
                      "tokens_in": None, "tokens_out": None, "cost": None, "allowance": None,
                      "charged": _number(row.get("charged_upper_usd"), 10) or 0.0}
             self.requests[n] = entry
-            self.emit("model_request", **{k: entry[k] for k in ("n", "repeats", "period", "write_repeats_seen", "bytes", "tool", "calls", "sig", "idle", "temperature", "thinking",
+            # A legacy or malformed row cannot witness a linked reservation.
+            # Never attribute the ledger's numeric fallback to the provider.
+            reserved = _number(row.get("charged_upper_usd"), 10)
+            if request_id and reserved is not None:
+                identity["reserved"] = reserved
+            self.emit("model_request", **identity, **{k: entry[k] for k in ("n", "repeats", "period", "write_repeats_seen", "bytes", "tool", "calls", "sig", "idle", "temperature", "thinking",
                                                                   "top_p", "thinking_budget", "max_output", "asked", "retry_of")})
             self._watch()
         elif kind == "outcome" and n in self.requests and n not in self.settled:
@@ -787,7 +858,7 @@ class AttemptState:
                          text_blocks=_int(row.get("text_blocks"), 100_000), thinking_blocks=_int(row.get("thinking_blocks"), 100_000),
                          tool_blocks=_int(row.get("tool_blocks"), 100_000), reasoning_tokens=_int(row.get("reasoning_tokens"), 2_000_000),
                          reply_tool=None if not isinstance(tool, str) or tool == "-" else (tool if TOOL_NAME.match(tool) else "other"))
-            self.emit("model_outcome", **{k: entry[k] for k in ("n", "status", "provider", "tokens_in", "tokens_out", "cost", "allowance", "charged",
+            self.emit("model_outcome", **identity, **{k: entry[k] for k in ("n", "status", "provider", "tokens_in", "tokens_out", "cost", "allowance", "charged",
                                                                  "finish", "text_blocks", "thinking_blocks", "tool_blocks", "reasoning_tokens", "withheld", "delivered", "held_seconds")},
                       tool=entry["reply_tool"])
         elif kind == "stop" and not self.no_progress:
@@ -822,7 +893,7 @@ class AttemptState:
                 if self.latched is None:
                     self.latched = reason
                     cause = row.get("cause")
-                    self.latched_cause = cause if isinstance(cause, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,29}", cause) else "-"
+                    self.latched_cause = cause if isinstance(cause, str) and cause in CAUSES else "-"
                 if reason == "provider_refused":
                     self.provider_denied = True
                 elif reason == "provider_allowance":
@@ -838,7 +909,7 @@ class AttemptState:
                 self.refused_logged.add(kind)
                 cause = row.get("cause")
                 self.emit("refused", reason=kind[0], status=kind[1], permanent=kind[2],
-                          cause=cause if isinstance(cause, str) and re.fullmatch(r"[a-z][a-z0-9_.:-]{0,63}", cause) else "-")
+                          cause=cause if isinstance(cause, str) and cause in CAUSES else "-")
 
     def _watch(self) -> None:
         """SPEC-104 C3: after a `request` row, the answer-state check when 10 s have passed since the last began, or at once when `idle` has reached the

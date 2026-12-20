@@ -29,6 +29,8 @@ import { Reads } from "@knowledge-os/lake/queries"
 // tested on a pipeline of their own in McpPipeline.test.ts, and `search` in McpSearch.test.ts.
 const idlePipeline = Layer.mock(PipelineView)({
   availability: Effect.succeed({ state: "ready" }),
+  health: Effect.succeed({ availability: { state: "ready" }, serverStartedAt: "2026-01-01T00:00:00Z",
+    workerStartedAt: null, starts: 1, events: [] }),
   states: (versions) => Effect.succeed({
     availability: { state: "ready" },
     versions: versions.map((version) => ({ contentId: version.contentId, handOff: { kind: "unknown_version" } }))
@@ -241,7 +243,7 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Sc
 
 // Which tools only read, which only add, and which change nothing more when
 // repeated. The rest overwrite or remove.
-const readTools = ["get_object", "list_objects", "list_types", "get_properties", "read_file", "processing", "read_note", "search", "read_citation"]
+const readTools = ["workspace_health", "get_object", "list_objects", "list_types", "get_properties", "read_file", "processing", "read_note", "search", "read_citation"]
 // `answer` (SPEC-091) reads too, but each call writes anew and spends, and the passages may go to a cloud model.
 const answerTool = "answer"
 const addingTools = ["create_object", "create_type", "create_property", "add_property", "add_value", "restore"]
@@ -282,6 +284,20 @@ describe("MCP endpoint", () => {
         assert.strictEqual(tool.annotations.destructiveHint, ![...readTools, answerTool, ...addingTools, ...inboxReadTools, ...inboxDecisionTools].includes(tool.name), tool.name)
         assert.strictEqual(tool.annotations.idempotentHint, [...repeatableTools, ...inboxReadTools].includes(tool.name), tool.name)
       }
+    })), 60_000)
+
+  it.live("reads workspace health without allowing workspace selection", () =>
+    live(Effect.gen(function*() {
+      const { copy } = yield* server
+      const mcp = yield* connect(copy.context)
+      const read = mcp.call(Schema.Struct({ workspace: Schema.String, operationId: Schema.String,
+        backup: Schema.Struct({ freshnessReason: Schema.String }) }))
+      const first = yield* read("workspace_health", {})
+      assert.equal(first.backup.freshnessReason, "no_policy")
+      yield* mcp.invalid("workspace_health", { workspace: "another" })
+      const next = yield* read("workspace_health", {})
+      assert.notEqual(next.operationId, first.operationId)
+      assert.equal(next.workspace, first.workspace)
     })), 60_000)
 
   it.live("shows an agent's changes in the browser and the browser's in MCP reads, recording the agent", () =>

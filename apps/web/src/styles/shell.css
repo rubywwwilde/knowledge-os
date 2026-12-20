@@ -2174,6 +2174,52 @@
     }
   }
 
+  /* Only Models mounts this disclosure. The existing sidebar becomes the
+     top pane, with its workspace switcher always available. */
+  /* Ignore the Portal wrapper so it never adds a flex gap on desktop. */
+  .kos-workspace > div:has(> .kos-models-menu) {
+    display: contents;
+  }
+  .kos-models-menu {
+    display: none;
+  }
+  @media (max-width: 700px) {
+    .kos-shell:has(.kos-models-menu) {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+      min-height: 0;
+    }
+    .kos-side:has(.kos-models-menu) {
+      padding: 6px 10px;
+      max-height: 65dvh;
+    }
+    .kos-side:has(.kos-models-menu) .kos-workspace {
+      height: 40px;
+      flex: none;
+    }
+    .kos-side:has(.kos-models-menu) .kos-ws-trigger,
+    .kos-side:has(.kos-models-menu) .kos-item {
+      height: 40px;
+    }
+    .kos-models-menu {
+      display: inline-flex;
+      gap: 6px;
+      align-items: center;
+      padding: 0 10px;
+      height: 40px;
+      border-radius: 8px;
+      background: var(--side-selected);
+      font-size: var(--text-s);
+      font-weight: 500;
+    }
+    .kos-side:has(.kos-models-menu[aria-expanded="false"]) > :not(.kos-workspace) {
+      display: none;
+    }
+    .kos-side:has(.kos-models-menu[aria-expanded="true"]) .kos-side-scroll {
+      flex: auto;
+    }
+  }
+
   /* The search page (src/searchPage.tsx): the field and its button, then the answer grouped by
      note. Text wraps anywhere, so a narrow window never scrolls the page sideways. */
   .kos-ask {

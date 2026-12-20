@@ -342,6 +342,29 @@ describe("the relay of the child's log", () => {
   const classify = graphFields(models)
   const accepted = (key: string, value: string) => classify(key, value) !== rejected
 
+  it("relays only typed graph observations with their own request and attempt", async () => {
+    const head = (block: string) => `2027-02-01 10:00:00,000 [IMP:7][model][${block}] run_id=${id(2)} operation_id=${id(1)} run=${id(3)}`
+    const call = `request_id=${id(4)} provider_stage=graph_direct stage=second_look attempt=4 stage_attempt=1`
+    const attempt = `attempt_id=${id(5)}`
+    const lines = [
+      `${head("PROVIDER_REQUESTED")} ${call}`,
+      `${head("PROVIDER_DISPATCHED")} ${call} ${attempt} attempt_kind=initial`,
+      `${head("PROVIDER_FINISHED")} ${call} ${attempt} http_status=200 provider_outcome=cut provider_reason=stream_cut`,
+      `${head("PROVIDER_CLOSED")} ${call} dispatch_count=1 provider_outcome=cut provider_reason=stream_cut`,
+      `${head("GRAPH_ASSERTION_RESULT")} batch=0 claim=1 key=0123456789abcdef outcome=recorded action=written lake_id=${id(6)} assertion_sha256=${"f".repeat(64)}`,
+      ...["unexpected=1", "attempt_id=1", "provider_reason=private_marker", "host=private_marker", "provider_outcome=ok,ok"].map(
+        (bad) => `${head("PROVIDER_FINISHED")} ${call} ${bad}`
+      )
+    ]
+    const world = await open({ scenario: { stderr: lines }, relayEveryMs: 0 })
+    await world.start(id(1))
+    await ended(world)
+    expect(blocks("RELAY_DROPPED").reduce((sum, record) => sum + (record["dropped_lines"] as number), 0)).toBe(5)
+    expect(blocks("PROVIDER_FINISHED")).toMatchObject([{ operation_id: id(1), request_id: id(4), attempt_id: id(5), http_status: 200, provider_outcome: "cut" }])
+    expect(blocks("GRAPH_ASSERTION_RESULT")).toMatchObject([{ batch: 0, claim: 1, lake_id: id(6), assertion_sha256: "f".repeat(64) }])
+    expect(JSON.stringify(records)).not.toContain("private_marker")
+  })
+
   it("relays the fields and the reasons of a cut pass (SPEC-096 Amendment (b)): counts as numbers, the two reasons as codes, no part's content", () => {
     for (const [key, value] of [["cut", "1"], ["parts", "3"], ["parts_dropped", "1"], ["tokens_out_max", "16384"]] as const) {
       expect(classify(key, value)).toBe(Number(value))

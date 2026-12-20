@@ -1,6 +1,9 @@
 """Full staged process, with a test Lake, real note reader and in-memory transport."""
 
+import hashlib
 import json
+
+from harness_support import events
 
 from extraction_support import obj, value
 from kos_graph.store import Store
@@ -30,6 +33,18 @@ def test_speech_link_is_bound_to_one_holder_and_exact_bytes(stand, scripted, cap
         claims = db.q("SELECT * FROM asrt_assertions WHERE relation_key='role'")
         assert len(claims) == 1
         assertion = claims[0]
+        holders = {r["file_id"] for r in events(log, "GRAPH_HOLDER_OBSERVED")}
+        assert holders == {hashlib.sha256(file.encode()).hexdigest() for file in lake.files}
+        selected, = events(log, "NOTE_RUN_STARTED")
+        assert selected["file_id"] == hashlib.sha256(b"S1").hexdigest()
+        decisions = events(log, "GRAPH_CLAIM_DECISION")
+        assert [int(r["original_claim"]) for r in decisions] == list(range(len(decisions)))
+        results = events(log, "GRAPH_ASSERTION_RESULT")
+        assert [d["claim"] for d in decisions if d["action"] == "offered"] == [r["claim"] for r in results]
+        digest = hashlib.sha256(assertion["key"].encode()).hexdigest()
+        bound, = [row for row in events(log, "CLAIM_BOUND") if row["assertion_sha256"] == digest]
+        assert results[int(bound["claim"])]["assertion_sha256"] == digest
+        assert selected["run"] == bound["run"] and bound["file_id"] == selected["file_id"]
         rec = json.loads(db.one("SELECT draft_json FROM draft_drafts")["draft_json"])["claimEvidence"]
         ev = next(f["evidence"] for f in rec["facts"] if f["key"] == assertion["key"])
         note = READER.read_speech_note(NOTES["call.md"])

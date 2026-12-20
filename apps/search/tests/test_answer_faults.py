@@ -68,7 +68,8 @@ def test_one_bad_reply_fails_its_own_answer_only_and_the_next_is_asked(make, cap
     second = rig.ask(query=ASK)["answer"]
     err = capfd.readouterr().err
     assert second["state"] == "answered" and rig.answerer.job.state == "ready" and rig.answerer.job.faults_in_row == 0
-    assert "ANSWER_JOB_FAILED" not in err and "ANSWER_JOB_UNAVAILABLE" not in err and err.count("purpose=query") == 2
+    assert "ANSWER_JOB_FAILED" not in err and "ANSWER_JOB_UNAVAILABLE" not in err
+    assert sum("[PROVIDER_CALL]" in line and "purpose=query" in line for line in err.splitlines()) == 2
 
 
 def test_three_bad_replies_in_a_row_hold_the_job_and_the_fourth_question_is_not_asked(make, capfd):

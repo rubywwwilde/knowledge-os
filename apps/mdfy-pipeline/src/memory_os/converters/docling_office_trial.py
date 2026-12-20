@@ -1478,7 +1478,7 @@ def _local_visual_endpoint(endpoint):
 
 
 def read_office_slots(admission, kind, roles, digest, verify, event, default=False):
-    from .. import pptx_reader, sheet_reader
+    from .. import pptx_reader, sheet_reader, vision_trace
 
     # The loopback-relay hold belongs to a trial-listed digest; the default route sends a picture only where the
     # page job's egress rules let it go (SPEC-090).
@@ -1550,9 +1550,10 @@ def read_office_slots(admission, kind, roles, digest, verify, event, default=Fal
                 provider=roles.page_role.provider,
             )
             verify()
-            result = visual_input.read_visual(
-                unit, ordinal, picture, native_text, session, trace, **options
-            )
+            with vision_trace.slot(choice):
+                result = visual_input.read_visual(
+                    unit, ordinal, picture, native_text, session, trace, **options
+                )
             record["outcome"] = getattr(result, "reason", "read")
             ledger.append(record)
             return result

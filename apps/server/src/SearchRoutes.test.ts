@@ -127,7 +127,7 @@ const harness = Effect.fnUntraced(function*(search: Fake, env: Record<string, st
           if (text === "") continue
           try {
             const record = JSON.parse(text)
-            if (record.function === "Citation" || record.function === "McpSearch" || record.function === "SearchRoutes" || record.function === "McpAnswer") lines.push(record)
+            if (record.preview_operation_id || record.function === "Citation" || record.function === "McpSearch" || record.function === "SearchRoutes" || record.function === "McpAnswer") lines.push(record)
           } catch {
             // Not one of ours.
           }
@@ -523,6 +523,45 @@ describe("the tool's contract does not move", () => {
 // ---- The answer (SPEC-091) ---------------------------------------------------------------------------------------------
 
 describe("the answer: the tool and POST /notes/answer", () => {
+  it.live("ties a cancelled upload to a tab attempt before any body or reference can be read", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness(fake())
+      const controller = new AbortController()
+      const attempt = "abcdef01-2222-4333-8444-555555555555"
+      const body = new ReadableStream<Uint8Array>({
+        pull() { controller.abort() }
+      }, { highWaterMark: 0 })
+      const options = {
+        method: "POST", signal: controller.signal, duplex: "half" as const, body,
+        headers: { host: "127.0.0.1:8100", "content-type": "application/json", "x-citation-attempt": attempt }
+      }
+      yield* Effect.promise(() => h.handler(new Request("http://127.0.0.1/notes/citation", options)))
+      assert.deepStrictEqual(h.lines.map(line => line.block), ["CITATION_REQUESTED", "CITATION_CANCELLED"])
+      assert.deepInclude(h.lines[1], { client_attempt_id: attempt, operation_id: h.lines[0]!.operation_id,
+        reason: "cancelled", channel: "http" })
+      assert.notProperty(h.lines[1], "answer_operation_id")
+    })), 10_000)
+
+  it.live("traces pre-decode refusals without disclosing the request or consulting its reference", () =>
+    live(Effect.gen(function*() {
+      const h = yield* harness(fake())
+      const path = "/notes/citation"
+      const input = "private-marker"
+      for (const [request, reason] of [
+        [{ path, raw: input, contentType: "text/plain" }, "wrong_content_type"],
+        [{ path, raw: input }, "malformed_json"],
+        [{ path, body: { reference: input } }, "invalid_request"]
+      ] as const) {
+        const result = yield* h.route(request)
+        const id = result.headers.get("x-operation-id")
+        assert.equal(result.json.operationId, id)
+        const events = h.lines.filter(row => row.operation_id === id)
+        assert.deepEqual(events.map(row => row.block), ["CITATION_REQUESTED", "CITATION_REJECTED"])
+        assert.deepInclude(events[1], { channel: "http", reason })
+      }
+      assert.notInclude(JSON.stringify(h.lines), input)
+    })), 60_000)
+
   it.live("offers uncited inspection on both surfaces only for a current in-scope passage after rejection", () =>
     live(Effect.gen(function*() {
       const search = fake()
@@ -575,6 +614,40 @@ describe("the answer: the tool and POST /notes/answer", () => {
       const result = (yield* call({ reference: agent })).result
       assert.deepInclude(JSON.parse(result.content[0].text), { fileId: file.id, answerOperationId: rpc.operationId,
         preview: { kind: "text", text: markdown } })
+      for (const [channel, answerId, readId] of [["http", http.operationId, opened.json.operationId],
+        ["mcp", rpc.operationId, JSON.parse(result.content[0].text).operationId]]) {
+        const issued = h.lines.find(line => line.block === "CITATION_ISSUED" && line.operation_id === answerId)!
+        assert.match(issued.citation_id, /^[a-f0-9-]{36}$/)
+        assert.match(issued.version_sha256, /^[a-f0-9]{64}$/)
+        const read = h.lines.filter(line => line.operation_id === readId)
+        assert.deepStrictEqual(read.map(line => line.block),
+          ["CITATION_REQUESTED", "CITATION_DECODED", "CITATION_VALIDATED", "CITATION_RETURNED"])
+        assert.notProperty(read[0], "client_attempt_id")
+        for (const line of read.slice(1)) {
+          assert.deepInclude(line, { channel, citation_id: issued.citation_id, answer_operation_id: answerId,
+            file_sha256: createHash("sha256").update(file.id).digest("hex"), version_sha256: issued.version_sha256,
+            purpose: "passage", passage: 1, digest: sha256, note_sha256: sha256, epoch, mode: "exact" })
+          assert.notProperty(line, "statement")
+        }
+        assert.deepInclude(read[3], { fallback: false, fragment_sha256: sha256, fragment_bytes: bytes, original_offset: 0 })
+        const original = h.lines.filter(line => line.preview_operation_id === readId && line.block.startsWith("ORIGINAL_"))
+        assert.deepStrictEqual(original.map(line => line.block), ["ORIGINAL_STARTED", "ORIGINAL_FINISHED"])
+        for (const block of ["BLOB_OPENED", "BLOB_VERIFIED", "BLOB_CLOSED"]) {
+          const opens = h.lines.filter(line => line.preview_operation_id === readId && line.block === block)
+          assert.sameMembers(opens.map(line => line.open_ordinal), [1, 2])
+        }
+        assert.strictEqual(original[0]!.operation_id, original[1]!.operation_id)
+        for (const line of original) assert.deepInclude(line, { channel, citation_id: issued.citation_id, answer_operation_id: answerId })
+      }
+      const attempt = "11111111-2222-4333-8444-555555555555"
+      for (const value of [attempt, "private-header", web, attempt + ", " + attempt]) {
+        const res = yield* h.route({ path: "/notes/citation", body: { reference: web }, headers: { "x-citation-attempt": value } })
+        assert.equal(res.status, 200)
+        assert.notEqual(res.json.operationId, value)
+        const requested = h.lines.find(line => line.operation_id === res.json.operationId && line.block === "CITATION_REQUESTED")!
+        assert.strictEqual(requested.client_attempt_id, value === attempt ? value : undefined)
+      }
+      assert.notInclude(JSON.stringify(h.lines), "private-header")
       for (const body of [{ reference: agent }, { reference: web, choice: 1 }, { reference: web, extra: true }]) {
         const denied = yield* inspect(body)
         assert.strictEqual(denied.status, 400)
@@ -583,6 +656,14 @@ describe("the answer: the tool and POST /notes/answer", () => {
       }
       assert.isTrue((yield* call({ reference: web })).result.isError)
       assert.include((yield* call({ reference: agent, extra: true })).error.message, "Operation")
+      const refusals = h.lines.filter(line => line.block === "CITATION_REJECTED")
+      assert.lengthOf(refusals, 5)
+      for (const line of refusals) {
+        if (line.reason === "invalid_choice") assert.strictEqual(line.answer_operation_id, http.operationId)
+        else for (const key of ["answer_operation_id", "citation_id", "file_id", "file_sha256", "version_sha256", "purpose", "passage"]) {
+          assert.notProperty(line, key)
+        }
+      }
       epoch++
       assert.strictEqual((yield* inspect({ reference: web })).status, 400)
       epoch--

@@ -13,7 +13,7 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import urlsplit
 
-from . import model_config
+from . import model_config, vision_trace
 from .language import LANGUAGES
 from .model_transport import CHILD_ENDS, MAX_RESPONSE
 from .visual_evidence import (DESCRIBE_SCHEMA, MAX_CLAIMS, MAX_CREDITS, PAGE_SCHEMA, complete_text, normalize_describe_answer,
@@ -121,6 +121,8 @@ class Role:
             envelope["speech"] = speech
         if session is not None and self.session_header:
             envelope["session_header"], envelope["session"] = self.session_header, session
+        observation = vision_trace.current.get()
+        envelope["attempt_id"] = observation.prepare() if observation is not None else str(uuid.uuid4())
         request = json.dumps(envelope, ensure_ascii=False).encode()
         # An isolated child makes DNS, TLS, upload and slow trickle reads equally cancellable.
         # Neither credentials nor document material are passed on the command line.
@@ -140,6 +142,8 @@ class Role:
         except subprocess.TimeoutExpired:
             raise failed("model_timeout", "parent_timeout") from None
         except OSError:
+            if observation is not None:
+                observation.gap = None  # Spawn failed before a child could send.
             raise failed("model_unreachable", "spawn_failed") from None
         if child.returncode != 0:
             # A child that did not exit with status 0 broke its contract; its output is not an answer.
@@ -151,6 +155,8 @@ class Role:
             raise failed("model_unreachable", end)
         try:
             envelope = json.loads(child.stdout)
+            if observation is not None:
+                observation.receipt(envelope)
             if "error" in envelope:
                 code = envelope.get("transport_error")
                 ended = envelope.get("child_end")

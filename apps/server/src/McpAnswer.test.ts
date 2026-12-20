@@ -4,11 +4,14 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Files, Folders, Objects } from "@knowledge-os/lake/operations"
-import { Clock, Effect, FileSystem, Layer, Schema, type Scope } from "effect"
+import { Clock, Effect, Fiber, FileSystem, Layer, Schema, type Scope } from "effect"
 import { createHash } from "node:crypto"
 import { vi } from "vitest"
 import { AnswerAnswer, AnswerBody, AnswerTools, AnswerGraph, AnswerParameters, AnswerPassage, AnswerRequestBody, AnswerStatement, GraphFact, makeAnswer, MeaningCheck } from "./McpAnswer.ts"
-import { makeCitation } from "./CitationPreview.ts"
+import { LakeStore } from "@knowledge-os/lake/LakeStore"
+import { CurrentWorkspace } from "./Workspace.ts"
+import * as processApi from "./PipelineProcess.ts"
+import { issueCitation, makeCitation } from "./CitationPreview.ts"
 import { BlobStore } from "./BlobStore.ts"
 import { NoteUnavailable, PipelineView } from "./PipelineView.ts"
 import { SearchParameters } from "./McpSearch.ts"
@@ -189,7 +192,7 @@ const harness = Effect.fnUntraced(function*(over: Partial<SearchApi> = {}, note:
           if (text === "") continue
           try {
             const record = JSON.parse(text)
-            if (record.function === "McpAnswer" || record.function === "Citation") lines.push(record)
+            if (record.preview_operation_id || record.function === "McpAnswer" || record.function === "Citation") lines.push(record)
           } catch {
             // Not one of ours.
           }
@@ -414,6 +417,98 @@ describe("the answer function", () => {
       assert.deepStrictEqual([reads, writes], [2, 3])
       assert.lengthOf(h.lines.filter((line) => line.block === "CITATION_RESOLVED"), 6)
       assert.notInclude(JSON.stringify(h.lines), markdown)
+    })), 60_000)
+
+  it.live("links the offered choice, exact clip, derived context, and interrupted render independently", () =>
+    live(Effect.gen(function*() {
+      const original = "A statement."
+      const markdown = "---\naudio_stream: 0\n---\n\nHidden transcript"
+      const hash = (data: string) => createHash("sha256").update(data).digest("hex")
+      const contentId = "sha256:" + hash(original)
+      const note = () => Effect.succeed({ found: true, epoch: 2, final: true, sha256: hash(markdown), markdown,
+        describe: { state: "done" } } as const)
+      const h = yield* harness({}, note)
+      const file = yield* h.file(contentId)
+      const fs = yield* FileSystem.FileSystem
+      const blobs = BlobStore.layer((yield* fs.makeTempDirectoryScoped()) + "/blobs").pipe(Layer.provide(NodeServices.layer))
+      const { reference, read, foreign } = yield* Effect.gen(function*() {
+        const store = yield* BlobStore
+        const workspace = yield* CurrentWorkspace
+        yield* fs.writeFileString(store.pathOf(contentId)!, original)
+        const range = { offset: 0, bytes: Buffer.byteLength(markdown) }
+        const p = decode(AnswerPassage, { ...passage, contentId, fileIds: [file.id], kind: "media", range,
+          note: { contentId: "sha256:" + hash(markdown), epoch: 2 } })
+        const choices = [2000, 4000].map((startMs, i) =>
+          ({ segment: i + 1, startMs, endMs: startMs + 500, noteRange: range }))
+        const destination = issueCitation(yield* LakeStore, yield* Clock.Clock, "mcp", op, decode(AnswerStatement, statement),
+          p, { kind: "passage", passage: 1, reason: "ambiguous", choices }, workspace.id, file.id)
+        const foreign = yield* makeCitation.pipe(Effect.provideService(CurrentWorkspace, { ...workspace, id: "other" }))
+        return { reference: destination.reference!, read: yield* makeCitation, foreign }
+      }).pipe(Effect.provide(Layer.mergeAll(blobs, Layer.succeedContext(h.copy.context),
+        Layer.mock(PipelineView)({ note }), Layer.succeed(Clock.Clock, Clock.Clock.defaultValue()))))
+      const render = yield* Effect.acquireRelease(Effect.sync(() => vi.spyOn(processApi, "runCitationPreview")),
+        spy => Effect.sync(() => spy.mockRestore()))
+      const clip = (context: boolean) => JSON.stringify({
+        kind: "time", segment: 2, startMs: context ? 3000 : 4000, endMs: context ? 5500 : 4500,
+        transcriptStartMs: 4000, transcriptEndMs: 4500, sampleCount: context ? 40000 : 8000, audioStream: 0,
+        mode: context ? "context" : "exact", data: Buffer.from(context ? "surrounding" : "clip").toString("base64")
+      })
+      render.mockResolvedValueOnce(clip(false)).mockResolvedValueOnce(clip(true))
+      const line = (id: string, block = "CITATION_RETURNED") => h.lines.find(l => l.operation_id === id && l.block === block)!
+      yield* foreign("foreign", { reference }, "mcp")
+      assert.notProperty(line("foreign", "CITATION_REJECTED"), "citation_id")
+      yield* read("choose", { reference }, "mcp")
+      assert.deepInclude(line("choose"), { kind: "passage", reason: "ambiguous", fallback: true, choices: 2 })
+      assert.notProperty(line("choose"), "fragment_sha256")
+      const issued = line(op, "CITATION_ISSUED")
+      for (const id of [op, "choose"]) {
+        const choices = h.lines.filter(l => l.operation_id === id && l.block === "CITATION_CHOICE")
+        assert.deepStrictEqual(choices.map(item => [item.citation_id, item.choice_index, item.segment, item.start_ms]),
+          [[issued.citation_id, 1, 1, 2000], [issued.citation_id, 2, 2, 4000]])
+      }
+      const result = yield* read("clip", { reference, choice: 2 }, "mcp")
+      if (!("preview" in result && result.preview.kind === "time")) throw new Error("missing clip")
+      const context = result.preview.contextReference!
+      assert.deepInclude(line("clip"), { purpose: "citation", statement: "s1", citation_id: issued.citation_id,
+        offered_by: "choose", choice: 2, segment: 2, mode: "exact", start_ms: 4000, fragment_sha256: hash("clip") })
+      yield* read("context", { reference: context }, "mcp")
+      const derived = line("clip", "CITATION_CONTEXT_ISSUED")
+      assert.notEqual(derived.context_id, issued.citation_id)
+      assert.deepInclude(line("context"), { citation_id: derived.context_id, mode: "context", start_ms: 3000,
+        requested_start_ms: 4000, fragment_sha256: hash("surrounding") })
+      const entered = Promise.withResolvers<void>()
+      render.mockImplementationOnce((_req, _bytes, _path, signal) => new Promise(resolve => {
+        signal.addEventListener("abort", () => resolve(undefined))
+        entered.resolve()
+      }))
+      const fiber = yield* Effect.forkChild(read("interrupt", { reference, choice: 2 }, "mcp"))
+      yield* Effect.promise(() => entered.promise)
+      yield* Fiber.interrupt(fiber)
+      assert.deepInclude(line("interrupt", "CITATION_CANCELLED"), {
+        citation_id: issued.citation_id, choice: 2, answer_operation_id: op, offered_by: "choose" })
+      assert.isUndefined(line("interrupt"))
+      assert.deepInclude(h.lines.find(l => l.preview_operation_id === "interrupt" && l.block === "ORIGINAL_FINISHED"),
+        { outcome: "cancelled", citation_id: issued.citation_id })
+      for (const value of [reference, context, "Hidden transcript", original, Buffer.from("clip").toString("base64")]) {
+        assert.notInclude(JSON.stringify(h.lines), value)
+      }
+    })), 60_000)
+
+  it.live("keeps unrecognized child codes and identities out of the diagnostic stream", () =>
+    live(Effect.gen(function*() {
+      const marker = "private_marker"
+      const h = yield* harness({
+        answer: operationId => Effect.succeed({
+          operationId, searchOperationId: marker, searchReused: false,
+          answer: { ...body, state: "refused", statements: [], passages: [], reason: marker }
+        })
+      })
+      const result = yield* h.answerFor(op, { query: marker }, "http")
+      assert.equal(result.answer.reason, marker)
+      const summary = h.lines.find(line => line.block === "MCP_ANSWER_READ")!
+      assert.equal(summary.reason, "unknown")
+      assert.notProperty(summary, "search_operation_id")
+      assert.notInclude(JSON.stringify(h.lines), marker)
     })), 60_000)
 
   it.live("reads the bound original only on its channel and rejects changed, malformed and stale requests before delivery", () =>

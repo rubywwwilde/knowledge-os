@@ -1229,6 +1229,8 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
                 cost[0] += harness_enrich._cost(facts)
             if name == "harness_proposal_invalid":
                 invalid[0] = facts.get("check")
+            if name.startswith("provider_"):
+                facts["pass_role"] = mode
             scoped(name.upper(), harness_attempt=number, **facts)
 
         outcome, reason, changed = "no_output", "-", "absent" if review else "-"

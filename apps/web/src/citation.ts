@@ -4,7 +4,7 @@ import { readPreview, type Preview } from "./citationPreview.ts"
 import { unitsOf } from "./notePassage.ts"
 import { passagePath } from "./paths.ts"
 import type { Answer, Destination, WrittenPassageType } from "./search.ts"
-import { api } from "./workspace.ts"
+import { api, workspace } from "./workspace.ts"
 
 export type Available = Exclude<Destination, { kind: "unavailable" }>
 export interface Citation {
@@ -75,16 +75,25 @@ export function activate(selected: Citation): Citation {
   return citation
 }
 
+const reportReasons = new Set(`
+  activated requested interrupted cancelled storage_unavailable no_current_file navigation unavailable
+  reference_unavailable invalid_preview changed note_unavailable note_unreadable range time page unverified
+  no_witness no_original_match missing_geometry render_failed invalid_location invalid_choice no_location
+  ambiguous limit text_marked preview_error region_rendered playing clip_loaded
+`.trim().split(/\s+/))
+
 export function report(citation: Citation, event: "INTENT" | "REQUESTED" | "OPENED" | "FALLBACK" | "SEEKED" | "PLAYING", reason: string, readId?: string, preview?: Preview, actualMs?: number) {
   if (finished.has(citation) && event !== "PLAYING") return
   if (event === "REQUESTED") dispatched.add(citation)
   else if (event !== "INTENT") finished.add(citation)
   const { operationId, statement, passage, target } = citation
-  const id = (value: string | undefined) => value && /^[0-9a-f-]{32,36}$/.test(value) ? value : undefined
+  const id = (value: string | undefined) => value && /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(value) ? value : undefined
   console.info(`CITATION_${event}`, {
+    workspace: workspace.id, channel: "http", read_kind: readId ? target.reference ? "preview" : "note" : undefined,
     purpose: statement ? "citation" : "passage", mode: citation.context ? "context" : "exact",
-    attempt_id: id(citation.attemptId), choice: citation.choice, operation_id: id(operationId), read_operation_id: id(readId), statement: statement && /^s\d+$/.test(statement) ? statement : undefined,
-    passage: passage.n, kind: preview?.kind ?? target.kind, segment: target.kind === "time" ? target.segment : undefined, reason,
+    attempt_id: id(citation.attemptId), choice: citation.choice, operation_id: id(operationId), read_operation_id: id(readId), statement: statement && /^s[1-9]\d{0,5}$/.test(statement) ? statement : undefined,
+    passage: passage.n, kind: preview?.kind ?? target.kind, segment: target.kind === "time" ? target.segment : undefined,
+    reason: reportReasons.has(reason) ? reason : "unknown",
     ...(preview?.kind === "frame" ? { picture: preview.number } : preview?.kind === "page" ? { page: preview.number, left: preview.bbox.left, top: preview.bbox.top,
       right: preview.bbox.right, bottom: preview.bbox.bottom } : preview?.kind === "paragraph" ?
       { paragraph: preview.paragraph } : preview?.kind === "time" ?

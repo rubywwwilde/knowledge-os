@@ -21,7 +21,7 @@ import uuid
 
 from .tool_inventory import Correlation, tool_name
 from .harness_broker import (
-    GENERATION_LIMIT, MAX_BYTES, MAX_GENERATION_REQUESTS,
+    CAUSES, GENERATION_LIMIT, MAX_BYTES, MAX_GENERATION_REQUESTS,
 )
 
 # Built by harness-image/build.sh, which gives this ID on every build.
@@ -38,7 +38,6 @@ BROKER_CAUSES = ("budget", "requests", "model", "hosted_tool", "provider", "upst
 LATCHED_CAUSES = ("provider_refused", "provider_allowance", "key_refused")
 # The broker's causes a later answer of the model outlives: the upstream was briefly unreachable (SPEC-109, K4).
 PASSING_CAUSES = ("upstream", "upstream_stream", "rate_limited")
-CAUSE_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
 MAX_LINE = 768 * 1024
 PILOT_CAP_ENV = "MEMORY_OS_DSH_PILOT_CAP_USD"
 PROFILE_ENV = "MEMORY_OS_DSH_PROFILE"
@@ -590,6 +589,57 @@ def _usd(value):
     return "-" if value is None else f"{value:.6f}"
 
 
+_PROVIDER_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+_PROVIDER_REASONS = ("preflight", "budget", "requests", "timeout", "transport", "http_status", "stream_invalid",
+                     "stream_cut", "provider_refused", "rate_limited", "provider_allowance", "key_refused",
+                     "context_length_exceeded", "unknown")
+_PROVIDER_FIELDS = {
+    "provider_requested": (),
+    "provider_dispatched": ("attempt_id", "attempt_kind", "parent_attempt_id"),
+    "provider_finished": ("attempt_id", "provider_outcome", "provider_reason", "http_status"),
+    "provider_closed": ("dispatch_count", "provider_outcome", "provider_reason", "winner_id"),
+}
+
+
+def _relay_provider(row, event, role):
+    """Only the broker pipe is trusted for these events. Never forward an arbitrary row."""
+    name = row["event"]
+    allowed = _PROVIDER_FIELDS[name]
+    if row.keys() - {"event", "request_id", *allowed}:
+        return
+    if name == "provider_dispatched":
+        if not {"attempt_id", "attempt_kind"} <= row.keys():
+            return
+        if (row["attempt_kind"] == "retry") != ("parent_attempt_id" in row):
+            return
+    if name in ("provider_finished", "provider_closed"):
+        if "provider_outcome" not in row or ("provider_reason" in row) == (row["provider_outcome"] == "ok"):
+            return
+        if name == "provider_finished" and "attempt_id" not in row:
+            return
+        if name == "provider_closed" and (
+                "dispatch_count" not in row or ("winner_id" in row) != (row["provider_outcome"] == "ok")):
+            return
+    facts = {key: value for key, value in row.items() if key != "event"}
+    for key, value in facts.items():
+        if key.endswith("_id") and not _safe_id(value, _PROVIDER_ID):
+            return
+        if key == "provider_outcome" and value not in ("ok", "refused", "failed", "timeout", "cut", "unknown"):
+            return
+        if key == "provider_reason" and value not in _PROVIDER_REASONS:
+            return
+        if key == "dispatch_count" and _int(value, 2) is None:
+            return
+        if key == "http_status" and (_int(value, 599) or 0) < 100:
+            return
+        if key == "attempt_kind" and value not in ("initial", "retry"):
+            return
+    try:
+        event(name, role=role, provider_stage="enrich", **facts)
+    except Exception:
+        pass  # Evidence loss does not change the budget or trigger a replay.
+
+
 class _PilotBudget:
     def __init__(self, limit, margin=None, max_requests=MAX_GENERATION_REQUESTS, max_bytes=MAX_BYTES):
         self.limit = limit
@@ -638,6 +688,12 @@ class _PilotBudget:
 
     def receive(self, row, event, role):
         kind = row.get("event")
+        request_id = _safe_id(row.get("request_id"), _PROVIDER_ID)
+        if isinstance(kind, str) and kind in _PROVIDER_FIELDS:
+            if request_id:
+                _relay_provider(row, event, role)
+            return None
+        link = {"request_id": request_id} if request_id else {}
         request = _int(row.get("request"), self.max_requests)
         charge = _number(row.get("charged_upper_usd"), 10)
         reserved = _number(row.get("reserved_usd"), 10)
@@ -646,7 +702,7 @@ class _PilotBudget:
             size = _int(row.get("request_bytes"), self.max_bytes)
             self.largest = max(self.largest, size or 0)
             self.reservation += charge
-            event("harness_model_request", role=role, request=request, charged_upper_usd=_usd(charge),
+            event("harness_model_request", role=role, **link, request=request, charged_upper_usd=_usd(charge),
                   request_bytes=size, max_tokens=_int(row.get("max_tokens"), 100000),
                   basis=row.get("basis") if row.get("basis") in ("listed", "ceiling") else None)
         if kind == "outcome" and request in self.requests and charge is not None:
@@ -655,7 +711,7 @@ class _PilotBudget:
             uncached, cached = _int(row.get("input_tokens"), 2_000_000), _int(row.get("cached_tokens"), 2_000_000)
             self.input += uncached or 0
             self.cached += cached or 0
-            event("harness_model_outcome", role=role, request=request, charged_upper_usd=_usd(charge),
+            event("harness_model_outcome", role=role, **link, request=request, charged_upper_usd=_usd(charge),
                   reserved_usd=_usd(reserved),
                   status=_int(row.get("status"), 599), cost_usd=_usd(_number(row.get("cost_usd"), 10)),
                   allowance_usd=_usd(_number(row.get("allowance_usd"), 10)),
@@ -665,7 +721,7 @@ class _PilotBudget:
                   output_tokens=_int(row.get("output_tokens"), 2_000_000),
                   max_tokens=_int(row.get("max_tokens"), 100000), output_capped=row.get("output_capped") is True)
         if kind == "reservation_short" and role == "generation":
-            event("harness_reservation_short", role=role, request=request,
+            event("harness_reservation_short", role=role, **link, request=request,
                   cost_usd=_usd(_number(row.get("cost_usd"), 10)), reserved_usd=_usd(reserved))
         if kind == "listed_prices_refused":
             event("harness_listed_prices_refused", role=role)
@@ -673,7 +729,7 @@ class _PilotBudget:
             reason = row.get("reason")
             if reason == "provider_allowance_signal":
                 # The first exhaustion signal is logged and decides nothing: a resend that succeeds leaves the attempt as it was (E4 (a')).
-                event("harness_model_refused", role=role, reason=reason, permanent=False, status=_int(row.get("status"), 599),
+                event("harness_model_refused", role=role, **link, reason=reason, permanent=False, status=_int(row.get("status"), 599),
                       cause=self._cause(row), settled_usd=_usd(self.settled()), inflight_usd=_usd(self.inflight()))
                 return None
             if reason in ("budget", "content", "hosted_tool", "input", "key", "messages", "model",
@@ -688,7 +744,7 @@ class _PilotBudget:
                     self.refused["permanent" if permanent else "transient"] += 1
                 more = {"cause": self._cause(row)} if reason in ("provider_refused", "provider_allowance", "rate_limited",
                                                                  "key_refused") else {}
-                event("harness_model_refused", role=role, reason=reason, permanent=permanent,
+                event("harness_model_refused", role=role, **link, reason=reason, permanent=permanent,
                       status=_int(row.get("status"), 599), settled_usd=_usd(self.settled()),
                       inflight_usd=_usd(self.inflight()), **more)
                 return reason
@@ -698,7 +754,7 @@ class _PilotBudget:
     def _cause(row):
         """The broker's bounded error code of a refusal, `-` when it gave none or one outside the form."""
         cause = row.get("cause")
-        return cause if isinstance(cause, str) and CAUSE_FORM.fullmatch(cause) else "-"
+        return cause if isinstance(cause, str) and cause in CAUSES else "-"
 
 
 def _utc_day():

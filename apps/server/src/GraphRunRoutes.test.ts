@@ -94,6 +94,8 @@ describe("the graph run routes", () => {
     expect(second.status).toBe(409)
     expect(second.json).toEqual({ reason: "already_running", operationId: first.json.operationId })
     expect(second.headers.get("x-operation-id")).toBe(first.json.operationId)
+    expect(first.headers.get("x-request-id")).toBe(first.json.operationId)
+    expect(second.headers.get("x-request-id")).not.toBe(first.json.operationId)
     expect(calls).toBe(1)
     const running = await world.send("GET")
     answers.push(running)
@@ -101,6 +103,8 @@ describe("the graph run routes", () => {
     expect(running.json.running.phase).toBe("starting")
     for (const answer of answers) expect(answer.headers.get("cache-control"), answer.text).toBe("no-store")
     for (const answer of answers) expect(answer.headers.get("x-operation-id"), answer.text).toMatch(/^[0-9a-f-]{36}$/)
+    for (const answer of answers) expect(answer.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/)
+    expect(new Set(answers.map((answer) => answer.headers.get("x-request-id"))).size).toBe(answers.length)
     // No answer holds the data directory, the models file's path or the module's path.
     for (const answer of answers) {
       for (const secret of [world.dataDir, world.main, "data-with-a-private-name", "module-with-a-private-name", "models.toml", directory]) {
@@ -108,6 +112,25 @@ describe("the graph run routes", () => {
       }
     }
     writeFileSync(gate, "")
+  })
+
+  it("identifies simultaneous starts even when every busy reply names the same holder", async () => {
+    const world = await setup()
+    const replies = await Promise.all(Array.from({ length: 6 }, () => world.send("POST")))
+    expect(calls).toBe(1)
+    expect(replies.filter(reply => reply.status === 202)).toHaveLength(1)
+    const holder = replies.find(reply => reply.status === 202)!.json.operationId
+    const requests = replies.map(reply => reply.headers.get("x-request-id"))
+    expect(new Set(requests).size).toBe(replies.length)
+    for (const reply of replies) {
+      expect(reply.headers.get("x-operation-id")).toBe(holder)
+      expect(reply.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/)
+      if (reply.status === 202) expect(reply.headers.get("x-request-id")).toBe(holder)
+      else {
+        expect(reply.status).toBe(409)
+        expect(reply.json).toEqual({ reason: "already_running", operationId: holder })
+      }
+    }
   })
 
   it("answers 409 with the availability's reason, and starts nothing", async () => {
@@ -143,11 +166,13 @@ describe("the graph run routes", () => {
     const world = await setup()
     const wrongType = await world.send("POST", { contentType: "text/plain" })
     expect(wrongType.status).toBe(415)
+    expect(wrongType.headers.get("x-request-id")).toBe(wrongType.json.operationId)
     expect(wrongType.headers.get("cache-control")).toBe("no-store")
     expect((await world.send("POST", { contentType: null })).status).toBe(415)
     for (const body of ['{"all":true}', '{"operationId":"x"}', "[]", "null", "", "{", "12", '"text"']) {
       const refused = await world.send("POST", { body })
       expect(refused.status, body).toBe(400)
+      expect(refused.headers.get("x-request-id")).toBe(refused.json.operationId)
       expect(refused.headers.get("cache-control"), body).toBe("no-store")
       expect(refused.headers.get("x-operation-id"), body).toMatch(/^[0-9a-f-]{36}$/)
     }

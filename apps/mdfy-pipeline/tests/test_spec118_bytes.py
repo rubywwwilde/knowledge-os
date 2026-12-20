@@ -1,4 +1,4 @@
-"""SPEC-118 AC-2: a picture within the old limit gets the note and receipt it got before the change, byte for byte.
+"""SPEC-118 AC-2: preserve every original note and receipt field and check the scan extensions separately.
 
 The expected digests were taken from the code before SPEC-118 (a stubbed worker answering one invented OCR line, so
 nothing here depends on a runtime or on fonts); the same files through the real worker are pinned in
@@ -32,9 +32,24 @@ def sha(data):
 def test_a_picture_within_the_old_limit_gets_the_same_note_and_receipt(tmp_path, monkeypatch, case):
     granite.reset()
     base.ocr_worker(monkeypatch, region=(case == "region"))
+    # Capture the stub's chunks before rendering. A region outside those chunks is not a text proposal.
+    worker = common.read_worker
+    original = []
+
+    def record_chunks(*args, **kwargs):
+        reply = worker(*args, **kwargs)
+        picture = len(original) + 1
+        group, = reply["chunks"]
+        assert group == [item["id"] for item in reply["items"] if item["kind"] == "paragraph"]
+        original.append([f"picture-{picture}/{ref}" for ref in group])
+        return reply
+
+    monkeypatch.setattr(common, "read_worker", record_chunks)
+    frames = 2 if case == "two" else 1
+    lines = ("Granite reading", "second line")
     if case == "granite":
-        base.granite_on(monkeypatch)
-    data = base.source_image(2 if case == "two" else 1, size=(200, 120))
+        base.granite_on(monkeypatch, texts=lines)
+    data = base.source_image(frames, size=(200, 120))
     source = tmp_path / "blob"
     source.write_bytes(data)
     digest = trial.sha(data)
@@ -43,6 +58,12 @@ def test_a_picture_within_the_old_limit_gets_the_same_note_and_receipt(tmp_path,
         note, _, _ = trial.prepare(cfg, str(source), digest, 2, "unitA", base.ModelRoles(), base.unit_trace([]),
                                    confirm_attempt=lambda: None)
     receipt = json.loads((tmp_path / f"{digest}.2.json").read_bytes())
+    # A successful Granite page replaces the OCR group with its ordered, one-based lines.
+    assert len(original) == frames and receipt["metrics"]["docling_proposals"] == original
+    expected = [[f"picture-1/granite/{n}" for n, _ in enumerate(lines, 1)]] if case == "granite" else original
+    assert type(receipt["scan_merge"]) is int and receipt["scan_merge"] == 1
+    assert receipt["metrics"]["projected_proposals"] == expected
+    del receipt["scan_merge"], receipt["metrics"]["projected_proposals"]
     receipt["metrics"].pop("worker_ms", None)
     got = (sha(note.encode()), sha(json.dumps(receipt, sort_keys=True).encode()), dict(ledger))
     granite.reset()

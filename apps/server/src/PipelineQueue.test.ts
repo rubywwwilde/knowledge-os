@@ -266,7 +266,11 @@ describe("PipelineQueue hand-off", () => {
     queue.ready(connect)
     queue.enqueue(registration(1))
     queue.enqueue(registration(2))
-    await time.advance(10_000)
+    await time.advance(210)
+    expect(queue.hostHealth()).toEqual([{ stage: "dispatch", state: "retry_wait", count: 1,
+      attempts: 1, oldestWaitMs: 200, reason: "queue_full", retryInMs: 800 }])
+    await time.advance(9_790)
+    expect(queue.hostHealth()).toEqual([])
     const first = fake.submits.filter((entry) => entry.digest === hex(1)).map((entry) => entry.at)
     // Each attempt takes the fake service 10 ms to answer: the waits are 1 s and 2 s after the answers.
     expect(first.map((at) => at - first[0]!)).toEqual([0, 1_010, 3_020])

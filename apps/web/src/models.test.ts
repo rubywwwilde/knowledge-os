@@ -15,6 +15,7 @@ import {
   type Models,
   notChecked,
   readModels,
+  readHealth,
   reasonWords,
   refusedWords,
   ruleLine,
@@ -135,5 +136,26 @@ describe("fetchModels", () => {
     assert.strictEqual((await fetchModels(never, async () => Response.json(body, { status: 403 }))).kind, "failed")
     assert.strictEqual((await fetchModels(never, async () => new Response("nope"))).kind, "failed")
     assert.strictEqual((await fetchModels(never, async () => { throw new Error("down") })).kind, "silent")
+  })
+})
+
+describe("workspace health", () => {
+  it("matches both workspace and read ID and rejects unknown diagnostic fields", () => {
+    const operationId = "aacccf4a-1dce-4e9b-a410-91676c2b3650"
+    const service = { phase: "down", reason: "disabled", state: "disabled", latestError: null }
+    const health = {
+      operationId, workspace: "default", observedAt: "2026-01-01T00:00:00.000Z", completeness: "partial",
+      reason: "disabled", latestError: null, errorReason: "none_observed", attemptLimit: null,
+      services: { pipeline: { ...service, starts: 0 }, graph: service,
+        search: { ...service, starts: 0, activeRequests: 0, vectors: null } },
+      queues: [], storage: [],
+      backup: { source: "snapshot_receipt", capturedAt: null, verifiedAt: null, ageMs: null, freshness: "unknown",
+        freshnessReason: "no_policy", restorability: "unknown", restoreReason: "not_checked", reason: "no_profile" },
+      models: { checkedAt: null, freshness: "unknown", reason: "disabled", roles: [] }
+    }
+    assert.deepEqual(readHealth(answer({ operationId, health })), health)
+    assert.isUndefined(readHealth(answer({ operationId, health: { ...health, workspace: "other" } })))
+    assert.isUndefined(readHealth(answer({ health })))
+    assert.isUndefined(readHealth(answer({ operationId, health: { ...health, marker: "private" } })))
   })
 })

@@ -314,6 +314,27 @@ const codeKeys = new Set([
   "withheld", "delivered"
 ])
 
+// New observations have a closed vocabulary. Apply it before the
+// historical classifier can accept e.g. a numeric value under any key.
+const observationId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+const observationIds = new Set(["request_id", "attempt_id", "parent_attempt_id", "winner_id"])
+const providerBlocks: Readonly<Record<string, ReadonlySet<string>>> = {
+  PROVIDER_REQUESTED: new Set<string>(),
+  PROVIDER_DISPATCHED: new Set(["attempt_id", "attempt_kind", "parent_attempt_id", "request"]),
+  PROVIDER_FINISHED: new Set(["attempt_id", "provider_outcome", "provider_reason", "http_status", "request"]),
+  PROVIDER_CLOSED: new Set(["dispatch_count", "provider_outcome", "provider_reason", "winner_id"])
+}
+const providerScope = new Set(["provider_stage", "request_id", "attempt", "stage_attempt", "root", "pass"])
+const withheldReasons = new Set(["span_missing", "span_ambiguous", "identity_uncertain", "actor_uncertain", "relationship_uncertain", "date_conflict"])
+const providerReasons = new Set([
+  "preflight", "budget", "requests", "share", "size", "repeat", "key_refused", "provider_refused", "provider_allowance",
+  "timeout", "http_status", "stream_invalid", "stream_cut", "worker_closed", "transport", "unknown",
+  "late_reply", "invalid_reply", "scheduled_local_required"
+])
+const providerOrdinals = new Set(["attempt", "stage_attempt", "root", "pass", "request", "dispatch_count"])
+const graphStage = /^(?:single|roots|subtypes|links|second_look|extract|backfill)$/
+const headerIds = new Set(["run_id", "operation_id", "run"])
+
 /**
  * Decides, for one `key=value` of a line the module wrote, the value to keep, or `rejected`: by the key and the form of the
  * value, not by a closed list of events. `models` are the names the pipeline's models check listed.
@@ -345,7 +366,47 @@ export function graphFields(models: ReadonlySet<string>): FieldClassifier {
     if (codeKeys.has(key) && code.test(value)) return value
     return rejected
   }
-  return (key, value) => {
+  return (key, value, block) => {
+    if (block === "GRAPH_HOLDER_OBSERVED") {
+      if (headerIds.has(key)) return uuid.test(value) ? value : rejected
+      if (key === "content_id") return digest.test(value) ? value : rejected
+      if (key !== "file_id") return rejected
+    }
+    if (block === "GRAPH_CLAIM_DECISION") {
+      if (headerIds.has(key)) return uuid.test(value) ? value : rejected
+      if (key === "action") return value === "offered" || value === "withheld" ? value : rejected
+      if (key === "reason") return withheldReasons.has(value) ? value : rejected
+      return ["claim", "original_claim", "from", "bytes"].includes(key) && integer.test(value) ? Number(value) : rejected
+    }
+    if (block === "GRAPH_ASSERTION_RESULT") {
+      if (headerIds.has(key)) return uuid.test(value) ? value : rejected
+      if (key === "batch" || key === "claim") return integer.test(value) ? Number(value) : rejected
+      if (key === "key") return value === "-" || shortKey.test(value) ? value : rejected
+      if (key === "lake_id") return value === "-" || uuid.test(value) || digest.test(value) ? value : rejected
+      if (key === "outcome") return /^(?:recorded|unchanged|refused)$/.test(value) ? value : rejected
+      if (key === "action") return /^(?:written|resumed|remade|known|-)$/.test(value) ? value : rejected
+      if (key !== "assertion_sha256") return rejected
+    }
+    if (block !== undefined && (block.startsWith("PROVIDER_") || block === "GRAPH_PROVIDER_GAP")) {
+      if (!Object.hasOwn(providerBlocks, block) && block !== "GRAPH_PROVIDER_GAP") return rejected
+      if (headerIds.has(key)) return uuid.test(value) ? value : rejected
+      if (key === "stage") return graphStage.test(value) ? value : rejected
+      if (block === "GRAPH_PROVIDER_GAP") {
+        if (key === "pass" && integer.test(value)) return Number(value)
+        return key === "reason" && /^(?:malformed|overflow)$/.test(value) ? value : rejected
+      }
+      if (!providerScope.has(key) && !providerBlocks[block]!.has(key)) return rejected
+      if (providerOrdinals.has(key)) return integer.test(value) ? Number(value) : rejected
+    }
+    if (observationIds.has(key)) return observationId.test(value) ? value : rejected
+    if (key === "provider_stage") return value === "graph_direct" || value === "graph_harness" ? value : rejected
+    if (key === "attempt_kind") return value === "initial" || value === "retry" ? value : rejected
+    if (key === "provider_outcome") return /^(?:ok|refused|failed|timeout|cancelled|cut|unknown)$/.test(value) ? value : rejected
+    if (key === "provider_reason") return providerReasons.has(value) ? value : rejected
+    if (key === "http_status") return /^[1-5][0-9]{2}$/.test(value) ? Number(value) : rejected
+    if (key === "reserved_usd") return decimal.test(value) ? Number(value) : rejected
+    if (key === "assertion_sha256") return /^[a-f0-9]{64}$/.test(value) ? value : rejected
+    if (key === "file_id") return value === "-" || uuid.test(value) || digest.test(value) ? value : rejected
     if (!value.includes(",")) return one(key, value)
     // A comma-joined list only of values each of which its key accepts; it is kept as the text it was.
     for (const part of value.split(",")) if (part === "" || one(key, part) === rejected) return rejected

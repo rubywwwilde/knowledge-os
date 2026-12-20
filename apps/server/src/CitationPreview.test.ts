@@ -1,3 +1,4 @@
+import { fragmentFields, originalOffset } from "./CitationTrace.ts"
 import { selectedHolder } from "./McpAnswer.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Option, Schema } from "effect"
@@ -55,4 +56,30 @@ it("never replaces a missing graph holder with a surviving duplicate", () => {
   assert.strictEqual(selectedHolder({ facts: [1] }, p, facts), "selected")
   assert.isUndefined(selectedHolder({ facts: [1] }, { ...p, fileIds: ["copy"] }, facts))
   assert.isUndefined(selectedHolder({ facts: [1, 2] }, p, facts))
+})
+
+it("compares byte ranges independently of Markdown offsets and never guesses a repeated position", () => {
+  const source = "Title 日本語 — Proof"
+  const bytes = Buffer.from("🙂 " + source)
+  assert.equal(originalOffset(bytes, source, "Proof"), bytes.indexOf("Proof"))
+  assert.isUndefined(originalOffset(Buffer.from("echo echo"), "echo echo", "echo"))
+  assert.isUndefined(originalOffset(bytes, source, "missing"))
+})
+
+it("keeps the selected page region and hashes only delivered bytes", () => {
+  const data = Buffer.from("sample").toString("base64")
+  const bbox = { left: 10, top: 15.25, right: 23, bottom: 40, pageWidth: 100, pageHeight: 120,
+    origin: "top_left", unit: "pt" } as const
+  const page = fragmentFields({ kind: "page", number: 8, bbox, data })
+  assert.deepInclude(page, { page: 8, top: 15.25, page_width: 100, fragment_bytes: 6 })
+  assert.match(String(page.fragment_sha256), /^[0-9a-f]{64}$/)
+  assert.notInclude(JSON.stringify(page), data)
+  const text = fragmentFields({ kind: "paragraph", paragraph: 1, text: "sample", before: "private", after: "private" })
+  assert.strictEqual(text.fragment_sha256, page.fragment_sha256)
+  assert.notInclude(JSON.stringify(text), "private")
+  const clip = fragmentFields({ kind: "time", data, segment: 1, startMs: 0, endMs: 100,
+    mode: "exact", transcriptStartMs: 0, transcriptEndMs: 100, sampleCount: 1600,
+    contextReference: "private", contextUnavailable: "private" })
+  assert.equal(clip.context_unavailable, "unknown")
+  assert.notInclude(JSON.stringify(clip), "private")
 })

@@ -347,7 +347,8 @@ def test_the_verdicts_decide_what_is_shown(make, capfd):
     text = call["body"]["messages"][1]["content"]
     assert re.findall(r"^(S\d+) ", text, re.M) == ["S1", "S2", "S3"] and text.count("[1] topic:") == 1 and "[2] topic:" not in text
     err = capfd.readouterr().err
-    assert "purpose=check" in err and "attempt=1" in err.split("purpose=check")[1]
+    calls = [line for line in err.splitlines() if "[PROVIDER_CALL]" in line and "purpose=check" in line]
+    assert len(calls) == 1 and "attempt=1" in calls[0]
     line = checked(err)
     assert (line["check_state"], line["checkable"], line["supported"], line["overstated"], line["unchecked"],
             line["verdicts_ignored"], line["requests"]) == ("done", "3", "1", "1", "1", "0", "1")
@@ -450,7 +451,8 @@ def test_a_check_is_numbered_like_a_query_and_shares_the_answers_session(tmp_pat
         got = answerer.answer({"query": "What was approved?"}, OP, lambda request, op: result, None)
         assert got["answer"]["meaningCheck"]["state"] == "done"
         err = capfd.readouterr().err
-        assert err.count("purpose=check") == 1 and re.search(r"purpose=check .* status=200 attempt=1 ", err)
+        checks = [line for line in err.splitlines() if "[PROVIDER_CALL]" in line and "purpose=check" in line]
+        assert len(checks) == 1 and re.search(r"purpose=check .* status=200 attempt=1 ", checks[0])
         calls = stub.of("/chat/completions")
         assert len(calls) == 2 and "x-session" in [h.lower() for h in calls[0]["headers"]]
         assert "x-session" in [h.lower() for h in calls[1]["headers"]]

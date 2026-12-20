@@ -3,7 +3,7 @@
 // only codes, counts, names and times; the words are fixed here, and a code this table doesn't know is shown as the code itself.
 // The page changes nothing and holds no secret: the server's answer carries no key, path or URL.
 import { Option, Schema } from "effect"
-import { api } from "./workspace.ts"
+import { api, workspace } from "./workspace.ts"
 
 // ---- The answer ---------------------------------------------------------------------------------
 
@@ -33,7 +33,55 @@ const Rule = Schema.Struct({
   listed: Schema.NullOr(Schema.Int),
   recorded: Schema.NullOr(Schema.String)
 })
+const code = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,47}$/))
+const time = Schema.String.check(Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/))
+const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const reason = Schema.NullOr(code)
+const incident = Schema.NullOr(Schema.Struct({ reason: code, at: time }))
+const service = { state: code, phase: reason, reason, latestError: incident }
+const supervisor = { ...service, starts: Schema.NullOr(count) }
+const group = Schema.Struct({
+  stage: code, count, attempts: count, state: code, reason: code,
+  oldestWaitMs: Schema.NullOr(count), retryInMs: Schema.NullOr(count)
+})
+const WorkspaceHealth = Schema.Struct({
+  operationId: Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/)),
+  workspace: Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,32}$/)),
+  observedAt: time, completeness: code, reason, latestError: incident, errorReason: reason,
+  services: Schema.Struct({
+    pipeline: Schema.Struct(supervisor),
+    search: Schema.Struct({ ...supervisor, activeRequests: Schema.NullOr(count), vectors: Schema.NullOr(Schema.Struct({
+      state: code, pending: count, retryInMs: Schema.NullOr(count)
+    })) }),
+    graph: Schema.Struct(service)
+  }),
+  attemptLimit: Schema.NullOr(count),
+  queues: Schema.Array(Schema.Struct({
+    stage: code, count: Schema.NullOr(count), oldestWaitMs: Schema.NullOr(count), reason,
+    groups: Schema.Array(group).check(Schema.isMaxLength(128))
+  })).check(Schema.isMaxLength(16)),
+  storage: Schema.Array(Schema.Struct({ role: code, freeBytes: Schema.NullOr(count), reason })).check(Schema.isMaxLength(16)),
+  backup: Schema.Struct({
+    source: code, capturedAt: Schema.NullOr(time), verifiedAt: Schema.NullOr(time), ageMs: Schema.NullOr(count),
+    freshness: code, freshnessReason: reason, restorability: code, restoreReason: reason, reason
+  }),
+  models: Schema.Struct({
+    freshness: code, reason, checkedAt: Schema.NullOr(time),
+    roles: Schema.Array(Schema.Struct({
+      role: code, configured: Schema.Boolean, model: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/))),
+      reason, version: Schema.NullOr(code), versionReason: reason
+    })).check(Schema.isMaxLength(64))
+  })
+})
+export type Health = typeof WorkspaceHealth.Type
+export function readHealth(answer: Models): Health | undefined {
+  const result = Schema.decodeUnknownOption(WorkspaceHealth, { onExcessProperty: "error" })(answer.health)
+  if (Option.isSome(result) && result.value.workspace === workspace.id && result.value.operationId === answer.operationId) return result.value
+  return undefined
+}
+
 export const ModelsAnswer = Schema.Struct({
+  health: Schema.optionalKey(Schema.Unknown),
   operationId: Schema.String,
   state: Schema.String,
   reason: Schema.optionalKey(Schema.String),

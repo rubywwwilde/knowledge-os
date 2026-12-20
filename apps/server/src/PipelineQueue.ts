@@ -12,6 +12,7 @@
 // knows what it received and where each stands. At every worker start `reconcile` reads the first and asks
 // the second, so what a restart or a crash dropped from memory is found again.
 import { contentHash } from "@knowledge-os/lake/File"
+import { buckets, type WorkerHealth } from "./PipelineHealth.ts"
 import { randomUUID } from "node:crypto"
 import { channel } from "node:diagnostics_channel"
 import type { NamesOfContent } from "./FileNames.ts"
@@ -86,6 +87,7 @@ export interface PipelineClientLike {
   readonly again: (ctx: PipelineClientContext, step?: "full" | "describe") => Promise<Prepared>
   readonly recover: (path: string, ctx: PipelineClientContext, baseline?: number, textCandidate?: boolean,
     mediaCandidate?: boolean, format?: FormatHint) => Promise<Prepared>
+  readonly health?: (ctx: PipelineClientContext) => Promise<WorkerHealth>
   readonly lookup: (ctx: PipelineClientContext, retryRefusedIntake?: boolean, includeFragmentMetadata?: boolean) => Promise<Snapshot | undefined>
   readonly observeFrom: (ctx: PipelineClientContext, snapshot: Snapshot) => Promise<Prepared>
   // The body-less reads of a status screen (SPEC-031), one request each.
@@ -160,6 +162,8 @@ interface Job {
   readonly limitMs: number
   documentLimit: boolean
   state: "intake" | "delayed" | "submitting" | "submitted" | "observing" | "ended"
+  entered: number
+  retryAt?: number
   attempt: number
   generation: number
   prepared?: Prepared
@@ -269,6 +273,11 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   let generation = 0
   let generationEnded = new AbortController()
   let overflowed = false
+  let lastError: { at: string; reason: string } | null = null
+  function rememberFailure(reason: string) {
+    const safe = retryable.has(reason) || ["dispatch_failed", "lookup_failed", "overflow", "deadline", "invalid_response"].includes(reason)
+    lastError = { at: new Date().toISOString(), reason: safe ? reason : "handoff_failed" }
+  }
   // For the view of the pipeline (SPEC-030): read-only to it, and nothing the queue does depends on them.
   const admissionCount = new Map<string, number>()
   // Digests with an admitted describe-only restart whose request has not ended (SPEC-114); the token tells a newer ask from an older one.
@@ -351,6 +360,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
         // A failure that is only the host's loss of sight (a transport failure, a passed limit) leaves the version
         // owed a report: the service goes on with it, and a later reconciliation finds its result.
         // A failure settles the epoch it judged; a refusal of a request, which judged none, settles nothing.
+        if (!result.ok && result.epoch === undefined) rememberFailure(result.reason)
         if (result.ok) reported.add(`${digest}:${result.epoch}`)
         else if (!result.retryable && result.epoch !== undefined) reported.add(`${digest}:${result.epoch}`)
         trace("OUTCOME", { operationId, digest, request, baseline }, outcomeFields(result))
@@ -435,9 +445,12 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
 
   function retryAfter(job: Job, reason: string) {
     job.attempt += 1
+    rememberFailure(reason)
     job.lastRefusal = reason
     const delayMs = Math.min(firstRetryMs * 2 ** (job.attempt - 1), longestRetryMs)
     job.state = "delayed"
+    job.entered = clock()
+    job.retryAt = job.entered + delayMs
     delayed.add(job)
     jobTrace("SUBMIT_RETRY_SCHEDULED", job, { delay_ms: delayMs, attempt: job.attempt, reason })
     job.cancelRetry = timer(() => {
@@ -451,6 +464,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
 
   function requeue(job: Job) {
     job.state = "intake"
+    job.entered = clock()
     const request = job.entries[0]!.request
     const lane = request.kind !== "watch" || request.lookup?.final ? priorityIntake : intake
     lane.push(job)
@@ -654,7 +668,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
     const limitMs = documentJob ? limits.plain : limits.media
     const job: Job = {
       key, digest, path, entries: [entry], controller: new AbortController(), limitMs, documentLimit: documentJob,
-      state: "intake", attempt: 0, generation, baseline, deferred: []
+      state: "intake", entered: 0, attempt: 0, generation, baseline, deferred: []
     }
     jobs.set(key, job)
     handled.add(digest)
@@ -908,6 +922,29 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       }
     },
     /** What the host itself holds before the service has the version, in the host's order, without changing anything. */
+    hostError: () => lastError,
+    hostHealth() {
+      const now = clock()
+      const groups = buckets()
+      for (const job of jobs.values()) {
+        if (job.state === "delayed") {
+          const reason = job.lastRefusal && retryable.has(job.lastRefusal) ? job.lastRefusal : "retry"
+          groups.add("dispatch", "retry_wait", reason, job.attempt, now - job.entered, (job.retryAt ?? now) - now)
+        } else if (job.state === "submitting") {
+          groups.add("dispatch", "running", "submitting", job.attempt + 1, 0)
+        } else if (job.state === "intake") {
+          groups.add("dispatch", client ? "eligible" : "held", !client ? "worker_unavailable" : job.attempt ? "retry" : "queued",
+            job.attempt, now - job.entered)
+        }
+      }
+      return groups.read()
+    },
+    workerHealth(operationId: string, signal: AbortSignal) {
+      return lookupClient?.health?.({
+        digest: "0".repeat(64), operationId, signal: AbortSignal.any([signal, generationEnded.signal]),
+        deadline: Date.now() + 1500, markBaseline: () => {}
+      })
+    },
     holdings(): Array<{ readonly digest: string; readonly phase: "intake" | "retry_wait" | "submitting"; readonly reason?: string }> {
       // In the order they will be sent: what is in flight, then the intake in its order, then the retry waits.
       const found: Array<{ readonly digest: string; readonly phase: "intake" | "retry_wait" | "submitting"; readonly reason?: string }> = []

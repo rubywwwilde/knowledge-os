@@ -48,5 +48,6 @@ def event(importance: int, function: str, block: str, **fields) -> None:
         try:
             sys.stderr.write(line + "\n")
             sys.stderr.flush()
-        except (OSError, ValueError):
+        except Exception:
+            # A detached pipe or failed collector must not replay an operation.
             pass

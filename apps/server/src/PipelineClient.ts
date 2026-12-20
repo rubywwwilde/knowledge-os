@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises"
 import { isDeepStrictEqual } from "node:util"
 import { Schema } from "effect"
+import { WorkerHealth } from "./PipelineHealth.ts"
 import {
   checkedSnapshot, Feed, isKnownKind, isLookupRefusal, ItemRow, ItemsReply, LogReply, LookupReply, QueueReply, ItemHistory,
   PublisherStatus, SearchFeed,
@@ -154,6 +155,11 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
         redirect: "error",
         signal
       })
+      if (route === "health" && (!result.headers.has("content-length") || result.headers.has("content-encoding") ||
+          !(Number(result.headers.get("content-length")) <= 32_768))) {
+        await result.body?.cancel()
+        throw PipelineFailure.withReason("invalid_response")
+      }
       const bytes = await result.arrayBuffer()
       try {
         value = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes))
@@ -608,6 +614,14 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
       statusRead(ctx, `/v1/changes?after_event=${after}&limit=${limit}`, "feed", Feed),
     searchFeed: (ctx: PipelineClientContext, after: number, limit: number) =>
       statusRead(ctx, `/v1/changes?after_event=${after}&limit=${limit}&include_fragment_metadata=1`, "feed", SearchFeed),
+    health: async (ctx: PipelineClientContext) => {
+      const reply = await request(ctx, "/v1/health", "health")
+      try {
+        return Schema.decodeUnknownSync(WorkerHealth, {onExcessProperty: "error"})(reply)
+      } catch {
+        throw PipelineFailure.withReason("invalid_response")
+      }
+    },
     publisherStatus: (ctx: PipelineClientContext) => statusRead(ctx, "/v1/status", "status", PublisherStatus),
     /** Look the digest up: its snapshot, or undefined for a digest the service has no item for. Throws a failure with a code. */
     lookup: async (ctx: PipelineClientContext, retryRefusedIntake = false, includeFragmentMetadata = false): Promise<Snapshot | undefined> => {

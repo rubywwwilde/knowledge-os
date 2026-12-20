@@ -9,6 +9,7 @@ import pytest
 import sheet_fixtures as fixtures
 from markdown_it import MarkdownIt
 
+import memory_os
 from memory_os import model_roles
 from memory_os.model_roles import ModelRoles, Role
 from memory_os.notes import split_note
@@ -100,10 +101,14 @@ def decoded(monkeypatch):
 
 
 def test_without_a_page_role_every_qualifying_picture_is_unread_and_nothing_is_imported(tmp_path):
-    sys.modules.pop("memory_os.visual_input", None)
-    result, events, _ = convert(tmp_path, fixtures.picture_workbook(), "xlsx", roles=ModelRoles())
+    # Hide both import paths for this conversion and restore the module other tests already hold.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delitem(sys.modules, "memory_os.visual_input", raising=False)
+        patch.delattr(memory_os, "visual_input", raising=False)
+        result, events, _ = convert(tmp_path, fixtures.picture_workbook(), "xlsx", roles=ModelRoles())
+        assert "memory_os.visual_input" not in sys.modules
+        assert not hasattr(memory_os, "visual_input")
     assert result.reason is None and result.model is None
-    assert "memory_os.visual_input" not in sys.modules
     decided = [e.facts for e in events if e.block == "XLSX_PICTURE_DECIDED"]
     unread = [d for d in decided if d["decision"] == "unread"]
     assert [d["picture"] for d in unread] == ["1", "3", "4", "5"]

@@ -12,7 +12,7 @@ import math
 import re
 import time
 
-from kos_search import log
+from kos_search import log, trace
 from kos_search.embed import VectorEngine
 from kos_search.jobs import format_cost
 from kos_search.rerank import RERANK_DEPTH, RERANK_MAX_DOCUMENTS, Reranker
@@ -179,6 +179,8 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
     costs: list[float] = []
     embed_ms = embed_requests = 0
     vector_status = vectors.precheck()
+    if vector_status is not None and getattr(vectors, "cloud", None) and (nids is None or nids):
+        trace.denied(operation_id, "embed", "query", "held")
     if vector_status is None:
         vector_status = "used"
         if nids is None or nids:
@@ -308,6 +310,8 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
     rerank_digest = rerank_score_digest = "-"
     if len(candidates) >= 2:
         reranker_status = (reranker or Reranker()).precheck() or "used"
+        if reranker_status != "used" and getattr(reranker, "job", None):
+            trace.denied(operation_id, "rerank", "query", "held")
         if reranker_status == "used":
             try:
                 result = reranker.rerank(request["query"], [rerank_passage(rows[key]) for key in candidates], operation_id)
@@ -358,6 +362,7 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
             chosen_notes.append(cid)
     answer_order = [key for key in answer_order if key[0] in seen]
     rank_of = {key: number for number, key in enumerate(answer_order, 1)}
+    trace.ranking(operation_id, fused_order, note_rows, candidates if rerank_requests else (), kept, rank_of)
     relevance = {key: value for key, value in relevance.items() if key in rank_of}
     beyond_cap = sum(key not in capped[key[0]] for key in rank_of)       # returned units outside their note's capped list
 

@@ -16,7 +16,7 @@
 // reason codes, never a query, note text, a file name, a path or an error's message.
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import * as Queries from "@knowledge-os/lake/queries"
-import { Config, Context, Effect, Layer, Schema, Semaphore, type Scope } from "effect"
+import { Config, Context, DateTime, Effect, Layer, Schema, Semaphore, type Scope } from "effect"
 import { randomUUID } from "node:crypto"
 import { dirname, isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -28,6 +28,7 @@ import {
 } from "./PipelineProcess.ts"
 import { baseEnvironment, stepEnvironment } from "./PipelineEnvironment.ts"
 import { contentIdForm, holdersByContent } from "./FileTrash.ts"
+import { buckets, type QueueGroup } from "./PipelineHealth.ts"
 import { PipelineView } from "./PipelineView.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 
@@ -129,7 +130,20 @@ export class SearchQueryFailed extends Schema.TaggedError<SearchQueryFailed>()("
   errorClass: Schema.String
 }) {}
 
+export interface SearchObservation {
+  readonly supervisor: ReturnType<PipelineProcess["health"]>
+  readonly generation: number
+  readonly active: number
+  readonly groups: ReadonlyArray<QueueGroup> | null
+  readonly queueReason: string | null
+  readonly latestError: { at: string; reason: string } | null
+  readonly vectors: { state: string; pending: number; retryInMs: number | null } | null
+  readonly reason: string | null
+}
+
 export interface SearchApi {
+  readonly healthGeneration?: () => number
+  readonly health?: (operationId: string) => Effect.Effect<SearchObservation>
   readonly state: Effect.Effect<SearchState>
   readonly progress: Effect.Effect<IndexProgress>
   /** One question to the child under the call's operation ID. */
@@ -282,11 +296,97 @@ const entryList = (value: string, most: number): boolean => {
   return entries.length <= most && entries.every((entry) => identifiedEntry.test(entry))
 }
 
+// The new trace blocks have per-block vocabularies. A field allowed elsewhere
+// (e.g. a model name) cannot smuggle arbitrary text into a candidate or send.
+const requestKeys = "request_id provider_stage job purpose writer_round ledger_row repair_of retry_of fill_batch"
+const candidateKeys = "request_id writer_round attempt_id candidate"
+const outcomeKeys = "provider_outcome provider_reason"
+const diagnosticBlocks = new Map(Object.entries({
+  PROVIDER_REQUESTED: requestKeys,
+  PROVIDER_DISPATCHED: requestKeys + " attempt_id attempt_kind parent_attempt_id",
+  PROVIDER_FINISHED: requestKeys + " attempt_id http_status local_cancel body_complete cost " + outcomeKeys,
+  PROVIDER_CANCELLED: requestKeys + " attempt_id dispatched",
+  PROVIDER_CLOSED: requestKeys + " dispatch_count winner_id " + outcomeKeys,
+  ANSWER_SPEND: "ledger_row spend_state booked_cost",
+  INDEX_RESULT: "digest note_sha256 epoch outcome publication_seq",
+  INDEX_REFUSED: "reason http_status",
+  QUERY_RANKED: "fused_rank rerank_ordinal rank rank_result digest unit_sha256 note_sha256 epoch",
+  ANSWER_SEARCH: "search_operation_id search_reused units",
+  ANSWER_SELECTION: "rank passage selection_result",
+  ANSWER_GRAPH_SELECTION: "graph_ordinal assertion_sha256 selected fact",
+  ANSWER_HOLDER: "passage holder_ordinal file_sha256",
+  ANSWER_PASSAGE: "passage passage_origin digest unit_sha256 note_sha256 epoch note_offset note_bytes source_offset source_bytes sent_bytes context_chars sent_whole stale",
+  ANSWER_FACT: "fact passage assertion_sha256 verified current",
+  ANSWER_ROUND: "request_id writer_round attempt_id parse_state statements reply_answerable reply_error",
+  ANSWER_CANDIDATE: candidateKeys + " reply_cites reply_facts_listed",
+  ANSWER_REFERENCE: candidateKeys + " ref_kind ref_ordinal ref_number ref_state",
+  ANSWER_QUOTE: candidateKeys + " quote_ordinal quote_state passage",
+  ANSWER_CHECKPOINT: candidateKeys + " check_step",
+  ANSWER_VERDICT: candidateKeys + " check_ordinal check_state verdict check_request_id check_attempt_id",
+  ANSWER_RETAINED: candidateKeys + " statement_id",
+  ANSWER_REMOVAL: candidateKeys + " stage category writer_attempt",
+  SEARCH_TRACE_GAP: "trace_boundary"
+}).map(([block, keys]) => [block, new Set(keys.split(" "))] as const))
+
+const diagnosticWords = new Map(Object.entries({
+  provider_stage: "embed rerank route select answer check",
+  provider_outcome: "ok refused failed timeout cancelled cut unknown",
+  provider_reason: "key interrupted length incomplete local_cancel timeout unauthorized rate_limited server_error bad_answer unreachable other held cap",
+  attempt_kind: "initial hedge retry",
+  spend_state: "reserved settled",
+  rank_result: "returned limit note_cap",
+  selection_result: "chosen transcripts limit budget",
+  passage_origin: "search graph",
+  parse_state: "parsed invalid unavailable",
+  ref_kind: "passage fact",
+  ref_state: "ignored supplied missing",
+  quote_state: "ignored text context miss",
+  check_step: "reference quote fact evidence format length language",
+  verdict: "supported unsupported overstated contradicted unchecked not_needed",
+  trace_boundary: "holders ranking graph input selection writer transport"
+}).map(([key, words]) => [key, new Set(words.split(" "))] as const))
+
+const diagnosticCodes = new Map(Object.entries({
+  job: "answer route embed rerank",
+  purpose: "probe fill query check select retry route",
+  outcome: "indexed unchanged epoch_updated",
+  reason: "malformed too_large note_digest_mismatch source_content_mismatch publisher_mismatch publication_conflict",
+  reply_error: "envelope content json shape missing missing_parts statement kinds integers other",
+  check_state: "not_needed done no_time daily_cap_reached failed unavailable bad_answer timed_out",
+  stage: "citation language meaning answer",
+  category: "uncited passage quote fact markup long wrong_language meaning not_found"
+}).map(([key, words]) => [key, new Set(words.split(" "))] as const))
+
+const traceNumbers = new Set([
+  "ledger_row", "fill_batch", "fused_rank", "rank", "rerank_ordinal", "passage", "fact", "graph_ordinal", "holder_ordinal",
+  "note_offset", "note_bytes", "source_offset", "source_bytes", "sent_bytes", "context_chars", "ref_ordinal", "ref_number", "quote_ordinal", "check_ordinal"
+])
+const traceFlags = new Set(["local_cancel", "body_complete", "dispatched", "selected", "sent_whole", "stale", "verified", "current"])
+const traceIds = new Set(["request_id", "attempt_id", "parent_attempt_id", "winner_id", "check_request_id", "check_attempt_id", "repair_of", "retry_of"])
+const traceUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+
 /**
  * The fields the search child's lines may carry: identifiers (the operation), digests, counts, codes, flags and the
  * model's identity. A line with any other key, or a value of another form, is dropped whole.
  */
-export const searchFields: FieldClassifier = (key, value) => {
+export const searchFields: FieldClassifier = (key, value, block?: string) => {
+  const allowed = block === undefined ? undefined : diagnosticBlocks.get(block)
+  if (allowed !== undefined && key !== "operation_id") {
+    if (!allowed.has(key)) return rejected
+    const codes = diagnosticCodes.get(key)
+    if (codes !== undefined) return codes.has(value) ? value : rejected
+  }
+  const words = diagnosticWords.get(key)
+  if (words !== undefined) return words.has(value) ? value : rejected
+  if (traceIds.has(key)) return traceUuid.test(value) ? value : rejected
+  if (traceNumbers.has(key)) return /^\d{1,15}$/.test(value) ? Number(value) : rejected
+  if (traceFlags.has(key)) return /^(true|false)$/.test(value) ? value === "true" : rejected
+  if (key === "writer_round") return /^[12]$/.test(value) ? Number(value) : rejected
+  if (key === "dispatch_count") return /^[012]$/.test(value) ? Number(value) : rejected
+  if (key === "http_status") return /^[1-5]\d\d$/.test(value) ? Number(value) : rejected
+  if (key === "booked_cost") return value !== "-" && costForm.test(value) ? value : rejected
+  if (key === "statement_id") return /^s[1-8]$/.test(value) ? value : rejected
+  if (key === "unit_sha256" || key === "file_sha256" || key === "assertion_sha256") return /^[a-f0-9]{64}$/.test(value) ? value : rejected
   if (key === "operation_id" || key === "search_operation_id") return operationForm.test(value) ? value : rejected
   if (key === "semantic_units" && value.length <= 16_384 &&
       value.split(",").every((id) => /^mdfy-v3-\d{1,12}-f[1-9]\d{0,8}(?:\.\d{1,8})?$/.test(id))) return value
@@ -479,7 +579,7 @@ type IndexedNote = typeof Listed.Type.notes[number]
 const systemNow = () => Date.now()
 
 // One request to the child, loopback and bearer token, the operation in its header. The body, when there is one, is JSON.
-async function fetchChild(on: Child, method: string, path: string, operationId: string, body: unknown, signal: AbortSignal) {
+async function fetchChild(on: Child, method: string, path: string, operationId: string, body: unknown, signal: AbortSignal, bounded = false) {
   const response = await fetch(new URL(path, on.origin), {
     method,
     redirect: "error",
@@ -491,6 +591,11 @@ async function fetchChild(on: Child, method: string, path: string, operationId: 
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   })
+  if (bounded && (!response.headers.has("content-length") || response.headers.has("content-encoding") ||
+      !(Number(response.headers.get("content-length")) <= 32_768))) {
+    await response.body?.cancel()
+    throw new Error("invalid_status")
+  }
   const text = await response.text()
   let json: unknown
   try {
@@ -563,7 +668,9 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   let lastCounts = { notes: 0, units: 0, pendingVectors: 0 }
 
   // What the server wants indexed and has not sent yet, with when the retry loop may try it (a send in hand removes it).
-  const pending = new Map<string, { attempts: number; due: number }>()
+  const pending = new Map<string, { attempts: number; due: number; since: number }>()
+  let latestError: SearchObservation["latestError"] = null
+  let active = 0
   // The Lake's holders as the child last had them from this server: the files and the trash mark of each content.
   const sentHolders = new Map<string, Held>()
   const holdersLock = Semaphore.makeUnsafe(1)
@@ -633,6 +740,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
       ready: (ready) => {
         if (closing) return
         generation += 1
+        active = 0
         child = { origin: ready.origin, token: ready.token, generation, publisherId: preparedPublisherId,
           capabilities: detectCapabilities(ready.capabilities) }
       },
@@ -813,6 +921,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     const digest = hexOf(contentId)
     const started = performance.now()
     const failed = (reason: string, retryable: boolean, unreachable = false): Sent => {
+      latestError = { at: DateTime.formatIso(DateTime.makeUnsafe(clock())), reason: "note_send_failed" }
       trace("NOTE_SEND_FAILED", { operation_id: operationId, digest, reason, retryable }, 10)
       return { kind: "failed", retryable, unreachable }
     }
@@ -888,7 +997,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     if (result.kind === "failed" && result.retryable) {
       const before = pending.get(contentId)
       const attempts = (before?.attempts ?? 0) + 1
-      pending.set(contentId, { attempts, due: later(attempts) })
+      pending.set(contentId, { attempts, due: later(attempts), since: before?.since ?? clock() })
     } else {
       pending.delete(contentId)
     }
@@ -977,7 +1086,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
         if (!samePublication || !seenOffer) wanted.push(contentId)
       }
     }
-    for (const contentId of wanted) pending.set(contentId, { attempts: 0, due: clock() })
+    for (const contentId of wanted) pending.set(contentId, { attempts: 0, due: clock(), since: pending.get(contentId)?.since ?? clock() })
     let aborted = false
     for (const contentId of wanted) {
       if (aborted) break
@@ -1044,7 +1153,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
         const contentId = itemContents.get(itemId)
         if (contentId !== undefined) contents.add(contentId)
       }
-      for (const contentId of contents) pending.set(contentId, { attempts: 0, due: clock() })
+      for (const contentId of contents) pending.set(contentId, { attempts: 0, due: clock(), since: pending.get(contentId)?.since ?? clock() })
       for (const contentId of contents) {
         const result = yield* deliver(on, contentId)
         if (result.kind === "failed" && result.unreachable) break
@@ -1194,7 +1303,49 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     return decoded
   })
 
-  return { state: Effect.sync(stateNow), progress, query, answer, answerStatus }
+  const health = (operationId: string) => Effect.promise(async (signal): Promise<SearchObservation> => {
+    const on = child
+    let vectors: SearchObservation["vectors"] = null
+    let reason = null
+    if (on) {
+      const timeout = AbortSignal.timeout(1500)
+      try {
+        const result = await fetchChild(on, "GET", "/v1/status", operationId, undefined, AbortSignal.any([timeout, signal]), true)
+        if (result.status !== 200) throw new Error("status_failed")
+        const status = statusBody(result.json)
+        if (status.index.pending_vectors < 0) throw new Error("invalid_count")
+        vectors = { state: status.vectors.state, pending: status.index.pending_vectors, retryInMs: status.vectors.retry_after_ms ?? null }
+      } catch {
+        reason = timeout.aborted ? "status_timeout" : "status_unavailable"
+      }
+    } else reason = "worker_unavailable"
+    if (child !== on) {
+      reason = "generation_changed"
+      vectors = null
+    }
+    const grouped = buckets()
+    const now = clock()
+    const queueReason = !child ? "worker_unavailable"
+      : !reconciledKey || reconciledKey !== currentKey || !reconciledKey.startsWith(`${generation}:`) || feedReset
+        ? "reconciling" : pending.size > 100000 ? "observation_limit" : null
+    if (queueReason === null) for (const entry of pending.values()) {
+      const wait = entry.due - now
+      grouped.add("index", wait > 0 ? "retry_wait" : "eligible", entry.attempts ? "retry" : "queued",
+        entry.attempts, now - entry.since, wait > 0 ? wait : undefined)
+    }
+    return { supervisor: supervisor.health(), generation, active, groups: queueReason ? null : grouped.read(),
+      queueReason, latestError, vectors, reason }
+  })
+  const observe = <A, E>(effect: Effect.Effect<A, E>) => Effect.suspend(() => {
+    const initial = generation
+    active++
+    return effect.pipe(
+      Effect.tapError(() => Effect.sync(() => { latestError = { at: DateTime.formatIso(DateTime.makeUnsafe(clock())), reason: "request_failed" } })),
+      Effect.ensuring(Effect.sync(() => { if (generation === initial) active-- }))
+    )
+  })
+  return { state: Effect.sync(stateNow), progress, query: (id, request) => observe(query(id, request)),
+    answer: (id, request) => observe(answer(id, request)), answerStatus, health, healthGeneration: () => generation }
 })
 
 /**

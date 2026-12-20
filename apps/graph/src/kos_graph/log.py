@@ -5,10 +5,12 @@ Every event carries `run_id`. Values are counts, identifiers and reason codes; n
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sys
 import threading
 import time
+import uuid
 
 _LOCK = threading.Lock()
 _BAD = re.compile(r"[\s=]+")
@@ -66,6 +68,21 @@ def event(importance: int, function: str, block: str, **fields) -> None:
             sys.stderr.flush()
         except (OSError, ValueError):
             pass
+
+
+def assertion_identity(key: str | None) -> dict:
+    """The search service joins facts on a digest of the entire stored key."""
+    return {"assertion_sha256": hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()} if key else {}
+
+
+def holder(value: str | None) -> str:
+    """A Lake UUID or a digest for a nonstandard identifier. Never log a file key."""
+    if not isinstance(value, str) or not value:
+        return "-"
+    try:
+        return str(uuid.UUID(value))
+    except ValueError:
+        return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def short(key: str | None) -> str:

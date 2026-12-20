@@ -1,0 +1,151 @@
+import { Config, DateTime, Effect, Option } from "effect"
+import { GraphRun } from "./GraphRun.ts"
+import type { ModelsAnswer } from "./ModelsRoutes.ts"
+import type { ModelsPageCheck, ModelsPageState } from "./Pipeline.ts"
+import type { QueueGroup, WorkerHealth } from "./PipelineHealth.ts"
+import { type PipelineProcess, traceFor } from "./PipelineProcess.ts"
+import { PipelineFailure } from "./PipelineResult.ts"
+import { conversionRestartPrefix, PipelineView, type Availability } from "./PipelineView.ts"
+import { Search } from "./Search.ts"
+import { storageHealth } from "./StorageHealth.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
+
+type Supervisor = ReturnType<PipelineProcess["health"]>
+type Incident = { at: string; reason: string }
+const safeReasons = new Set([
+  "disabled", "not_provided", "worker_aborted", "child_exited", "instance_setup_failed", "instance_in_use",
+  "overlapping_storage", "model_config_check_failed", "invalid_model_config", "spawn_failed", "invalid_readiness",
+  "status_failed", "startup_timeout", "worker_binding", "environment_sync_failed", "migration_failed",
+  "pipeline_disabled", "pipeline_not_ready", "module_missing", "graph_data_dir_not_absolute", "model_not_configured",
+  "graph_not_set_up", "off", "key_by_variable", "key_missing", "egress_none", "harness_not_configured",
+  "harness_key_by_variable", "harness_key_missing", "harness_egress_none", "harness_profile_refused",
+  "spend_cap_invalid", "quota_exhausted", "time_limit", "host_shutdown"
+])
+const safe = (reason: string | undefined, fallback: string) => reason && safeReasons.has(reason) ? reason : fallback
+function latest(...events: Array<Incident | null | undefined>) {
+  let found: Incident | null = null
+  for (const event of events) {
+    if (event && Number.isFinite(Date.parse(event.at)) && (!found || Date.parse(found.at) < Date.parse(event.at))) {
+      found = { reason: event.reason, at: new Date(event.at).toISOString() }
+    }
+  }
+  return found
+}
+
+export function service(phase: Availability | undefined, supervisor: Supervisor | undefined,
+  activity: string | null, statusReason: string | null, error?: Incident | null) {
+  const event = supervisor?.events.findLast((entry) => entry.event === "start_failed" || entry.event === "exited")
+  const down = phase?.state === "down" ? phase.reason : undefined
+  const reason = down?.startsWith(conversionRestartPrefix) ? "restart_required"
+    : down ? safe(down, "worker_unavailable") : !phase ? "not_provided" : statusReason
+  const state = down === "disabled" ? "disabled" : down === "not_provided" ? "unknown"
+    : phase?.state === "ready" ? statusReason === "status_timeout" ? "stalled" : activity ?? "unknown"
+    : (phase?.state === "starting" || phase?.state === "down") && event && reason !== "restart_required"
+      ? "restarting" : phase?.state ?? "unknown"
+  return { state, phase: phase?.state ?? "unknown", reason, starts: supervisor?.starts ?? null,
+    latestError: latest(error, event && { at: event.at, reason: safe(event.reason, event.event) }) }
+}
+
+function queue(stage: string, groups: ReadonlyArray<QueueGroup> | null | undefined, reason: string | null) {
+  const rows = groups?.filter((row) => row.stage === stage)
+  const waits = rows?.flatMap((row) => row.oldestWaitMs === null ? [] : [row.oldestWaitMs]) ?? []
+  return { stage, count: rows?.reduce((n, row) => n + (row.oldestWaitMs === null ? 0 : row.count), 0) ?? null,
+    oldestWaitMs: waits.length ? Math.max(...waits) : null,
+    reason: rows ? null : reason ?? "observation_limit", groups: rows ?? [] }
+}
+
+const workerStatus = (check: ModelsPageCheck["Service"] | undefined, operationId: string) =>
+  Effect.promise(async (signal): Promise<{ value?: WorkerHealth; reason: string | null }> => {
+    try {
+      const value = await check?.workerHealth?.(operationId, signal)
+      return value ? { value, reason: null } : { reason: "worker_unavailable" }
+    } catch (error) {
+      const code = error instanceof PipelineFailure ? error.reason : null
+      return { reason: code === "request_timeout" || code === "deadline" ? "status_timeout"
+        : code === "invalid_response" ? "invalid_status" : "status_unavailable" }
+    }
+  })
+
+// Capture one workspace's services at layer construction, including for MCP
+// sessions. The child is sampled only if already ready. No replay on failure.
+export const healthReader = Effect.gen(function*() {
+  const workspace = yield* CurrentWorkspace
+  const view = Option.getOrUndefined(yield* Effect.serviceOption(PipelineView))
+  const graph = Option.getOrUndefined(yield* Effect.serviceOption(GraphRun))
+  const search = yield* Search
+  const storage = { ...workspace, env: {
+    BLOB_DIR: yield* Config.String("BLOB_DIR").pipe(Effect.orElseSucceed(() => undefined)),
+    GRAPH_DATA_DIR: yield* Config.String("GRAPH_DATA_DIR").pipe(Effect.orElseSucceed(() => undefined))
+  } }
+  const trace = traceFor(workspace.id)
+  return Effect.fnUntraced(function*(channel: "http" | "mcp", check: ModelsPageCheck["Service"] | undefined,
+    state: ModelsPageState, answer: ModelsAnswer) {
+    const operationId = answer.operationId
+    const before = yield* view?.health ?? Effect.succeed(undefined)
+    const [worker, observedIndex, store] = yield* Effect.all([
+      workerStatus(before?.availability.state === "ready" ? check : undefined, operationId),
+      search.health?.(operationId) ?? Effect.succeed(undefined),
+      Effect.promise(() => storageHealth(storage))
+    ], { concurrency: "unbounded" })
+    const slot = yield* graph?.status ?? Effect.succeed(undefined)
+    const phase = yield* search.state
+    const after = yield* view?.health ?? Effect.succeed(undefined)
+    const changed = before?.starts !== after?.starts || before?.workerStartedAt !== after?.workerStartedAt ||
+      before?.availability.state !== after?.availability.state
+    const index = observedIndex && search.healthGeneration && search.healthGeneration() !== observedIndex.generation
+      ? { ...observedIndex, reason: "generation_changed", groups: null, vectors: null, active: null,
+          queueReason: "generation_changed", supervisor: undefined } : observedIndex
+    const workerReason = changed ? "generation_changed" : worker.reason
+    const detail = changed ? undefined : worker.value
+    const at = DateTime.formatIso(yield* DateTime.now)
+    const incident = (reason: string | null) =>
+      reason && ["status_timeout", "invalid_status", "status_unavailable"].includes(reason) ? { reason, at } : null
+    const pipeline = service(after?.availability, after, detail?.activity ?? null, workerReason,
+      latest(detail?.latestError, check?.hostError?.(), incident(workerReason)))
+    const searchService = { ...service(phase, index?.supervisor,
+      index && !index.reason ? (index.active ?? 0) > 0 ? "busy" : "ready" : null, index?.reason ?? (index ? null : "not_observed"),
+      latest(index?.latestError, incident(index?.reason ?? null))), activeRequests: index?.active ?? null, vectors: index?.vectors ?? null }
+    const last = slot?.last
+    const graphService = {
+      state: !slot ? "unknown" : slot.running ? "busy" : slot.available ? "idle" :
+        ["pipeline_disabled", "off"].includes(slot.reason ?? "") ? "disabled" : "unavailable",
+      phase: slot?.running?.phase ?? null, reason: slot?.available ? null : safe(slot?.reason, "unavailable"),
+      latestError: latest(last && last.outcome !== "done" ? { reason: safe(last.reason ?? last.stopped, last.outcome), at: last.finishedAt } : null)
+    }
+    const queues = [
+      queue("dispatch", check?.hostHealth?.(), check?.hostHealth ? null : "not_observed"),
+      ...["submission", "restart", "convert", "describe"].map((stage) => queue(stage, detail?.groups, workerReason)),
+      changed ? queue("index", null, "generation_changed")
+        : queue("index", index?.groups, index ? index.queueReason : "not_observed")
+    ]
+    const stale = state.kind === "read" && state.generation !== undefined && state.generation !== after?.starts
+    const models = {
+      checkedAt: answer.checkedAt,
+      freshness: stale || answer.file.changedSinceCheck ? "stale" : answer.file.changedSinceCheck === false ? "current" : "unknown",
+      reason: stale ? "generation_changed" : answer.file.changedSinceCheck ? "configuration_changed"
+        : answer.state !== "read" ? answer.state : answer.file.changedSinceCheck === null ? "no_file_digest" : null,
+      roles: answer.stages.filter((stage) => stage.stage !== "other").flatMap((stage) => stage.jobs.map((job) => {
+        const configured = job.state === "configured"
+        const model = configured && job.model && !job.model.includes("://") && state.kind === "read" && state.labels?.has(job.model)
+          ? job.model : null
+        return { role: job.job, configured, model, reason: model ? null : configured ? "label_unavailable" : "not_configured",
+          version: null, versionReason: "not_reported" }
+      }))
+    }
+    const latestError = latest(pipeline.latestError, searchService.latestError, graphService.latestError)
+    const reason = workerReason ?? index?.reason ?? queues.find((item) => item.reason)?.reason ??
+      store.storage.find((item) => item.reason)?.reason ?? store.backup.reason ?? models.reason ??
+      (models.roles.some((role) => role.configured && !role.version) ? "version_not_reported" : null) ??
+      store.backup.freshnessReason
+    const health = {
+      operationId, workspace: workspace.id, observedAt: at,
+      completeness: reason ? "partial" : "complete", reason,
+      services: { pipeline, search: searchService, graph: graphService }, queues, attemptLimit: detail?.attemptLimit ?? null,
+      latestError, errorReason: latestError ? null : "none_observed", models, ...store
+    }
+    trace("WorkspaceHealth", "WORKSPACE_HEALTH_READ", {
+      operation_id: operationId, channel, completeness: health.completeness, reason: reason ?? "-"
+    }, 8)
+    return health
+  })
+})

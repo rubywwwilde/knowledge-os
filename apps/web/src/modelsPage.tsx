@@ -1,10 +1,14 @@
 // The Models page, `/models` (SPEC-092): a read-only view of what each stage of processing is set to now, from the pipeline's own
 // check at its last start. It has no control and writes nothing; "Refresh" asks the server again.
+import { Menu, X } from "lucide-solid"
+import { Portal } from "solid-js/web"
+import { HealthPanel } from "./workspaceHealth.tsx"
 import { createSignal, For, type JSX, Match, onCleanup, onMount, Show, Switch } from "solid-js"
 import {
   fetchModels,
   headLines,
   jobView,
+  readHealth,
   type Models,
   serverSilent,
   stageNote,
@@ -17,6 +21,38 @@ type Shown =
   | { readonly kind: "waiting" }
   | { readonly kind: "answer"; readonly answer: Models }
   | { readonly kind: "silent" }
+
+// Keep the original links and workspace switcher in their native tab order.
+// Unmounting Models removes the disclosure and restores the regular sidebar.
+function ModelsNavigation() {
+  const [head, setHead] = createSignal<HTMLElement>()
+  const [expanded, setExpanded] = createSignal(false)
+  let trigger: HTMLButtonElement | undefined
+  onMount(() => {
+    const sidebar = document.querySelector<HTMLElement>(".kos-shell > .kos-side")
+    const workspace = sidebar?.querySelector<HTMLElement>(".kos-workspace")
+    if (!sidebar || !workspace) return
+    setHead(workspace)
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !expanded() || event.defaultPrevented || !trigger?.offsetWidth) return
+      setExpanded(false)
+      trigger.focus()
+    }
+    sidebar.addEventListener("keydown", close)
+    onCleanup(() => sidebar.removeEventListener("keydown", close))
+  })
+  return <Show when={head()}>{(target) =>
+    <Portal mount={target()}>
+      <button ref={trigger} type="button" class="kos-models-menu" aria-expanded={expanded()}
+        onClick={() => setExpanded((open) => !open)}>
+        <Show when={expanded()} fallback={<Menu size={18} aria-hidden="true" />}>
+          <X size={18} aria-hidden="true" />
+        </Show>
+        Menu
+      </button>
+    </Portal>
+  }</Show>
+}
 
 export function ModelsPage(): JSX.Element {
   const [shown, setShown] = createSignal<Shown>({ kind: "waiting" })
@@ -36,6 +72,7 @@ export function ModelsPage(): JSX.Element {
 
   return (
     <>
+      <ModelsNavigation />
       <h1 class="kos-title">Models</h1>
       <p class="kos-hint">What each stage of processing is set to, which model does it, where it runs and what may leave this machine.</p>
       <p>
@@ -50,7 +87,12 @@ export function ModelsPage(): JSX.Element {
           </div>
         </Match>
         <Match when={shown().kind === "answer" && (shown() as Extract<Shown, { kind: "answer" }>)}>
-          {(done) => <Answer answer={done().answer} />}
+          {(done) => <>
+            <Show when={readHealth(done().answer)} fallback={<p class="kos-hint">Workspace health unavailable for this read.</p>}>
+              {(health) => <HealthPanel health={health()} />}
+            </Show>
+            <Answer answer={done().answer} />
+          </>}
         </Match>
       </Switch>
     </>

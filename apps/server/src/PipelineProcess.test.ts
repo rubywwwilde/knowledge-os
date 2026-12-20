@@ -1322,3 +1322,32 @@ describe("the relay of the seam figures, the reply counts and a failure's check 
     expect(records[3]!.fields).toMatchObject({ error_class: "segment_order", check: "overlap" })
   })
 })
+
+describe("the pipeline provider relay", () => {
+  const id = "7ef0728a-a7cb-4ee0-8d68-d4b3169ee018"
+  const send = (block: string, facts: string) => {
+    const write = pipelineStderr("blocked-token", undefined, new Set(), { operationId: "launcher" })
+    write(Buffer.from(`${stampOf} [IMP:8][describe][${block}] operation=${operationOf} ${facts}\n`))
+  }
+
+  it("preserves the action, its receipt and its reservation link without borrowing the launcher ID", () => {
+    send("PROVIDER_FINISHED", `request_id=${id} provider_stage=enrich pass_role=review role=generation harness_attempt=3 ` +
+      `attempt_id=${operationOf.slice(0, 8)}-43f5-44ca-91ab-9f69a2fec8d2 http_status=200 provider_outcome=cut provider_reason=stream_cut`)
+    send("HARNESS_MODEL_OUTCOME", `request_id=${id} request=1 cost_usd=- charged_upper_usd=0.005000`)
+    expect(records).toMatchObject([
+      { operation: operationOf, request_id: id, provider_outcome: "cut", http_status: 200, harness_attempt: 3 },
+      { operation: operationOf, request_id: id, request: 1, cost_usd: "-" }
+    ])
+  })
+
+  it("drops a wrongly scoped field, malformed identity or untrusted value with the whole event", () => {
+    for (const facts of [
+      "provider_stage=private", "provider_reason=private", "role=private", "job=private", "pass_role=private",
+      "provider_outcome=private", "request_id=private", "request_id=" + id.toUpperCase(), "request_id=" + operationOf,
+      "http_status=600", "diagram_retry=1", "worker=private", "reason=private", "unknown=private", "dispatch_count=1"
+    ]) send("PROVIDER_FINISHED", facts)
+    expect(records.length).toBeGreaterThan(0)
+    expect(records.every((row) => row.block === "RELAY_DROPPED")).toBe(true)
+    expect(JSON.stringify(records)).not.toContain("private")
+  })
+})

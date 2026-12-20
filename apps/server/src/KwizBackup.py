@@ -479,6 +479,24 @@ def image(plan, folder, temp, locks, audit):
     pending.rename(folder / MANIFEST)
     flush(folder)
     audit.fields.update(captured=captured, manifest_sha256=sha(manifest))
+    # Ancillary evidence only. A failed publication cannot invalidate a completed
+    # snapshot or change the manifest consumed by restore. Keep one private
+    # receipt per setup and destination, atomically replacing only our receipt.
+    try:
+        setup = str(uuid.UUID(state['id'], version=4))
+        require(setup == state['id'])
+        latest = folder.parent / ('.kwiz-verified-' + setup + '.json')
+        temp_receipt = folder.parent / ('.kwiz-verified-' + folder.name + '.pending')
+        write(temp_receipt, encode(dict(format=1, snapshot=folder.name, digest=sha(manifest),
+                                        captured=captured, verified=now(), setup=setup,
+                                        profile=plan['binding']['hash'], workspace=plan['workspace'])))
+        if latest.exists():
+            require(regular(latest, private=True).st_size <= 4096)
+            require(load(latest.read_bytes())['setup'] == setup)
+        temp_receipt.replace(latest)
+        flush(folder.parent)
+    except Exception:
+        audit.fields.update(health_receipt='unavailable')
 
 
 def empty(plan):

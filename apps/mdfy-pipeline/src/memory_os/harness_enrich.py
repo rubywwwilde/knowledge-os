@@ -685,6 +685,12 @@ class _Transcript:
             with self.lock:
                 if self.stream is None or source not in ("worker", "broker"):
                     return
+                # Relay-only observations must not consume the transcript's byte budget.
+                if source == "broker" and isinstance(row, dict):
+                    if str(row.get("event", "")).startswith("provider_"):
+                        return
+                    if "request_id" in row:
+                        row = {key: value for key, value in row.items() if key != "request_id"}
                 if self._write({source: harness_worker.reduced(row)}):
                     self.rows += 1
         except Exception:  # noqa: BLE001

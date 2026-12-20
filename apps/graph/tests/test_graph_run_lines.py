@@ -186,6 +186,14 @@ DAY = dt.date(2027, 2, 1).isoformat()
 # The keys whose values are not plain counts, flags, `-`, digests or UUIDs, with values in each form the module writes (rendered by
 # the module's own `log._value`, so a list is comma-joined and a space is `_`). The server's test feeds each to its classifier.
 FORMS = {
+    "provider_stage": ["graph_direct", "graph_harness"],
+    "attempt_kind": ["initial", "retry"],
+    "provider_outcome": ["ok", "refused", "failed", "timeout", "cancelled", "cut", "unknown"],
+    "provider_reason": ["invalid_reply", "preflight", "stream_cut", "worker_closed", "scheduled_local_required"],
+    "request_id": [RUN], "attempt_id": [RUN], "parent_attempt_id": [RUN], "winner_id": [RUN],
+    "file_id": [RUN, "a" * 64, "-"], "assertion_sha256": ["b" * 64],
+    "original_claim": ["0", "1"], "stage_attempt": ["1", "2"], "reserved_usd": ["0.00000000", "0.00231000"], "http_status": ["200", "429"],
+    "dispatch_count": ["0", "2"],
     "action": ["opened", "created", "added", "replaced"],
     "as_of": [DAY],
     "class": ["works_at", "has_part"],

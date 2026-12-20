@@ -210,6 +210,7 @@ def read_picture(read, ordinal: int, png: bytes, event, *, mode: str, accept=Non
     answer: it returns the accepted reading (an object with a `text` and, for `describe`, a `kind`) or raises
     `ModelError` or `PdfReadError` with the reason. Without it the answer is accepted unchanged and returned.
     """
+    from . import vision_trace
     from .converters.pdf_text import PdfReadError
     from .model_roles import ModelError
     language = getattr(read, "default_language", None) if language is None else language
@@ -227,8 +228,9 @@ def read_picture(read, ordinal: int, png: bytes, event, *, mode: str, accept=Non
             options["native_context"] = native_context
         if diagram_retry:
             options["diagram_retry"] = True
-        answer = read(ordinal, png, mode, language=language, use_transcription=use_transcription, **options)
-        reading = answer if accept is None else accept(answer)
+        with vision_trace.reading("picture", ordinal, mode, diagram_retry):
+            answer = read(ordinal, png, mode, language=language, use_transcription=use_transcription, **options)
+            reading = answer if accept is None else accept(answer)
     except (ModelError, PdfReadError) as error:
         # How the transport child ended, when the refusal came from a dispatch: codes only.
         ended = {key: getattr(error, key) for key in ("child_end", "transport_error")

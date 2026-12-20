@@ -151,7 +151,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
                           prompt_digest=digest, registry_version=view.version,
                           model=_model_name(params, injected), injected=injected, mode=mode,
                           registry_release=params.registry.release_count, route=route_of(params))
-    log.event(6, "extract", "NOTE_RUN_STARTED", run=run, trigger=params.trigger, content_id=content_id, note_sha256=note_sha,
+    log.event(6, "extract", "NOTE_RUN_STARTED", run=run, trigger=params.trigger, content_id=content_id, file_id=log.holder(file), note_sha256=note_sha,
               epoch=epoch, model=_model_name(params, injected), mode=mode, route=route_of(params))
 
     # step 3: the note
@@ -724,7 +724,7 @@ def require_owner(index: ObjectIndex):
     return owner
 
 
-def record_skip(params: Params, *, content_id: str, reason: str, note_content_id: str | None = None, epoch: int | None = None) -> Outcome:
+def record_skip(params: Params, *, content_id: str, reason: str, file: str | None = None, note_content_id: str | None = None, epoch: int | None = None) -> Outcome:
     """A note run the caller ends before the note is read: `no_note`, `not_final`, `not_enriched`.
 
     `no_note` (the pipeline holds no note for the content, a mistyped `--content-id` among them) is logged and counted but
@@ -745,7 +745,7 @@ def record_skip(params: Params, *, content_id: str, reason: str, note_content_id
                               mode="staged" if staged else "single", registry_release=params.registry.release_count,
                               route=route_of(params))
     log.event(6, "extract", "NOTE_RUN_STARTED", run=run, trigger=params.trigger, content_id=content_id,
-              note_sha256=(note_content_id or "-").split(":")[-1], epoch=epoch if epoch is not None else 0, model="none", route=route_of(params))
+              file_id=log.holder(file), note_sha256=(note_content_id or "-").split(":")[-1], epoch=epoch if epoch is not None else 0, model="none", route=route_of(params))
     return _skip(params, run, reason, started, stored=stored)
 
 

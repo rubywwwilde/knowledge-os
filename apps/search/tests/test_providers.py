@@ -5,6 +5,7 @@ In-process with shortened timing (the constants of SPEC-063 are in `jobs.Timing`
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
@@ -562,7 +563,9 @@ def test_the_key_its_file_its_variable_and_the_query_never_appear_in_the_log_or_
     for text in (err, status):
         assert stub.key not in text and "wrong-first-line-value" not in text
         assert str(r.key_path) not in text and KEY_NAME not in text and "quokkaberry" not in text and "/embeddings" not in text
-    assert "PROVIDER_CALL" in err and "host=127.0.0.1" in err and "upstream=Stub_Up" in err and "cost=4.8e-07" in err
+    expected = hashlib.sha256(stub.upstream.encode()).hexdigest()[:32]
+    assert "PROVIDER_CALL" in err and "host=127.0.0.1" in err and f"upstream={expected}" in err and "cost=4.8e-07" in err
+    assert stub.upstream not in err
     assert not any(stub.key in repr(value) for value in vars(r.embed_job).values())
 
 

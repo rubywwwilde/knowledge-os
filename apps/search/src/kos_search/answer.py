@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from kos_search import claim_evidence, log
+from kos_search import claim_evidence, log, trace
 from kos_search.graph import GraphOutcome, GraphReader, empty_graph, select_by_code, select_facts
 from kos_search.jobs import (DEFAULT_SETTLED_COST, REFUSAL, SESSION_HEADER_FORM, USAGE_PATH_FORM, CloudJob, Job, Outcome, Secret, Timing,
                              _strings, format_number, rotated_routing)
@@ -358,9 +358,11 @@ class Router:
         if left < timing.model_min_left:
             return done(False, "router_fallback_no_time")
         if self.job.gate() is not None:
+            trace.denied(context.operation_id, "route", "route", "held")
             return done(False, "router_fallback_refused")
         row = context.reserve()
         if row is None:
+            trace.denied(context.operation_id, "route", "route", "cap")
             return done(False, "router_fallback_daily_cap")
         request = self.spec.job.request or {}
         reasoning = any(key in request for key in REASONING_KEYS)
@@ -371,8 +373,9 @@ class Router:
         local = self.spec.job.locality == "local"
         settled = False
         try:
-            outcome: Outcome = self.job.call(context.operation_id, "route", CHAT_PATH, payload, route_validator(), 1, hedge_after=None,
-                                             deadline=min(timing.route_deadline, left - 1), session=session)
+            with trace.caller(ledger_row=row):
+                outcome: Outcome = self.job.call(context.operation_id, "route", CHAT_PATH, payload, route_validator(), 1, hedge_after=None,
+                                                 deadline=min(timing.route_deadline, left - 1), session=session)
             cost = context.price(outcome, local)
             context.settle(row, cost)
             settled = True
@@ -415,11 +418,14 @@ class ModelContext:
 
     def reserve(self) -> int | None:
         """A ledger row for one more call, or None at the day's cap."""
-        return self.ledger.reserve(self.spec.cap_day, self.spec.cap_answer)[0]
+        row = self.ledger.reserve(self.spec.cap_day, self.spec.cap_answer)[0]
+        trace.spend(self.operation_id, row, "reserved", self.spec.cap_answer)
+        return row
 
     def settle(self, row: int, cost: float) -> None:
         self.run.costs.append(cost)
         self.run.day_total = self.ledger.settle(row, cost)
+        trace.spend(self.operation_id, row, "settled", cost)
 
     def price(self, outcome: Outcome, local: bool) -> float:
         return Answerer.cost_of(outcome, self.spec, local)
@@ -765,6 +771,10 @@ def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = N
         text = html.unescape(statement["text"])
         cites = statement["cites"]
         listed = statement.get("facts", []) if facts else []
+        writer = trace.writer()
+        if writer:
+            writer.candidate(ordinal, statement, count, facts)
+            writer.event("ANSWER_CHECKPOINT", ordinal, check_step="reference")
         if not cites:
             failures[ordinal] = ("citation", "uncited")
             removed["uncited"] += 1
@@ -773,13 +783,21 @@ def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = N
             failures[ordinal] = ("citation", "passage")
             removed["passage"] += 1
             continue
+        if writer:
+            writer.event("ANSWER_CHECKPOINT", ordinal, check_step="quote")
         missing_quote, own = False, 0
-        for fragment in fragments(text):
+        for position, fragment in enumerate(fragments(text), 1):
             if len(fragment) < 2:
+                if writer:
+                    writer.event("ANSWER_QUOTE", ordinal, quote_ordinal=position, quote_state="ignored")
                 continue
             quotes += 1
             needle = check_form(fragment)
-            if any(needle in form for c in cites for form in forms[c]):
+            match = next(((c, i) for c in cites for i, form in enumerate(forms[c]) if needle in form), None)
+            if writer:
+                writer.event("ANSWER_QUOTE", ordinal, quote_ordinal=position, passage=match[0] if match else 0,
+                             quote_state=("context" if match[1] else "text") if match else "miss")
+            if match:
                 own += 1
             else:
                 missing_quote = True
@@ -788,18 +806,26 @@ def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = N
             failures[ordinal] = ("citation", "quote")
             removed["quote"] += 1
             continue
+        if writer:
+            writer.event("ANSWER_CHECKPOINT", ordinal, check_step="fact")
         if len(set(listed)) != len(listed) or any(number not in facts for number in listed):
             failures[ordinal] = ("citation", "fact")
             removed["fact"] += 1
             continue
+        if writer and evidence:
+            writer.event("ANSWER_CHECKPOINT", ordinal, check_step="evidence")
         if evidence and not claim_evidence.supported_citations(text, listed, cites, evidence, forms):
             failures[ordinal] = ("citation", "fact")
             removed["fact"] += 1
             continue
+        if writer:
+            writer.event("ANSWER_CHECKPOINT", ordinal, check_step="format")
         if MARKUP.search(text):
             failures[ordinal] = ("citation", "markup")
             removed["markup"] += 1
             continue
+        if writer:
+            writer.event("ANSWER_CHECKPOINT", ordinal, check_step="length")
         if len(text) > STATEMENT_CHARS or len(kept) >= MAX_STATEMENTS or chars + len(text) > ANSWER_CHARS:
             failures[ordinal] = ("citation", "long")
             removed["long"] += 1
@@ -826,6 +852,10 @@ def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = N
     got = script_of(shown, answer=True)
     wrong = bool(wanted and got and wanted != got and (kept or not parsed["answerable"]))
     survivors = set(range(1, given + 1)) - failures.keys()
+    writer = trace.writer()
+    if writer:
+        for ordinal in sorted(survivors):
+            writer.event("ANSWER_CHECKPOINT", ordinal, check_step="language")
     if wrong:
         failures.update({n: ("language", "wrong_language") for n in survivors})
         kept = [] if parsed["answerable"] else kept
@@ -1149,8 +1179,9 @@ class Answerer:
             else:
                 searched, search_id = search(request, operation_id), operation_id
                 self.cache.put(operation_id, request, searched)
-            passages, withheld = passages_of(searched, spec.transcripts)
-            passages, over_budget = budget(passages, reader)
+            chosen, withheld = passages_of(searched, spec.transcripts)
+            passages, over_budget = budget(chosen, reader)
+            trace.selection(operation_id, search_id, reused is not None, searched["notes"], chosen, passages, MAX_PASSAGES)
             withheld += over_budget
             run = _Run(operation_id, search_id, reused is not None, request, spec, withheld, started,
                        dict(searched=searched, model=model, over_budget=over_budget), requested,
@@ -1163,6 +1194,7 @@ class Answerer:
                                   graph_state=run.graph_state)
             gate = self.job.gate()
             if gate is not None:
+                trace.denied(operation_id, "answer", "query", "held")
                 if gate in ("unavailable", "failed"):
                     # the job is held by an earlier fault: no call, nothing reserved (SPEC-106 Amendment 4)
                     run.held_by = self.job.reason or gate
@@ -1170,6 +1202,7 @@ class Answerer:
                     return self.written(run, passages, None, "failed" if gate == "failed" else "unavailable", "job_held", None, 0, 0)
                 return self.written(run, passages, None, gate, self.job.reason or gate, None, 0, 0)
             row, before, _ = self.ledger.reserve(spec.cap_day, spec.cap_answer)
+            trace.spend(operation_id, row, "reserved", spec.cap_answer)
             if row is None:
                 return self.cap_refusal(operation_id, before, spec, count, model, requested)
             run.context = ModelContext(operation_id, run, self.ledger, spec, self.timing, self.reranker, self.router, run.session)
@@ -1189,6 +1222,7 @@ class Answerer:
                               graph_state=self.before(requested)[0])
 
     def cap_refusal(self, operation_id, total, spec, count, model, requested=None) -> dict:
+        trace.denied(operation_id, "answer", "query", "cap")
         day = today()
         with self.lock:
             first = self.cap_logged != day
@@ -1217,6 +1251,7 @@ class Answerer:
             for passage in passages:
                 passage["objects"] = graph.objects.get(passage["n"], [])
             passages = passages + graph.passages
+        trace.inputs(run.operation_id, passages, graph.facts if graph else (), CONTEXT_CHARS)
         run.other_script = other_script(passages, run.question_script)
         payload = {**(spec.job.request or {}), "model": spec.job.model,
                    "messages": messages_for(request["query"], passages, graph.lines if graph else None, run.question_script,
@@ -1229,36 +1264,47 @@ class Answerer:
         left = self.timing.answer_total - (clock - run.started)
         deadline = max(min(self.timing.answer_deadline, left - self.timing.check_deadline - 1), 1.0)
         validator = answer_validator()
-        outcome: Outcome = self.job.call(run.operation_id, "query", CHAT_PATH, payload, validator, len(passages),
-                                         hedge_after=hedge, deadline=deadline, session=run.session)
+        with trace.caller(ledger_row=row, writer_round=1):
+            outcome: Outcome = self.job.call(run.operation_id, "query", CHAT_PATH, payload, validator, len(passages),
+                                             hedge_after=hedge, deadline=deadline, session=run.session)
         run.reply_error = validator.code or "-" if outcome.kind == "bad_answer" else "-"
+        run.round_fields = trace.round_result(run.operation_id, 1, outcome, validator.code)
         answer_ms = int((time.monotonic() - clock) * 1000)
         cost = self.cost_of(outcome, spec)
         run.costs.append(cost)
         run.day_total = self.ledger.settle(row, cost)
+        trace.spend(run.operation_id, row, "settled", cost)
         if outcome.ok:
             run.reply = reply_shape(outcome.data)
             facts = {fact["n"]: fact["passage"] for fact in graph.facts} if graph else {}
 
-            def judge(data):
+            def judge(reply):
+                data = reply.data
                 failures = []
-                result = check(data, passages, request["query"], facts, diagnostics=failures,
-                             evidence={f["n"]: f for f in graph.facts if f.get("verified")} if graph else None,
-                             meaning=lambda kept, everything=False: self.meaning_check(run, kept, passages, everything))
-
-                for ordinal, stage, category in failures:
-                    log.event(9, "answer", "ANSWER_REMOVAL", operation_id=run.operation_id,
-                              candidate=ordinal, stage=stage, category=category, writer_attempt=1 + int(bool(run.retried)))
+                with trace.Writer(run.round_fields) as writer:
+                    result = check(data, passages, request["query"], facts, diagnostics=failures,
+                                   evidence={f["n"]: f for f in graph.facts if f.get("verified")} if graph else None,
+                                   meaning=lambda kept, everything=False: self.meaning_check(run, kept, passages, everything))
+                    for ordinal, stage, category in failures:
+                        writer.event("ANSWER_REMOVAL", ordinal, stage=stage, category=category, writer_attempt=1 + int(bool(run.retried)))
+                    lost = {n for n, _, _ in failures}
+                    survivors = (n for n in range(1, result["given"] + 1) if n not in lost)
+                    for number, ordinal in enumerate(survivors, 1):
+                        if number <= len(result["kept"]):
+                            writer.event("ANSWER_RETAINED", ordinal, statement_id=f"s{number}")
+                        else:
+                            writer.event("ANSWER_REMOVAL", ordinal, stage="answer", category="not_found",
+                                         writer_attempt=1 + int(bool(run.retried)))
                 return result
 
-            checked, requests = judge(outcome.data), outcome.requests
+            checked, requests = judge(outcome), outcome.requests
             if checked["state"] == "rejected" and checked["reason"] == "wrong_language":
                 again = self.retry(run, payload, outcome, cost, len(passages))
                 if again is not None:
                     requests += again.requests
                     if again.ok:
                         run.reply = reply_shape(again.data)
-                        checked = judge(again.data)
+                        checked = judge(again)
                         run.retry_result = checked["state"] if checked["reason"] is None else checked["reason"]
                     else:
                         run.retry_result = "answer_cut" if again.kind == "bad_answer" and again.finish_reason == "length" else again.kind
@@ -1290,6 +1336,7 @@ class Answerer:
                     {"role": "user", "content": f"That answer was not in {label} script. Write the same answer again, every "
                                                 f"statement and missing in {label} script."}]
         row, _before, _ = self.ledger.reserve(spec.cap_day, spec.cap_answer)
+        trace.spend(run.operation_id, row, "reserved", spec.cap_answer)
         if row is None:
             run.retry_skipped = "daily_cap"
             return None
@@ -1297,17 +1344,21 @@ class Answerer:
         started = time.monotonic()
         validator = answer_validator()
         try:
-            outcome: Outcome = self.job.call(run.operation_id, "retry", CHAT_PATH, {**payload, "messages": messages}, validator,
-                                             passages, hedge_after=None, deadline=deadline, session=run.session)
+            with trace.caller(ledger_row=row, writer_round=2, repair_of=first.attempt_id):
+                outcome: Outcome = self.job.call(run.operation_id, "retry", CHAT_PATH, {**payload, "messages": messages}, validator,
+                                                 passages, hedge_after=None, deadline=deadline, session=run.session)
         except BaseException:
             run.costs.append(spec.cap_answer)
             run.day_total = self.ledger.settle(row, spec.cap_answer)
+            trace.spend(run.operation_id, row, "settled", spec.cap_answer)
             raise
+        run.round_fields = trace.round_result(run.operation_id, 2, outcome, validator.code)
         run.retry_ms = int((time.monotonic() - started) * 1000)
         run.reply_error = validator.code or "-" if outcome.kind == "bad_answer" else "-"      # with a retry, the last answer call's
         cost = self.cost_of(outcome, spec)
         run.costs.append(cost)
         run.day_total = self.ledger.settle(row, cost)
+        trace.spend(run.operation_id, row, "settled", cost)
         return outcome
 
     def over_cap(self, run: "_Run") -> None:
@@ -1352,30 +1403,47 @@ class Answerer:
                 info["state"] = "failed" if gate == "failed" else "unavailable"
             else:
                 row, _before, _ = self.ledger.reserve(spec.cap_day, spec.cap_answer)
+                trace.spend(run.operation_id, row, "reserved", spec.cap_answer)
                 if row is None:
                     info["state"] = "daily_cap_reached"
+            if info["state"] in ("failed", "unavailable", "daily_cap_reached"):
+                with trace.caller(writer_round=1 + int(bool(run.retried))):
+                    trace.denied(run.operation_id, "answer", "check", "cap" if row is None and gate is None else "held")
             if info["state"] == "done":
                 messages = check_messages(todo, passages)
                 payload = {**(spec.job.request or {}), "model": spec.job.model, "messages": messages,
                            "response_format": CHECK_FORMAT, "max_tokens": CHECK_TOKENS, "stream": False}
                 hedge = self.timing.check_hedge if rotated_routing(payload.get("provider")) else None
                 deadline = min(self.timing.check_deadline, left - 1)
-                outcome = self.job.call(run.operation_id, "check", CHAT_PATH, payload, check_validator(),
-                                        len({c for item in todo for c in item["cites"]}), hedge_after=hedge, deadline=deadline,
-                                        session=run.session)
+                with trace.caller(ledger_row=row, writer_round=1 + int(bool(run.retried))):
+                    outcome = self.job.call(run.operation_id, "check", CHAT_PATH, payload, check_validator(),
+                                            len({c for item in todo for c in item["cites"]}), hedge_after=hedge, deadline=deadline,
+                                            session=run.session)
                 cost = self.cost_of(outcome, spec)
                 run.costs.append(cost)
                 run.day_total = self.ledger.settle(row, cost)
+                trace.spend(run.operation_id, row, "settled", cost)
                 info["state"] = "failed" if outcome.key_refused else CHECK_STATES.get(outcome.kind, "unavailable")
                 if outcome.ok:
                     verdicts, ignored = read_verdicts(outcome.data["verdicts"], len(todo))
         result, number = [], 0
+        writer = trace.writer()
         for item in kept:
             if not everything and not item["kinds"]:
+                if writer:
+                    writer.event("ANSWER_VERDICT", item["_ordinal"], check_ordinal=0, verdict="not_needed")
                 result.append({**item, "check": "not_needed"})
                 continue
             number += 1
             verdict = verdicts.get(number)
+            if writer:
+                checker = {}
+                if outcome and outcome.request_id:
+                    checker["check_request_id"] = outcome.request_id
+                if outcome and outcome.attempt_id:
+                    checker["check_attempt_id"] = outcome.attempt_id
+                writer.event("ANSWER_VERDICT", item["_ordinal"], check_ordinal=number, verdict=verdict or "unchecked",
+                             check_state=info["state"], **checker)
             if verdict == "supported":
                 result.append({**item, "check": "supported"})
             if verdict in VERDICTS:
@@ -1489,6 +1557,7 @@ class _Run:
     retry_after_ms: int | None = None
     overruled: bool = False
     reply: dict | None = None         # the shape of the reply the state was judged from, None when no call returned a valid one (Amendment 7)
+    round_fields: dict = field(default_factory=dict)
     reply_error: str = "-"            # the code of the last answer call's refusal by the validator, `-` for none
 
     @property

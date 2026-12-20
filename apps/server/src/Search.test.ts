@@ -884,6 +884,10 @@ describe("sends that fail", () => {
       assert.strictEqual(first.importance, 10)
       const progress = yield* h.search.progress
       assert.strictEqual(progress.pendingNotes, 1)
+      const observed = yield* h.search.health!("c3c4352f-178d-4474-a71f-165573df1c68")
+      assert.strictEqual(observed.latestError?.reason, "note_send_failed")
+      assert.strictEqual(observed.groups?.[0]?.attempts, 1)
+      assert.strictEqual(observed.groups?.[0]?.reason, "retry")
       assert.isFalse(progress.complete)
       // The child takes it on the next try, and the index is complete then.
       h.child.fail.clear()
@@ -1097,6 +1101,28 @@ describe("the child's lines", () => {
     return { kept, dropped }
   }
   const op = "operation_id=00000000-0000-4000-8000-000000000001"
+  it("relays search attempt and writer IDs, dropping untyped or misplaced diagnostic fields", () => {
+    const req = "request_id=00000000-0000-4000-8000-000000000002"
+    const attempt = "attempt_id=00000000-0000-4000-8000-000000000003"
+    const core = `${op} ${req} ${attempt} writer_round=1`
+    const sent = `[search_trace][PROVIDER_DISPATCHED] ${core} job=answer purpose=query provider_stage=answer ledger_row=43 attempt_kind=initial`
+    const candidate = `[search_trace][ANSWER_RETAINED] ${core} candidate=2 statement_id=s1`
+    const { kept, dropped } = relay(
+      sent, candidate,
+      `[search_trace][PROVIDER_FINISHED] ${core} job=answer purpose=query provider_stage=answer http_status=200 local_cancel=false body_complete=true provider_outcome=ok cost=-`,
+      `[search_trace][ANSWER_QUOTE] ${core} candidate=2 quote_ordinal=1 passage=3 quote_state=context`,
+      sent + " model=marker", sent + " unknown=marker", sent.replace("initial", "marker"),
+      sent.replace(attempt, "attempt_id=marker"), candidate.replace("s1", "s1200"), candidate + " text=marker"
+    )
+    assert.lengthOf(kept, 4)
+    assert.lengthOf(dropped, 6)
+    assert.strictEqual(kept[1]?.fields.candidate, 2)
+    assert.strictEqual(kept[1]?.fields.statement_id, "s1")
+    assert.strictEqual(kept[2]?.fields.local_cancel, false)
+    assert.strictEqual(kept[2]?.fields.http_status, 200)
+    assert.notInclude(JSON.stringify(kept), "marker")
+  })
+
   const call = (fields: string) =>
     `[provider_call][PROVIDER_CALL] ${op} job=embed purpose=query provider=open-router model=qwen/qwen3-embedding-8b:nitro host=openrouter.ai ${fields}`
 

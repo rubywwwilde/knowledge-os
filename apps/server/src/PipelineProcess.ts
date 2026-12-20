@@ -295,11 +295,65 @@ type Decoded =
 export const rejected = Symbol("rejected")
 
 /** Decides, for one `key=value` of a relayed line, the value to keep, or `rejected`. */
-export type FieldClassifier = (key: string, value: string) => TraceFields[string] | typeof rejected
+export type FieldClassifier = (key: string, value: string, block?: string) => TraceFields[string] | typeof rejected
+
+// The worker can only describe an Enrich pass or a Vision reading. Keep this
+// vocabulary separate from legacy codes, and from the search and graph relays.
+const providerId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const providerReasons = new Set([
+  "preflight", "budget", "requests", "timeout", "transport", "http_status", "stream_invalid", "stream_cut",
+  "provider_refused", "rate_limited", "provider_allowance", "key_refused", "context_length_exceeded", "unknown",
+  "model_refused", "model_not_configured", "model_budget", "source_not_authorized", "page_not_authorized",
+  "visual_unit_not_authorized", "model_request_invalid", "model_timeout", "model_answer_truncated",
+  "egress_not_allowed", "model_abstained", "native_text_repeated", "model_output_limit", "invalid_page_answer",
+  "model_answer_invalid", "model_unreachable", "model_response_limit", "receipt_missing", "receipt_invalid"
+])
+const providerFields: Readonly<Record<string, RegExp>> = {
+  request_id: providerId,
+  provider_stage: /^(?:enrich|vision)$/,
+  role: /^generation$/,
+  pass_role: /^(?:draft|review)$/,
+  job: /^read_pages$/,
+  vision_unit: /^(?:picture|page)$/,
+  vision_mode: /^(?:scan|mixed|describe|invalid)$/,
+  attempt_id: providerId,
+  parent_attempt_id: providerId,
+  attempt_kind: /^(?:initial|retry)$/,
+  provider_outcome: /^(?:ok|refused|failed|timeout|cut|unknown)$/,
+  winner_id: providerId,
+  pending_attempt_id: providerId
+}
+const providerBlocks: Readonly<Record<string, ReadonlySet<string>>> = {
+  PROVIDER_REQUESTED: new Set(),
+  PROVIDER_DISPATCHED: new Set(["attempt_id", "attempt_kind", "parent_attempt_id"]),
+  PROVIDER_FINISHED: new Set(["attempt_id", "provider_outcome", "provider_reason", "http_status"]),
+  PROVIDER_CLOSED: new Set(["dispatch_count", "provider_outcome", "provider_reason", "winner_id", "pending_attempt_id"])
+}
+const providerCounts = new Set(["harness_attempt", "ordinal", "vision_call", "page", "picture", "sheet", "slide", "occurrence"])
+const providerScope = new Set([
+  "request_id", "provider_stage", "role", "pass_role", "job", "vision_unit", "vision_mode",
+  ...providerCounts, "diagram_retry"
+])
+const budgetBlocks = new Set(["HARNESS_MODEL_REQUEST", "HARNESS_MODEL_OUTCOME", "HARNESS_MODEL_REFUSED", "HARNESS_RESERVATION_SHORT"])
+
+function providerField(block: string, key: string, value: string) {
+  if (key === "operation" || key === "operation_id" || key === "item_id" || key === "unit") return operation.test(value) ? value : rejected
+  if (key === "sha256") return /^[0-9a-f]{64}$/.test(value) ? value : rejected
+  if (key === "epoch") return /^\d{1,15}$/.test(value) ? Number(value) : rejected
+  if (!providerScope.has(key) && !providerBlocks[block]!.has(key)) return rejected
+  if (key === "provider_reason") return providerReasons.has(value) ? value : rejected
+  if (key === "diagram_retry") return value === "True" ? true : value === "False" ? false : rejected
+  if (key === "http_status") return /^[1-5]\d{2}$/.test(value) ? Number(value) : rejected
+  if (key === "dispatch_count") return /^[012]$/.test(value) ? Number(value) : rejected
+  if (providerCounts.has(key)) return /^\d{1,9}$/.test(value) ? Number(value) : rejected
+  return Object.hasOwn(providerFields, key) && providerFields[key]!.test(value) ? value : rejected
+}
 
 /** The pipeline's own fields (the sets above); `configuredModels` are the model names a line may carry. */
 function pipelineFields(configuredModels: ReadonlySet<string>): FieldClassifier {
-  return (key, value) => {
+  return (key, value, block) => {
+    if (block && Object.hasOwn(providerBlocks, block)) return providerField(block, key, value)
+    if (key === "request_id" && block && budgetBlocks.has(block)) return providerId.test(value) ? value : rejected
     if (identifiers.has(key) && (operation.test(value) || (key === "item_id" || key === "submission_id") && value === "-")) {
       return value
     } else if (digests.has(key) && /^(?:[a-f0-9]{64}|-)$/.test(value)) {
@@ -355,7 +409,7 @@ function decodePipelineTrace(line: string, token: string, classify: FieldClassif
     }
     if (block === "CALENDAR_READING" && (!calendarFields.has(key) ||
       (key === "reader" && value !== "utf8") || (key === "outcome" && !calendarOutcomes.has(value)))) return dropped
-    const accepted = classify(key, value)
+    const accepted = classify(key, value, block)
     if (accepted === rejected) return dropped
     fields[key] = accepted
   }

@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from kos_search import log
+from kos_search import log, trace
 from kos_search.answer import Answerer
 from kos_search.cut import cut_note
 from kos_search.embed import VectorEngine
@@ -100,6 +100,7 @@ class Service:
         if wake:
             self.vectors.wake.set()
         facts = {"operation_id": operation_id, "digest": content_id[7:], "note_sha256": digest, "epoch": epoch}
+        trace.emit("INDEX_RESULT", **facts, outcome=result["outcome"], publication_seq=seq or 0)
         if result["outcome"] == "indexed":
             if cut.refusal is not None:
                 log.event(9, "put_note", "NOTE_READER_REFUSED", **facts, reader=cut.attempted, reason=cut.refusal)
@@ -313,19 +314,25 @@ def make_handler(service: Service):
                 elif method in ("PUT", "DELETE") and path.startswith("/v1/notes/"):
                     content_id = unquote(path[len("/v1/notes/"):])
                     if method == "PUT":
-                        route, result = "put_note", service.put_note(content_id, self._body(), operation_id)
+                        route = "put_note"
+                        result = service.put_note(content_id, self._body(), operation_id)
                     else:
                         route, result = "delete_note", service.delete_note(content_id, operation_id)
                 elif method == "PUT" and path == "/v1/holders":
                     route, result = "put_holders", service.put_holders(self._body())
                 elif method == "POST" and path == "/v1/search":
-                    route, result = "search", service.search(self._body(), operation_id)
+                    route = "search"
+                    result = service.search(self._body(), operation_id)
                 elif method == "POST" and path == "/v1/answer":
-                    route, result = "answer", service.answer(self._body(), operation_id)
+                    route = "answer"
+                    result = service.answer(self._body(), operation_id)
                 else:
                     raise HttpError(404, "not_found")
                 self._send(200, result)
             except HttpError as error:
+                if route in ("answer", "search", "put_note"):
+                    block = {"answer": "ANSWER_REFUSED", "search": "QUERY_FAILED", "put_note": "INDEX_REFUSED"}[route]
+                    trace.emit(block, operation_id=operation_id, reason=error.code, http_status=error.status)
                 self._send(error.status, {"error": error.code})
             except Exception as error:
                 if route == "answer":

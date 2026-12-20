@@ -83,6 +83,11 @@ describe("GET /configuration/models", () => {
       assert.strictEqual(headers.get("cache-control"), "no-store")
       assert.ok(headers.get("x-operation-id"))
       assert.strictEqual(json.state, "read")
+      assert.strictEqual(json.health.operationId, headers.get("x-operation-id"))
+      assert.strictEqual(json.health.models.freshness, "current")
+      assert.strictEqual(json.health.models.roles[0].versionReason, "not_reported")
+      assert.strictEqual(json.health.queues[0].count, null)
+      assert.strictEqual(json.health.backup.freshnessReason, "no_policy")
       assert.strictEqual(json.layer, "owner")
       assert.deepStrictEqual(json.routes, { text: "harness", media: "harness" })
       assert.deepStrictEqual(json.stages.map((s: any) => s.stage),
@@ -177,6 +182,7 @@ describe("GET /configuration/models", () => {
       writeFileSync(path, FILE)   // touched, same bytes
       assert.strictEqual((yield* Effect.promise(() => call())).json.file.changedSinceCheck, false)
       writeFileSync(path, FILE + "# edited\n")
+      assert.equal((yield* Effect.promise(() => call())).json.health.models.freshness, "stale")
       assert.strictEqual((yield* Effect.promise(() => call())).json.file.changedSinceCheck, true)
       writeFileSync(path, FILE)
       assert.strictEqual((yield* Effect.promise(() => call())).json.file.changedSinceCheck, false)

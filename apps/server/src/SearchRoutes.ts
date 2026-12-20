@@ -19,6 +19,7 @@
 //
 // Every answer says `Cache-Control: no-store` and carries `X-Operation-Id`. The route writes one event of its own,
 // `SEARCH_REQUEST_REFUSED`, for a call it refuses before the search function; the search function writes the rest.
+import { citationTrace, clientAttempt } from "./CitationTrace.ts"
 import { CitationInput, makeCitation } from "./CitationPreview.ts"
 import { Effect, Layer, Schema, SchemaAST, SchemaIssue, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
@@ -210,16 +211,29 @@ export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     })
   )
 
-  yield* router.add("POST", "/notes/citation", Effect.suspend(() => {
+  yield* router.add("POST", "/notes/citation", Effect.gen(function*() {
     const operationId = randomUUID()
-    pipelineTrace("Citation", "CITATION_REQUESTED", { operation_id: operationId, channel: "http", attempt: 1 })
-    return post(operationId,
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const fields = { operation_id: operationId, channel: "http", attempt: 1,
+      client_attempt_id: clientAttempt(request.headers["x-citation-attempt"]) }
+    citationTrace("CITATION_REQUESTED", fields)
+    // Once decoded, the bound reader owns cancellation and can include its provenance.
+    let reading = false
+    return yield* post(operationId,
       (json, bytes) => Schema.decodeUnknownEffect(CitationInput)(json, strictly).pipe(Effect.mapError(() =>
         new Refusal({ reason: "invalid_request", message: "Invalid citation request.", status: 400, bytes }))),
-      (input) => readCitation(operationId, input, "http").pipe(Effect.map((result) =>
-        "preview" in result ? { _tag: "Success" as const, success: result } :
-          { _tag: "Failure" as const, failure: { kind: "request" as const, message: result.message } }))
-    ).pipe(Effect.catchTag("Refusal", refused(operationId, "CITATION_REJECTED")))
+      (input) => {
+        reading = true
+        return readCitation(operationId, input, "http").pipe(Effect.map((result) =>
+          "preview" in result ? { _tag: "Success" as const, success: result } :
+            { _tag: "Failure" as const, failure: { kind: "request" as const, message: result.message } }))
+      }
+    ).pipe(
+      Effect.onInterrupt(() => Effect.sync(() => {
+        if (!reading) citationTrace("CITATION_CANCELLED", { ...fields, reason: "cancelled" })
+      })),
+      Effect.catchTag("Refusal", refused(operationId, "CITATION_REJECTED"))
+    )
   }))
 
   // Whether an answer can be asked here: the page shows its block only when this says `configured`.

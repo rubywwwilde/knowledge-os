@@ -183,6 +183,50 @@
   "identity_gap": {
    "pattern": "(?:missing_id|conflict|overflow|unverified|-)",
    "sample": "-"
+  },
+  "provider_id": {
+   "pattern": "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+   "sample": "1b5fb020-2aa4-429d-8247-5300d886230d"
+  },
+  "provider_count": {
+   "pattern": "\\d{1,9}",
+   "sample": "1"
+  },
+  "dispatch_count": {
+   "pattern": "[012]",
+   "sample": "2"
+  },
+  "http_status": {
+   "pattern": "[1-5]\\d{2}",
+   "sample": "429"
+  },
+  "attempt_kind": {
+   "pattern": "initial|retry",
+   "sample": "retry"
+  },
+  "provider_stage": {
+   "pattern": "enrich|vision",
+   "sample": "enrich"
+  },
+  "provider_outcome": {
+   "pattern": "ok|refused|failed|timeout|cut|unknown",
+   "sample": "failed"
+  },
+  "provider_reason": {
+   "pattern": "preflight|budget|requests|timeout|transport|http_status|stream_invalid|stream_cut|provider_refused|rate_limited|provider_allowance|key_refused|context_length_exceeded|unknown|egress_not_allowed|model_abstained|native_text_repeated|model_output_limit|invalid_page_answer|model_answer_invalid|model_unreachable|model_response_limit|receipt_missing|receipt_invalid|model_refused|model_not_configured|model_budget|source_not_authorized|page_not_authorized|visual_unit_not_authorized|model_request_invalid|model_timeout|model_answer_truncated",
+   "sample": "stream_invalid"
+  },
+  "pass_role": {
+   "pattern": "draft|review",
+   "sample": "draft"
+  },
+  "vision_mode": {
+   "pattern": "scan|mixed|describe|invalid",
+   "sample": "scan"
+  },
+  "vision_unit": {
+   "pattern": "page|picture",
+   "sample": "picture"
   }
  },
  "keys": {
@@ -854,7 +898,24 @@
   "paired_local": "counter",
   "paired_scan": "counter",
   "retained": "counter",
-  "alignment_limited": "counter"
+  "alignment_limited": "counter",
+  "request_id": "provider_id",
+  "attempt_id": "provider_id",
+  "parent_attempt_id": "provider_id",
+  "winner_id": "provider_id",
+  "pending_attempt_id": "provider_id",
+  "dispatch_count": "dispatch_count",
+  "http_status": "http_status",
+  "attempt_kind": "attempt_kind",
+  "provider_stage": "provider_stage",
+  "provider_outcome": "provider_outcome",
+  "provider_reason": "provider_reason",
+  "pass_role": "pass_role",
+  "vision_call": "provider_count",
+  "vision_mode": "vision_mode",
+  "vision_unit": "vision_unit",
+  "diagram_retry": "flag",
+  "occurrence": "provider_count"
  },
  "reasons": [
   "answer_cap_invalid",
@@ -1297,7 +1358,20 @@
   "image_missing",
   "image_mismatch",
   "docker_timeout",
-  "sweep_failed"
+  "sweep_failed",
+  "requests",
+  "provider_allowance_signal",
+  "context_length_exceeded",
+  "http_status",
+  "provider_allowance",
+  "provider_refused",
+  "rate_limited",
+  "stream_cut",
+  "stream_invalid",
+  "clock_skew",
+  "observation_limit",
+  "speech_disabled",
+  "step_failed"
  ],
  "comment_trace_only_reasons": "Reasons that appear in trace lines or as a status word of a snapshot, never as a failure reason the host must accept: startup refusals, page-level and discovery-rejection reasons (Rejection codes), and the describe-stage words not_described and not_converted (door.py _note: the service replies with them while a stage has not run; the host reads them as status in checkedSnapshot, not through serviceReason, so the host test keeps them out of the accepted set)."
 }

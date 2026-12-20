@@ -29,8 +29,39 @@ export const docTypes = [
   "chat", "meeting_notes", "contract", "report", "plan", "letter", "note", "table", "calendar", "article", "other"
 ] as const
 
+// Worker reasons and error class names can arrive as unconstrained strings.
+// Keep the response unchanged, but never copy unfamiliar values to stderr.
+const reasons = new Set(`
+  unknown_file not_a_file unexpected invalid_answer disabled not_provided unreachable waiting starting stopping down
+  startup_timeout spawn_failed child_exited status_failed invalid_readiness instance_setup_failed overlapping_storage
+  worker_binding invalid_model_config model_config_check_failed instance_in_use search_not_ready no_passages
+  all_statements_removed wrong_language no_statements timeout timed_out rate_limited server_error unauthorized
+  job_held answer_cut bad_answer daily_cap_reached unavailable failed refused not_configured answer_not_configured
+  malformed_job model_config_unloadable model_not_configured key_not_referenced transcripts_not_allowed
+  config_file_unsafe config_unreadable config_file_too_large config_file_missing config_unparsable unknown_key field_missing
+  field_type_invalid config_version_unsupported layer_invalid provider_name_invalid protocol_unsupported locality_invalid
+  field_not_for_protocol endpoint_invalid key_literal_refused key_reference_invalid job_unknown job_not_built use_entry_invalid
+  language_invalid request_param_reserved request_param_unknown request_param_invalid egress_rule_invalid local_provider_not_loopback
+  proxy_without_forwards_to forwards_to_invalid key_on_local_provider customer_layer_cloud job_provider_unknown job_protocol_mismatch
+  job_must_be_local fallback_crosses_locality fallback_not_built same_as_invalid job_without_egress legacy_variable_with_file
+  override_invalid override_provider_unknown override_provider_mismatch job_layer_not_allowed search_rule_invalid key_missing
+  key_file_unsafe answer_cap_invalid job_retired
+  verified content_limit worker_unavailable missing_receipt conversion_pending byte_limit note_changed invalid_note empty
+  index_failed receipt_changed history_changed
+`.trim().split(/\s+/))
+const errorClasses = new Set(["ChildStatus", "ChildAnswer", "RangeError", "TypeError", "Error", "SyntaxError", "SchemaError"])
+export function searchTraceFields(fields: TraceFields): TraceFields {
+  const { reason, error_class } = fields
+  return {
+    ...fields,
+    reason: reason === undefined || typeof reason === "string" && (reasons.has(reason) || /^child_status_[1-5]\d{2}$/.test(reason))
+      ? reason : "unknown",
+    error_class: error_class === undefined || typeof error_class === "string" && errorClasses.has(error_class) ? error_class : "unknown"
+  }
+}
+
 const trace = (block: string, fields: TraceFields, importance: number) =>
-  Effect.sync(() => pipelineTrace("McpSearch", block, fields, importance))
+  Effect.sync(() => pipelineTrace("McpSearch", block, searchTraceFields(fields), importance))
 
 const errorClassOf = (cause: Cause.Cause<unknown>) => {
   const error = Cause.squash(cause)

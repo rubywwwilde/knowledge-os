@@ -1,0 +1,51 @@
+.kos-health {
+  margin: 20px 0 28px;
+  max-width: 48rem;
+  font-size: var(--text-s);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.kos-health-services {
+  display: grid;
+  gap: 1px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  margin: 12px 0 8px;
+}
+.kos-health-services > div { padding: 12px; background: var(--paper); }
+.kos-health-services span, .kos-health th { font-weight: 500; text-transform: capitalize; }
+.kos-health-services strong { display: block; font-size: var(--text-heading); margin-top: 2px; }
+.kos-health-services strong::first-letter { text-transform: uppercase; }
+.kos-health-alert { color: var(--danger); }
+.kos-health details { border-top: 1px solid var(--line); margin-top: 10px; }
+.kos-health summary { cursor: pointer; padding: 10px 0 0; font-weight: 600; }
+.kos-health table { border-collapse: collapse; width: 100%; margin: 6px 0; }
+.kos-health td, .kos-health th { text-align: right; padding: 5px 0; }
+.kos-health th:first-child, .kos-health .kos-health-detail { text-align: left; }
+.kos-health tbody th { border-top: 1px solid var(--line); }
+.kos-health tbody td:not(.kos-health-detail) { border-top: 1px solid var(--line); }
+.kos-health thead, .kos-health .kos-health-detail, .kos-health small { color: var(--muted); }
+.kos-health small { display: block; margin-top: 6px; font-size: var(--text-s); }
+
+/* A narrow content column can also occur alongside a wider sidebar. */
+.kos-health { container-type: inline-size; }
+@container (max-width: 31rem) {
+  .kos-health-services { grid-template-columns: minmax(0, 1fr); }
+  .kos-health-services > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 4px 12px;
+    padding: 10px 12px;
+  }
+  .kos-health-services strong { font-size: var(--text); margin: 0; }
+  .kos-health-services small { grid-column: 1 / -1; margin: 0; }
+  .kos-health summary { padding: 12px 0 4px; }
+  .kos-health td, .kos-health th { padding-block: 8px; overflow-wrap: normal; }
+  .kos-health :is(th, td) + :is(th, td) { padding-left: 10px; }
+  .kos-health .kos-health-label { overflow-wrap: anywhere; }
+}

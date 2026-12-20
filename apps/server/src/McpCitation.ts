@@ -1,8 +1,8 @@
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { McpSchema, McpServer } from "effect/ai"
 import { randomUUID } from "node:crypto"
-import { CitationInput, citationTrace, makeCitation } from "./CitationPreview.ts"
-import { pipelineTrace } from "./PipelineProcess.ts"
+import { CitationInput, makeCitation } from "./CitationPreview.ts"
+import { citationTrace } from "./CitationTrace.ts"
 
 const decode = Schema.decodeUnknownOption(CitationInput)
 export const ReadCitationTool = Layer.effectDiscard(Effect.gen(function*() {
@@ -23,7 +23,7 @@ export const ReadCitationTool = Layer.effectDiscard(Effect.gen(function*() {
     annotations: Context.empty(),
     handle: Effect.fnUntraced(function*(payload) {
       const operationId = randomUUID()
-      pipelineTrace("Citation", "CITATION_REQUESTED", { operation_id: operationId, channel: "mcp", attempt: 1 })
+      citationTrace("CITATION_REQUESTED", { operation_id: operationId, channel: "mcp", attempt: 1 })
       const input = decode(payload, { onExcessProperty: "error" })
       if (Option.isNone(input)) {
         citationTrace("CITATION_REJECTED", {

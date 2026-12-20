@@ -151,7 +151,7 @@ const GraphRunStatus = Tool.make("graph_run_status", {
   description: "Whether the graph can be updated or applied now, the run in hand (its job, phase and counts) and the last finished run with its outcome. " +
     "For a process, use last.outcome even if exitCode is zero. counts.notes includes done, unchanged, skipped and notDone. " +
     "skippedReasons explains skips. counts.deferred is the subset awaiting finalization and is absent when unknown. " +
-    "notStarted is separate. This read never starts a run.",
+    "notStarted is separate. requestId identifies this read, which never starts a run.",
   parameters: Tool.EmptyParams,
   success: Answer, failure: InboxRefused
 }).annotateMerge(reads)
@@ -285,6 +285,9 @@ export const InboxToolHandlers = InboxTools.toLayer(Effect.gen(function*() {
       )
       return { operationId }
     }),
-    graph_run_status: () => graph.readStatus("mcp", randomUUID()).pipe(Effect.map((status) => ({ ...status })))
+    graph_run_status: () => {
+      const requestId = randomUUID()
+      return graph.readStatus("mcp", requestId).pipe(Effect.map((status) => ({ ...status, requestId })))
+    }
   })
 }))

@@ -10,6 +10,7 @@ from kos_graph.extraction import model as model_mod, prompt as prompt_mod
 from kos_graph.store import Store
 
 from extraction_support import answer, obj
+from harness_support import events
 from test_amendment4 import CIDS, stand3  # noqa: F401  (three contents that hold the one invented note)
 from test_egress import rule, use_file
 from test_extraction_cli import CID, QUOTE, URL, last, process, run
@@ -278,8 +279,16 @@ def test_a_timeout_on_every_attempt_of_the_second_look_makes_every_pair_call_fai
     code, out, err = real_run(lake, data, capsys, CIDS[1])
     item = next(i for i in draft_of(data, CIDS[1])["items"] if i["id"] == "p")
     assert code == 0 and item["second_look"]["reason"] == "call_failed" and len(scripted.posted) == 2      # one extraction, one try: a timeout is not retried (amendment 31)
-    assert err.count("reason=timeout") == 1 and "retry=no" in next(l for l in err.splitlines() if "reason=timeout" in l)
-    assert err.count("reason=timeout") == 1 and "stage=second_look" in next(l for l in err.splitlines() if "reason=timeout" in l)
+    failed, = events(err, "MODEL_CALL_FAILED")
+    assert (failed["reason"], failed["retry"], failed["stage"]) == ("timeout", "no", "second_look")
+    # The physical timeout and the logical close describe the same failed call.
+    finished, = [row for row in events(err, "PROVIDER_FINISHED") if row["stage"] == "second_look"]
+    closed, = [row for row in events(err, "PROVIDER_CLOSED") if row["stage"] == "second_look"]
+    for row in (finished, closed):
+        assert row["provider_reason"] == row["provider_outcome"] == "timeout"
+        assert row["request_id"] == failed["request_id"]
+    assert finished["attempt_id"] == failed["attempt_id"]
+    assert closed["dispatch_count"] == "1"
 
 
 def test_a_truncated_second_look_answer_makes_one_request_and_every_pair_answer_invalid(stand3, scripted, capsys, monkeypatch, tmp_path):

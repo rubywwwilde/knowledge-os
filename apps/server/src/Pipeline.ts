@@ -40,10 +40,13 @@ export type ModelsPageState =
   | { readonly kind: "not_checked" }
   | { readonly kind: "disabled" }
   | { readonly kind: "check_failed"; readonly reason: "invalid_model_config" | "model_config_check_failed"; readonly at: Date }
-  | { readonly kind: "read"; readonly check: ModelsCheck; readonly at: Date }
+  | { readonly kind: "read"; readonly check: ModelsCheck; readonly at: Date; readonly generation?: number; readonly labels?: ReadonlySet<string> }
 
 export class ModelsPageCheck extends Context.Service<ModelsPageCheck, {
   readonly latest: Effect.Effect<ModelsPageState>
+  readonly hostError?: ReturnType<typeof makePipelineQueue>["hostError"]
+  readonly hostHealth?: ReturnType<typeof makePipelineQueue>["hostHealth"]
+  readonly workerHealth?: ReturnType<typeof makePipelineQueue>["workerHealth"]
 }>()("knowledge-os/server/ModelsPageCheck") {}
 
 // One construction gives both services, so they share one queue and one supervisor (SPEC-030).
@@ -189,7 +192,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
       queue.setModelsConfigured(modelsConfigured)
       if (graph !== undefined) {
         graphCheck = { row: graph.row, models: graph.models }
-        modelsPage = { kind: "read", check: graph.page, at: graph.at }
+        modelsPage = { kind: "read", check: graph.page, at: graph.at, generation: child.health().starts, labels: graph.models }
         // SPEC-114, S3: the agents' "Enrich again" setting of this check, told once per check read. EnrichAgain.ts reads it
         // from `ModelsPageCheck`, so the latest check is its only source.
         pipelineTrace("EnrichAgain", "ENRICH_AGAIN_MCP_SETTING", {
@@ -279,6 +282,6 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
     Context.add(PipelineReoffer, reofferFolder),
     Context.add(UploadHandoff, uploadHandoff), Context.add(PassCounters, counters), Context.add(PipelineView, PipelineView.of(view.service)),
     Context.add(GraphJobCheck, GraphJobCheck.of({ latest: Effect.sync(() => graphCheck) })),
-    Context.add(ModelsPageCheck, ModelsPageCheck.of({ latest: Effect.sync(() => modelsPage) }))
+    Context.add(ModelsPageCheck, ModelsPageCheck.of({ latest: Effect.sync(() => modelsPage), hostHealth: queue.hostHealth, hostError: queue.hostError, workerHealth: queue.workerHealth }))
   )
 }))

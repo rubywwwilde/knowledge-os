@@ -62,7 +62,8 @@ def test_the_exhaustion_codes_agree_across_both_brokers_and_the_direct_client(pi
 def test_the_user_agent_the_forms_and_the_openrouter_recipient_are_equal_across_the_copies(pipeline_broker):
     transport = pipeline_module("model_transport")
     assert {broker.USER_AGENT, pins.USER_AGENT, model_mod.USER_AGENT, pipeline_broker.USER_AGENT, transport.USER_AGENT} == {"knowledge-os/1.0"}
-    for name in ("CAUSE_FORM", "PROVIDER_FORM", "MODEL_FORM", "HOST_FORM", "PATH_FORM", "SESSION_HEADER_FORM"):
+    assert broker.CAUSES == model_mod.CAUSES == pipeline_broker.CAUSES
+    for name in ("PROVIDER_FORM", "MODEL_FORM", "HOST_FORM", "PATH_FORM", "SESSION_HEADER_FORM"):
         assert getattr(broker, name).pattern == getattr(pipeline_broker, name).pattern, name
     assert broker.SESSION_HEADER_FORM.pattern == transport.SESSION_HEADER_FORM.pattern
     assert broker.OPENROUTER_RECIPIENT == pins.OPENROUTER_RECIPIENT == pipeline_broker.OPENROUTER_RECIPIENT

@@ -379,7 +379,12 @@ def prepare(built, facts, draft, read, index):
     pieces = [_word(seg.text) for seg in read.eligible.segments]
     objects, ambiguous, seen = {}, set(), set()
 
-    def review(ev, reason, alternatives=()):
+    def review(ev, reason, alternatives=(), *, original=None):
+        if original is not None:
+            # The stored review list deduplicates equal spans. Each original
+            # claim still needs its own decision before compacting the batch.
+            log.event(7, "evidence", "GRAPH_CLAIM_DECISION", run=draft["run"], original_claim=original,
+                      action="withheld", reason=reason, **{"from": ev["start"], "bytes": ev["end"] - ev["start"]})
         if ev is None or (ev["start"], ev["end"], reason, tuple(alternatives)) in seen:
             return
         if "kind" not in ev:
@@ -419,6 +424,8 @@ def prepare(built, facts, draft, read, index):
         if relation not in BOOKKEEPING:
             ev = _span(read, facts, claim)
             if not ev:
+                log.event(7, "evidence", "GRAPH_CLAIM_DECISION", run=draft["run"], original_claim=n,
+                          action="withheld", reason="span_missing")
                 log.event(7, "evidence", "CLAIM_WITHHELD", run=draft["run"], reason="span_missing", claim=n)
                 continue
             speaker, clause, kind = _context(read, ev["start"], ev["end"])
@@ -449,24 +456,26 @@ def prepare(built, facts, draft, read, index):
             ev.update(kind=kind, speaker=speaker, actor=actor, negated=bool(NEGATIVE.search(clause)), dates=temporal,
                       basis="hypothetical" if uncertain else "derived" if any(d["inferred"] for d in temporal) else "explicit")
             if not literal or sum(p.count(literal) for p in pieces) != 1:
-                review(ev, "span_ambiguous", ("first_occurrence", "another_occurrence"))
+                review(ev, "span_ambiguous", ("first_occurrence", "another_occurrence"), original=n)
                 continue
             if subject in ambiguous or target in ambiguous:
-                review(ev, "identity_uncertain", ("same_person", "different_people"))
+                review(ev, "identity_uncertain", ("same_person", "different_people"), original=n)
                 continue
             if (assignment or participation) and not identified:
-                review(ev, "actor_uncertain", ("participant", "other_role") if participation else ("task_actor", "another_role"))
+                review(ev, "actor_uncertain", ("participant", "other_role") if participation else ("task_actor", "another_role"), original=n)
                 continue
             if uncertain or ((target or relation in ("role", "due_date", "date")) and (ev["negated"] or kind == "proposal")):
-                review(ev, "relationship_uncertain", ("confirmed", "not_confirmed"))
+                review(ev, "relationship_uncertain", ("confirmed", "not_confirmed"), original=n)
                 continue
             if membership and not identified:
-                review(ev, "relationship_uncertain", ("part_of_project", "not_confirmed"))
+                review(ev, "relationship_uncertain", ("part_of_project", "not_confirmed"), original=n)
                 continue
             if relation == "due_date" and len(deadlines[str(claim["subject"])]) > 1:
-                review(ev, "date_conflict", sorted(deadlines[str(claim["subject"])]))
+                review(ev, "date_conflict", sorted(deadlines[str(claim["subject"])]), original=n)
                 continue
             pending.append({"claim": len(claims), "relation": relation, "evidence": ev})
+        log.event(7, "evidence", "GRAPH_CLAIM_DECISION", run=draft["run"], original_claim=n,
+                  action="offered", claim=len(claims))
         positions[n] = len(claims)
         claims.append(claim)
     built.batch["claims"] = claims
@@ -504,6 +513,7 @@ def bind(store, draft, answers):
         result["evidence"] = ev
         published.append(fact)
         log.event(7, "evidence", "CLAIM_BOUND", run=draft["run"], key=log.short(result["key"]), epoch=ev["epoch"],
+                  claim=fact["claim"], **log.assertion_identity(result["key"]), file_id=log.holder(ev["fileId"]),
                   content_id=ev["contentId"], note_sha256=ev["noteContentId"], **{"from": ev["start"], "bytes": ev["end"] - ev["start"]},
                   kind=ev["kind"], mode=ev["basis"], outcome=result["outcome"])
     document["facts"] = published

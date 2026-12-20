@@ -174,8 +174,11 @@ def test_local_split_arguments_round_trip(stand, left, right):
         {"role": "assistant", "content": [dict(TOOL, input=args)]},
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": TOOL["id"], "content": str(left + right)}]}]
     first, last = stand.outcomes(0, 0)
+    assert all(row["provider_outcome"] == "ok" for row in stand.rows if row["event"] == "provider_closed")
+    assert all(post["tools"][0]["name"] == "add" for post in stand.seen)
+    assert '"add"' not in json.dumps(stand.rows) and TOOL["id"] not in json.dumps(stand.rows)
     if stand.module is not harness_broker:
-        assert (first["tool_blocks"], first["tool"], first["finish"]) == (1, "add", "tool_use")
+        assert (first["tool_blocks"], first["tool"], first["finish"]) == (1, "other", "tool_use")
         assert (last["text_blocks"], last["finish"]) == (1, "end_turn")
 
 
@@ -227,11 +230,13 @@ def test_cloud_preserves_tool_and_settles_usage(stand, route, tool):
                         start(tool), END, dict(finish("tool_use"), usage=dict(usage, input_tokens=None)), STOP])
     assert reply == [dict(START, message=first), start(tool), END, dict(finish("tool_use"), usage=usage), STOP]
     out, = stand.outcomes(cost)
+    assert stand.seen[0]["tools"][0]["name"] == "add"
+    assert '"add"' not in json.dumps(stand.rows) and TOOL["id"] not in json.dumps(stand.rows)
     assert (out["input_tokens"], out["output_tokens"]) == (123, 19)
     assert out["provider"] == ("wafer" if route == "pinned" else None)
     assert ("provider" in stand.seen[0]) == (route == "pinned")
     if stand.module is not harness_broker:
-        assert (out["tool_blocks"], out["tool"], out["finish"]) == (1, "add", "tool_use")
+        assert (out["tool_blocks"], out["tool"], out["finish"]) == (1, "other", "tool_use")
 
 
 @pytest.mark.parametrize("bad", [b"{", [], None], ids=["invalid", "array", "eof"])
@@ -262,3 +267,55 @@ def test_paid_budget_cap(stand):
     stand.start("pinned", limit=1e-9)
     stand.post([START, STOP], status=400)
     stand.outcomes(denied="budget")
+
+
+@pytest.mark.parametrize("reason,parts,outcome,code", [
+    ("end_turn", None, "ok", None),
+    ("refusal", None, "refused", "provider_refused"),
+    ("model_context_window_exceeded", None, "cut", "stream_cut"),
+    ("tool_use", ['{"private_marker":'], "failed", "stream_invalid"),
+    ("tool_use", ['{"x":true,', '}'], "failed", "stream_invalid"),
+    ("tool_use", ['{"x":0', '1}'], "failed", "stream_invalid"),
+    ("tool_use", ['{"x":"\\', 'q"}'], "failed", "stream_invalid"),
+    ("tool_use", ['{"x":n', 'ul}'], "failed", "stream_invalid"),
+    ("tool_use", ['[]'], "failed", "stream_invalid"),
+    ("tool_use", ['{}', '{}'], "failed", "stream_invalid"),
+    ("tool_use", [None], "failed", "stream_invalid"),
+    ("tool_use", ['{"x":' + '[' * 64 + '0' + ']' * 64 + '}'], "unknown", "unknown"),
+    ("tool_use", list(r' {"private_marker":[-1.25e+3,0,true,false,null,{},{"k":"\u0022\n"}]} '), "ok", None),
+])
+def test_provider_observation_preserves_paid_delivery_and_accounting(stand, reason, parts, outcome, code):
+    stand.start("pinned")
+    cost = 0.00001
+    events = [dict(START, message={"provider": "wafer", "usage": {"input_tokens": 123}})]
+    if parts is not None:
+        events.extend([start(dict(TOOL, name="read", input={})), *(fragment(x) for x in parts), END])
+    events.extend([dict(finish(reason), usage={"output_tokens": 19, "cost": cost}), STOP])
+    assert stand.post(events) == events
+    native, = stand.outcomes(cost)
+    if parts is not None and stand.module is not harness_broker:
+        assert native["tool"] == "read"
+    assert "private_marker" not in str(stand.rows) and TOOL["id"] not in str(stand.rows)
+    sent, finished, closed = [row for row in stand.rows if row["event"] in
+                              ("provider_dispatched", "provider_finished", "provider_closed")]
+    assert finished["http_status"] == 200 and closed["dispatch_count"] == 1
+    assert sent["attempt_id"] == finished["attempt_id"]
+    assert sent["request_id"] == finished["request_id"] == closed["request_id"]
+    for row in (finished, closed):
+        assert row["provider_outcome"] == outcome and row.get("provider_reason") == code
+    if outcome == "ok":
+        assert closed["winner_id"] == sent["attempt_id"]
+    else:
+        assert "winner_id" not in closed
+
+
+def test_observation_size_limit_never_truncates_a_valid_worker_reply(stand, monkeypatch):
+    monkeypatch.setattr(stand.module._ToolSyntax, "MAX_CHARS", 12)
+    stand.start()
+    events = [START, start(dict(TOOL, input={})), fragment('{"secret":'), fragment('"hidden"}'),
+              END, finish("tool_use"), STOP]
+    assert stand.post(events) == events
+    stand.outcomes(0)
+    finished, closed = [row for row in stand.rows if row["event"] in ("provider_finished", "provider_closed")]
+    assert finished["provider_outcome"] == closed["provider_outcome"] == "unknown"
+    assert "winner_id" not in closed and "hidden" not in str(stand.rows)

@@ -21,7 +21,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kos_search import claim_evidence, log
+from kos_search import claim_evidence, log, trace
 from kos_search.cut import unit_form
 from kos_search.jobs import format_number
 from kos_search.normal import check_form
@@ -418,6 +418,7 @@ class GraphReader:
         outcome.counters["facts_below_score"] = stats.get("below", 0)
         outcome.counters["select_ms"] = stats.get("ms", 0)
         read.done = True
+        trace.graph_selection(read.operation_id, read.candidates, selected, outcome.facts)
         self.log(read)
         return outcome
 
@@ -484,6 +485,7 @@ def select_facts(candidates: list[Candidate], query: str, seeds: Seeds, context)
     if left < context.timing.model_min_left:
         return fallback("code_no_time")
     if reranker.precheck() is not None:
+        trace.denied(context.operation_id, "rerank", "select", "held")
         return fallback("code_refused")
     # A recording's fact reaches the rerank job only when that job may receive transcripts; else it is left out of the request, and
     # only the code's selection may choose it (it is a candidate at all only because the answer's own provider may receive them).
@@ -492,13 +494,15 @@ def select_facts(candidates: list[Candidate], query: str, seeds: Seeds, context)
         return fallback("code_transcripts_held")
     row = context.reserve()
     if row is None:
+        trace.denied(context.operation_id, "rerank", "select", "cap")
         return fallback("code_daily_cap")
     sent = scorable[:RERANK_FACTS]
     documents = [f'{candidate.line} — "{candidate.quote}"' for candidate in sent]
     deadline = min(context.timing.select_deadline, left - 1)
     local = reranker.job.job.locality == "local"
     try:
-        result = reranker.rerank(query, documents, context.operation_id, purpose="select", deadline=deadline)
+        with trace.caller(ledger_row=row):
+            result = reranker.rerank(query, documents, context.operation_id, purpose="select", deadline=deadline)
     except Exception:
         # the request may have gone out: an unknown cost is never free (the per-answer cap for a cloud job, 0 for a local one)
         context.settle(row, 0.0 if local else context.spec.cap_answer)

@@ -14,6 +14,7 @@ from socketserver import ThreadingMixIn
 import sys
 import threading
 import time
+import uuid
 
 MODEL = "deepseek/deepseek-v4.1-flash"
 SOCKET = "/broker/generation.sock"
@@ -56,7 +57,10 @@ ALLOWANCE_CAUSES = frozenset({"insufficient_quota", "billing_hard_limit_reached"
 ALLOWANCE_RETRY_SECONDS = 30
 SHORT_RETRY_AFTER = 60
 MAX_CAUSE_BYTES = 16 * 1024
-CAUSE_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
+# A provider-supplied code can itself be private text. Only known categories
+# survive into the broker stream, including every code used to decide a resend.
+CAUSES = ALLOWANCE_CAUSES | {"forbidden", "unauthorized", "invalid_api_key", "authentication_error",
+                             "rate_limit_exceeded", "rate_limit_error", "permission_error", "overloaded_error"}
 PROVIDER_FORM = re.compile(r"[a-z][a-z0-9_]{0,29}")
 MODEL_FORM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 HOST_FORM = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
@@ -110,11 +114,61 @@ def _json(value):
 LOCK = threading.RLock()
 
 
+# This module also ships as a single file. Each handler owns one logical request,
+# including any allowance resend. Neither ID enters the untrusted worker or the POST.
+_active = threading.local()
+
+
 def _record(event, **fields):
+    observation = getattr(_active, "observation", None)
+    if observation is not None:
+        fields["request_id"] = observation.request_id
     line = _json({"event": event, **fields}).decode()
     with LOCK:
         sys.stdout.write(line + "\n")
         sys.stdout.flush()
+
+
+class _Observation:
+    def __init__(self):
+        self.request_id = str(uuid.uuid4())
+        self.attempt = self.parent = self.status = None
+        self.call = None
+        self.count = 0
+        self.outcome = "unknown"
+        self.reason = "unknown"
+
+    def emit(self, event, **facts):
+        try:
+            _record(event, request_id=self.request_id, **facts)
+        except Exception:
+            # The independently expected send remains a gap. Never retry for a logging error.
+            pass
+
+    def dispatch(self):
+        self.count += 1
+        self.attempt = self.call.attempt_id
+        self.status = None
+        self.result("unknown", "unknown")
+        self.emit("provider_dispatched", attempt_id=self.attempt,
+                  attempt_kind="initial" if self.parent is None else "retry",
+                  **({} if self.parent is None else {"parent_attempt_id": self.parent}))
+
+    def result(self, outcome, reason=None):
+        self.outcome, self.reason = outcome, reason
+
+    def finish(self):
+        if self.attempt is not None:
+            self.emit("provider_finished", attempt_id=self.attempt, provider_outcome=self.outcome,
+                      **({} if self.reason is None else {"provider_reason": self.reason}),
+                      **({} if self.status is None else {"http_status": self.status}))
+            self.parent, self.attempt = self.attempt, None
+
+    def close(self):
+        self.finish()
+        self.emit("provider_closed", dispatch_count=self.count, provider_outcome=self.outcome,
+                  **({} if self.reason is None else {"provider_reason": self.reason}),
+                  **({"winner_id": self.parent} if self.outcome == "ok" else {}))
 
 
 def _at(usage, path):
@@ -341,11 +395,142 @@ def _request(key, raw, deadline, recipient=None, session=None):
     if recipient["session_header"] and session is not None:
         headers[recipient["session_header"]] = session
     try:
+        observation = getattr(_active, "observation", None)
+        if observation is not None:
+            observation.dispatch()
         connection.request("POST", recipient["path"], raw, headers)
         return connection, connection.getresponse()
     except BaseException:
         connection.close()
         raise
+
+
+class _ToolSyntax:
+    """Observe one Messages tool block at a time without assembling or saving arguments.
+
+    The two standalone brokers ship separately. Keep this grammar in sync via
+    test_harness_tool_stream. The limits apply to observation only, never delivery.
+    """
+    MAX_CHARS = 256 * 1024
+    MAX_DEPTH = 64
+    # Streaming JSON numbers. Symbols 0 and 1 denote zero and any nonzero digit.
+    NUMBERS = {
+        "minus": {"0": "zero", "1": "integer"},
+        "zero": {".": "dot", "e": "exponent"},
+        "integer": {"0": "integer", "1": "integer", ".": "dot", "e": "exponent"},
+        "dot": {"0": "fraction", "1": "fraction"},
+        "fraction": {"0": "fraction", "1": "fraction", "e": "exponent"},
+        "exponent": {"+": "sign", "-": "sign", "0": "digits", "1": "digits"},
+        "sign": {"0": "digits", "1": "digits"},
+        "digits": {"0": "digits", "1": "digits"},
+    }
+
+    def __init__(self):
+        self.index = self.state = None
+        self.stack = []
+        self.remaining = self.MAX_CHARS
+        self.escaped = self.invalid = self.limited = False
+        self.hex_left = 0
+        self.literal = ""
+
+    def observe(self, event):
+        if self.invalid or self.limited:
+            return
+        kind = event.get("type")
+        index = event.get("index")
+        if kind in ("content_block_start", "content_block_stop", "message_stop"):
+            # Some streams end the final block directly with message_stop.
+            if self.index is not None and kind == "content_block_stop" and (type(index) is not int or index != self.index):
+                self.invalid = True
+            if self.state not in (None, "done"):
+                self.invalid = True
+            self.index = self.state = None
+            if kind == "content_block_start" and _object(event.get("content_block")).get("type") == "tool_use":
+                if type(index) is int and 0 <= index <= 0x7fffffff:
+                    self.index = index
+                else:
+                    self.invalid = True
+        elif kind == "content_block_delta":
+            delta = _object(event.get("delta"))
+            if delta.get("type") != "input_json_delta":
+                self.invalid = self.index is not None
+                return
+            part = delta.get("partial_json")
+            if type(index) is not int or index != self.index or not isinstance(part, str):
+                self.invalid = True
+                return
+            self.remaining -= len(part)
+            if self.remaining < 0:
+                self.limited = True
+                return
+            if self.state is None:
+                self.state = "root"
+            for char in part:
+                if not self._step(char):
+                    self.invalid = not self.limited
+                    return
+
+    def _step(self, char):
+        state = self.state
+        if state in ("key_string", "string"):
+            if self.hex_left:
+                self.hex_left -= 1
+                return char in "0123456789abcdefABCDEF"
+            if self.escaped:
+                self.escaped = False
+                self.hex_left = 4 if char == "u" else 0
+                return char in '"\\/bfnrtu'
+            if char == '"':
+                self.state = "colon" if state == "key_string" else "after"
+            self.escaped = char == "\\"
+            return char >= " "
+        if self.literal:
+            if char != self.literal[0]:
+                return False
+            self.literal = self.literal[1:]
+            return True
+        if state in self.NUMBERS:
+            symbol = "1" if "1" <= char <= "9" else "e" if char == "E" else char
+            transition = self.NUMBERS[state].get(symbol)
+            if transition:
+                self.state = transition
+                return True
+            if state not in ("integer", "zero", "fraction", "digits"):
+                return False
+            state = self.state = "after"
+        if char in " \t\n\r":
+            return True
+        if char in "}]" and state in ("after", "first_key", "first_value"):
+            if not self.stack or self.stack.pop() != char:
+                return False
+            self.state = "after" if self.stack else "done"
+        elif state == "after" and char == ",":
+            self.state = "key" if self.stack[-1] == "}" else "value"
+        elif state in ("key", "first_key") and char == '"':
+            self.state = "key_string"
+        elif state == "colon" and char == ":":
+            self.state = "value"
+        elif state in ("root", "value", "first_value"):
+            if state == "root" and char != "{":
+                return False
+            if char in "{[":
+                if len(self.stack) >= self.MAX_DEPTH:
+                    self.limited = True
+                    return False
+                self.stack.append("}" if char == "{" else "]")
+                self.state = "first_key" if char == "{" else "first_value"
+            elif char == '"':
+                self.state = "string"
+            elif char in "tfn":
+                self.literal = {"t": "rue", "f": "alse", "n": "ull"}[char]
+                self.state = "after"
+            elif char == "-" or "0" <= char <= "9":
+                self.state = "minus" if char == "-" else "zero" if char == "0" else "integer"
+            else:
+                return False
+        else:
+            return False
+        return True
 
 
 class Call:
@@ -355,6 +540,9 @@ class Call:
         self.key = key
         self.recipient = recipient or OPENROUTER_RECIPIENT
         self.session = session
+        self.attempt_id = None
+        self.stream_invalid = False
+        self.tool_syntax = _ToolSyntax()
         self.skipped = False       # a latch set by another request ended this one before anything was sent: it settles at 0
         self.signalled = False     # this request's first exhaustion signal was seen and its one resend sent
         self.deadline = deadline
@@ -377,12 +565,29 @@ class Call:
                     max_tokens=self.max_tokens, charged_upper_usd=self.upper, basis=self.basis)
 
     def open(self):
+        self.attempt_id = str(uuid.uuid4())
+        observation = getattr(_active, "observation", None)
+        if observation is not None:
+            observation.call = self
         connection, response = _request(self.key, self.raw, self.deadline, self.recipient, self.session)
         self.status = response.status
+        if observation is not None:
+            observation.status = response.status
+            if response.status != 200:
+                observation.result("refused" if 400 <= response.status < 500 else "failed", "http_status")
         return connection, response
 
     def observe(self, value):
         row = _object(value)
+        try:
+            self.tool_syntax.observe(row)
+        except Exception:
+            self.tool_syntax.limited = True  # A diagnostic failure cannot break a worker stream.
+        block = _object(row.get("content_block"))
+        if (row.get("type") == "error" or
+                row.get("type") == "content_block_start" and block.get("type") == "tool_use"
+                and not isinstance(block.get("input"), dict)):
+            self.stream_invalid = True  # Observe only. Preserve the A1 event and the original settlement.
         for holder in (row, _object(row.get("message"))):
             claimed = holder.get("provider")
             if claimed is not None and self.recipient["upstream_pin"]:   # the upstream is judged only where the route pins it
@@ -453,7 +658,7 @@ def _context_refusal(response):
 
 
 def _cause(response):
-    """The error body's `code` (a string), else its `type`, lower-cased and kept when it is a bounded code, else `-`. Reads at most 16 KiB
+    """The error body's `code` (a string), else its `type`, lower-cased and kept when it is an allowed code, else `-`. Reads at most 16 KiB
     and never the message; never raises (SPEC-099, E4)."""
     try:
         body = json.loads(response.read(MAX_CAUSE_BYTES))
@@ -463,7 +668,7 @@ def _cause(response):
     error = error if isinstance(error, dict) else {}
     value = error.get("code") if isinstance(error.get("code"), str) else error.get("type")
     value = value.lower() if isinstance(value, str) else ""
-    return value if CAUSE_FORM.fullmatch(value) else "-"
+    return value if value in CAUSES else "-"
 
 
 def _retry_after(response):
@@ -477,6 +682,12 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _reply(self, status, reason, permanent=False, recorded=False, cause=None, retry_after=None):
+        observation = getattr(_active, "observation", None)
+        if observation is not None and reason != "upstream":
+            code = reason if reason in ("budget", "requests", "timeout", "provider_refused",
+                                       "provider_allowance", "rate_limited", "key_refused",
+                                       CONTEXT_REFUSAL) else "preflight"
+            observation.result("timeout" if code == "timeout" else "refused", code)
         if not recorded:
             extra = {} if cause is None else {"cause": cause}
             _record("denied", role="generation", reason=reason, status=status, permanent=permanent, **extra)
@@ -490,6 +701,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(_json({"type": "error", "error": {"type": kind, "message": reason}}))
 
     def do_POST(self):
+        observation = _active.observation = _Observation()
+        try:
+            observation.emit("provider_requested")
+            return self._post(observation)
+        finally:
+            observation.close()
+            del _active.observation
+
+    def _post(self, observation):
         if self.path != "/v1/messages":
             return self._reply(404, "path")
         try:
@@ -528,6 +748,7 @@ class Handler(BaseHTTPRequestHandler):
         except RuntimeError as error:
             return self._reply(408, str(error))
         except OSError:
+            observation.result("failed", "transport")
             return
         reply_started = False
         connection = None
@@ -568,7 +789,23 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 reply_started = True
                 self._stream(response, call)
-        except (OSError, ValueError, RuntimeError, http.client.HTTPException):
+                if call.stream_invalid:
+                    observation.result("failed", "stream_invalid")
+                elif not call.complete or call.stop_reason in ("max_tokens", "model_context_window_exceeded"):
+                    observation.result("cut", "stream_cut")
+                elif call.stop_reason == "refusal":
+                    observation.result("refused", "provider_refused")
+                elif call.tool_syntax.invalid:
+                    observation.result("failed", "stream_invalid")
+                elif call.tool_syntax.limited:
+                    observation.result("unknown", "unknown")
+                else:
+                    observation.result("ok")
+        except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
+            if isinstance(error, TimeoutError) or isinstance(error, RuntimeError) and str(error) == "timeout":
+                observation.result("timeout", "timeout")
+            else:
+                observation.result("failed", "stream_invalid" if reply_started else "transport")
             if not reply_started:
                 return self._reply(502, "upstream")
             _record("denied", role="generation", reason="upstream_stream")
@@ -605,6 +842,8 @@ class Handler(BaseHTTPRequestHandler):
         if first and server.deadline - time.monotonic() >= ALLOWANCE_RETRY_SECONDS:
             _record("denied", role="generation", reason="provider_allowance_signal", status=429, permanent=False,
                     cause=cause)
+            _active.observation.result("refused", "provider_allowance")
+            _active.observation.finish()
             time.sleep(ALLOWANCE_RETRY_SECONDS)
             return True
         server.latch_once((400, "provider_allowance", cause))

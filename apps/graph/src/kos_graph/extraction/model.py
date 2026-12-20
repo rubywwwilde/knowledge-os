@@ -28,6 +28,8 @@ from pathlib import Path
 from kos_graph import fault, log
 from kos_graph.errors import UsageError
 from kos_graph.extraction import draft as draft_mod
+from kos_graph.extraction import provider
+from kos_graph.extraction.provider import current_attempt_id as current_attempt_id
 from kos_graph.extraction import prompt as prompt_mod
 
 SYSTEM_LINE = "You extract objects and links from one note. Reply with JSON only."   # as the winning runs sent it
@@ -66,6 +68,8 @@ class ScheduledRouteRefused(ModelUnavailable):
 
 
 QUOTA_CODES = ("insufficient_quota", "billing_hard_limit_reached", "credit_balance_exhausted")
+CAUSES = frozenset(QUOTA_CODES) | {"forbidden", "unauthorized", "invalid_api_key", "authentication_error",
+                                   "rate_limit_exceeded", "rate_limit_error", "permission_error", "overloaded_error"}
 QUOTA_TYPE = "insufficient_quota"
 QUOTA_MESSAGE = "The model provider reports that this account has no credit; no further note was read."
 ALLOWANCE_MESSAGE = ("The model provider reports that the subscription's allowance for this period is used up; it resets later; "
@@ -140,14 +144,14 @@ def _quota_code(body: bytes) -> str | None:
 
 
 def _cause(body: bytes) -> str:
-    """The error body's `code` (a string), else its `type`, lower-cased and kept when it is a bounded code, else `-`; never the message."""
+    """The error body's `code` (a string), else its `type`, lower-cased and kept when it is an allowed code, else `-`; never the message."""
     try:
         error = json.loads(body.decode("utf-8", "replace"))["error"]
         value = error.get("code") if isinstance(error.get("code"), str) else error.get("type")
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return "-"
     value = value.lower() if isinstance(value, str) else ""
-    return value if re.fullmatch(r"[a-z][a-z0-9_]{0,29}", value) else "-"
+    return value if value in CAUSES else "-"
 
 
 def _retry_after_seconds(headers: dict):
@@ -398,6 +402,7 @@ class _Call:
     """The state of one call, held under one lock: the registered socket, the outcome, whether the caller gave up, the phase."""
 
     def __init__(self):
+        self.trace = provider.active.get()
         self.lock = threading.Lock()
         self.sock = None
         self.result = None       # a `Response` or an exception instance, set once by the worker
@@ -419,6 +424,8 @@ class HttpTransport:
     for `deadline` seconds at most; when the time is up it shuts the worker's registered socket down and raises `TimeoutError` (carrying
     `phase` and `bytes`), whatever the worker is blocked in."""
 
+    observes_send = True
+
     def __init__(self, deadline: float = DEADLINE_SECONDS):
         self.deadline = deadline
 
@@ -432,6 +439,8 @@ class HttpTransport:
             outcome = call.result
             if outcome is None:
                 call.expired = True
+                if call.trace:
+                    call.trace.detached = True
                 if call.sock is not None:
                     try:
                         socket.socket.shutdown(call.sock, socket.SHUT_RDWR)   # the base-class method: a TLS socket's `_sslobj` is not touched
@@ -476,6 +485,7 @@ class HttpTransport:
                     pass
 
     def _work(self, call: _Call, url: str, headers: dict, body: bytes, until: float) -> None:
+        token = provider.active.set(call.trace)
         try:
             outcome = self._request(call, url, headers, body, until)
         except TimeoutError:
@@ -484,10 +494,21 @@ class HttpTransport:
         except BaseException:      # an OSError, an HTTPException, an SSL error: the call has no answer
             outcome = ConnectionError()
         finally:
+            provider.active.reset(token)
             self._release(call)
         with call.lock:
             if not call.expired and call.result is None:
                 call.result = outcome
+                return
+        # A deadline expired while the worker was in flight. Do not attribute
+        # the late completion to the caller or imply a parsed response.
+        if call.trace and call.trace.started:
+            if isinstance(outcome, TimeoutError):
+                call.trace.finish("timeout", "timeout")
+            elif isinstance(outcome, BaseException):
+                call.trace.finish("failed", "transport")
+            else:
+                call.trace.finish("unknown", "late_reply")
 
     def _left(self, until: float) -> float:
         return max(until - time.monotonic(), 0.1)
@@ -531,8 +552,12 @@ class HttpTransport:
         connection.sock = sock
         sent = {**headers, "User-Agent": USER_AGENT, "Connection": "close"}
         sock.settimeout(self._left(until))
+        if call.trace:
+            call.trace.dispatch()
         connection.request("POST", path, body=body, headers=sent)
         reply = connection.getresponse()
+        if call.trace:
+            call.trace.http_status = reply.status
         self._set_phase(call, "body")
         chunks, received = [], 0
         try:
@@ -684,6 +709,17 @@ class ModelSource:
 
     def get(self, attempt: int, prompt_text: str, *, stage: str | None = None, stage_attempt: int | None = None,
             system_line: str = SYSTEM_LINE, root_place: int | None = None, retry_hint: str | None = None) -> CallRecord:
+        phase = stage.split(":", 1)[0] if stage else "single"
+        trace = provider.DirectRequest(self.run, attempt, phase, stage_attempt or 1, root_place)
+        try:
+            return self._get(trace, attempt, prompt_text, stage, system_line, root_place, retry_hint)
+        except ScheduledRouteRefused:
+            trace.logical = provider.result("refused", "scheduled_local_required")
+            raise
+        finally:
+            trace.close()
+
+    def _get(self, trace, attempt, prompt_text, stage, system_line, root_place, retry_hint):
         body = request_body(self.setup, prompt_text, system_line, retry_hint)
         digest = hashlib.sha256(body).hexdigest()
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.setup.key.value()}"}
@@ -694,7 +730,7 @@ class ModelSource:
         allowance_provider = drawn is not None
         url = self.setup.base_url + "/chat/completions"
         record = CallRecord(attempt, digest, body.decode("utf-8"), stage=stage)
-        extra = _stage_fields(stage, root_place)
+        extra = dict(_stage_fields(stage, root_place), request_id=trace.request_id)
         retry, signals, logged = 0, 0, False
         while retry <= len(RETRY_DELAYS):
             if self.setup.scheduled:
@@ -705,7 +741,7 @@ class ModelSource:
                     current = None
                 if (current is None or current != job or loopback_host(url) != self.setup.host
                         or current["base_url"] != self.setup.base_url):
-                    log.event(9, "model", "SCHEDULED_ROUTE_REFUSED", run=self.run, reason="scheduled_local_required")
+                    log.event(9, "model", "SCHEDULED_ROUTE_REFUSED", run=self.run, request_id=trace.request_id, reason="scheduled_local_required")
                     # A refused retry made no new request. Retain the failure(s) that caused the retry.
                     raise ScheduledRouteRefused(record if logged else None)
                 if logged:
@@ -721,7 +757,7 @@ class ModelSource:
             retryable, reason, error_class, headers_back, where = False, "unreachable", "ConnectionError", {}, {}
             wait_override = None
             try:
-                response = self.transport.post(url, headers, body)
+                response = trace.send(self.transport, url, headers, body)
             except TimeoutError as error:      # amendment 31: not retried; the same request would hold the same deadline again
                 reason, error_class = "timeout", "TimeoutError"
                 if getattr(error, "phase", None) is not None:
@@ -732,7 +768,20 @@ class ModelSource:
                 record.seconds = time.monotonic() - started
                 record.http_status = response.status
                 if response.status == 200:
-                    return self._answered(record, response, started, settled, drawn)
+                    answer = self._answered(record, response, started, settled, drawn)
+                    log.event(7, "model", "MODEL_CALL_ANSWERED", run=self.run, request_id=trace.request_id,
+                              attempt_id=trace.attempt_id, attempt=record.attempt, status=response.status,
+                              tokens_in=record.tokens_in, tokens_out=record.tokens_out, tokens_reasoning=record.tokens_reasoning,
+                              cost="-" if record.cost is None else f"{record.cost:.6f}",
+                              allowance="-" if record.allowance is None else f"{record.allowance:.6f}",
+                              ms=int(record.seconds * 1000), finish=record.finish, **_stage_name(record.stage))
+                    if record.finish == "length":
+                        trace.finish("cut", "stream_cut")
+                    elif not isinstance(record.answer_text, str) or not record.answer_text:
+                        trace.finish("failed", "invalid_reply")
+                    else:
+                        trace.finish("ok")
+                    return answer
                 if response.status == 429 and allowance_provider:
                     # An allowance provider's 429 (SPEC-096 amendment (j), j4): a short wait is retried by the delays; an exhaustion signal is
                     # retried once after `ALLOWANCE_WAIT`, and a second ends the command; any other 429 is a rate limit.
@@ -744,7 +793,8 @@ class ModelSource:
                         if signals >= 2:
                             record.rejection = "quota_exhausted"
                             raise QuotaExhausted(attempt, ALLOWANCE_CODE, record, 429, _cause(response.body))
-                        log.event(8, "model", "MODEL_CALL_FAILED", run=self.run, attempt=attempt, reason="allowance_signal",
+                        log.event(8, "model", "MODEL_CALL_FAILED", run=self.run, request_id=trace.request_id, attempt_id=trace.attempt_id,
+                                  attempt=attempt, reason="allowance_signal",
                                   error_class="HTTPError", retry="yes", cause=_cause(response.body), wait_seconds=ALLOWANCE_WAIT,
                                   ms=_ms(started), **_stage_name(stage))
                         record.rejection = "allowance_signal"
@@ -762,14 +812,16 @@ class ModelSource:
                         raise QuotaExhausted(attempt, "402", record, 402)
                     if response.status == 403:                          # refused by the provider; not retried
                         record.rejection = "provider_refused"
-                        log.event(8, "model", "MODEL_CALL_FAILED", run=self.run, attempt=attempt, reason="provider_refused",
+                        log.event(8, "model", "MODEL_CALL_FAILED", run=self.run, request_id=trace.request_id, attempt_id=trace.attempt_id,
+                                  attempt=attempt, reason="provider_refused",
                                   error_class="HTTPError", retry="no", ms=_ms(started), **_stage_name(stage))
                         raise ProviderRefused(attempt, record)
                     reason = "rate_limited" if passing_402 else _failure_reason(response.status)
                     retryable = response.status == 429 or passing_402 or response.status >= 500
                     error_class, headers_back = "HTTPError", response.headers
             will_retry = retryable and retry < len(RETRY_DELAYS)
-            log.event(8, "model", "MODEL_CALL_FAILED", run=self.run, attempt=attempt, reason=reason, error_class=error_class,
+            log.event(8, "model", "MODEL_CALL_FAILED", run=self.run, request_id=trace.request_id, attempt_id=trace.attempt_id,
+                      attempt=attempt, reason=reason, error_class=error_class,
                       retry="yes" if will_retry else "no", ms=_ms(started), **where, **_stage_name(stage))
             record.seconds = time.monotonic() - started       # the last try's record, kept with the failure (reading N-8)
             record.rejection, record.answer_body, record.answer_text = reason, None, ""
@@ -798,11 +850,6 @@ class ModelSource:
             record.allowance = _figure(payload, _path(drawn)) if drawn else None
         except (ValueError, KeyError, IndexError, TypeError):
             record.answer_text = ""
-        log.event(7, "model", "MODEL_CALL_ANSWERED", run=self.run, attempt=record.attempt, status=response.status,
-                  tokens_in=record.tokens_in, tokens_out=record.tokens_out, tokens_reasoning=record.tokens_reasoning,
-                  cost="-" if record.cost is None else f"{record.cost:.6f}",
-                  allowance="-" if record.allowance is None else f"{record.allowance:.6f}",
-                  ms=int(record.seconds * 1000), finish=record.finish, **_stage_name(record.stage))
         return record
 
 

@@ -224,6 +224,7 @@ def extract_text(source: bytes, event, *, page_reader: PageReader | None = None,
     """Collect bounded page outcomes in order, releasing the PDFium lock before dispatch."""
     # Import here so the direct reader has no provider dependency for the disabled route.
     if page_reader is not None:
+        from .. import vision_trace
         from ..model_roles import ModelError
 
     number = None
@@ -296,36 +297,37 @@ def extract_text(source: bytes, event, *, page_reader: PageReader | None = None,
                           **({"language": language} if language else {}))
                     calls += 1
                     try:
-                        reply = (page_reader(number, png, layer.route, language=language) if language
-                                 else page_reader(number, png, layer.route))
-                        evidence = None
-                        recovered = cut = 0
-                        if isinstance(reply, dict):
-                            try:
-                                validate_visual_shape(reply)
-                                # SPEC-108, R2: the lines its own quotes show are kept in the page's reading; a page lists
-                                # no lines (R1), and any it lists are ignored.
-                                reply = {key: value for key, value in reply.items() if key != "lines"}
-                                reply, recovered, cut = complete_text(
-                                    reply, native, min(MAX_PAGE_ANSWER, max(0, MAX_ADDITIONS - additions)))
-                                evidence = validate_visual_answer(reply, mixed=layer.route == "mixed",
-                                                                  allow_ungrounded=True)
-                            except ValueError:
-                                raise PdfReadError("invalid_page_answer") from None
-                            dropped_claims = len(reply["claims"]) - len(evidence["claims"])
-                            dropped_credits = len(reply["credits"]) - len(evidence["credits"])
-                            reply = evidence.pop("text")
-                        answer = _visual_answer(reply, native)
-                        if len(answer) + additions > MAX_ADDITIONS:
-                            raise PdfReadError("model_output_limit")
-                        # SPEC-108: said only for a page reading that was accepted.
-                        if recovered:
-                            event(9, "PAGE_TEXT_RECOVERED", function="extract_text", page=number,
-                                  mode=layer.route, lines=recovered)
-                        if cut:
-                            event(9, "PAGE_TEXT_INCOMPLETE", function="extract_text", page=number,
-                                  mode=layer.route, lines=cut)
-                            note_not_run("text_incomplete")
+                        with vision_trace.reading("page", number, layer.route, False):
+                            reply = (page_reader(number, png, layer.route, language=language) if language
+                                     else page_reader(number, png, layer.route))
+                            evidence = None
+                            recovered = cut = 0
+                            if isinstance(reply, dict):
+                                try:
+                                    validate_visual_shape(reply)
+                                    # SPEC-108, R2: the lines its own quotes show are kept in the page's reading; a page lists
+                                    # no lines (R1), and any it lists are ignored.
+                                    reply = {key: value for key, value in reply.items() if key != "lines"}
+                                    reply, recovered, cut = complete_text(
+                                        reply, native, min(MAX_PAGE_ANSWER, max(0, MAX_ADDITIONS - additions)))
+                                    evidence = validate_visual_answer(reply, mixed=layer.route == "mixed",
+                                                                      allow_ungrounded=True)
+                                except ValueError:
+                                    raise PdfReadError("invalid_page_answer") from None
+                                dropped_claims = len(reply["claims"]) - len(evidence["claims"])
+                                dropped_credits = len(reply["credits"]) - len(evidence["credits"])
+                                reply = evidence.pop("text")
+                            answer = _visual_answer(reply, native)
+                            if len(answer) + additions > MAX_ADDITIONS:
+                                raise PdfReadError("model_output_limit")
+                            # SPEC-108: said only for a page reading that was accepted.
+                            if recovered:
+                                event(9, "PAGE_TEXT_RECOVERED", function="extract_text", page=number,
+                                      mode=layer.route, lines=recovered)
+                            if cut:
+                                event(9, "PAGE_TEXT_INCOMPLETE", function="extract_text", page=number,
+                                      mode=layer.route, lines=cut)
+                                note_not_run("text_incomplete")
                     except (ModelError, PdfReadError) as error:
                         visual_reason = error.args[0] if error.args else "model_error"
                         if not isinstance(visual_reason, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", visual_reason):

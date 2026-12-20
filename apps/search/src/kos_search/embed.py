@@ -17,7 +17,7 @@ from typing import Callable
 
 import numpy as np
 
-from kos_search import log
+from kos_search import log, trace
 from kos_search.jobs import INSTRUCTION, CloudJob, Job, embeddings_validator, format_cost, job_upstream
 from kos_search.store import Index
 
@@ -390,6 +390,8 @@ class VectorEngine:
         job = self.cloud
         pool = ThreadPoolExecutor(max_workers=CLOUD_INFLIGHT, thread_name_prefix="fill")
         run = {"filled": 0, "requests": 0, "retries": 0, "costs": [], "started": None, "reported": 0.0, "op": None}
+        batch_number = 0
+        failed: dict[tuple, str] = {}
         rejected: dict = {"docs": None, "count": 0}      # the batch the provider keeps answering with a bad answer
         try:
             while not self.stopping.is_set():
@@ -415,7 +417,11 @@ class VectorEngine:
                     run["started"], run["reported"], run["op"] = time.monotonic(), time.monotonic(), log.new_operation_id()
                 self._mark_mixed()      # before the first batch under another upstream than the index's (Amendment 1)
                 chunks = [batch[k:k + CLOUD_BATCH] for k in range(0, len(batch), CLOUD_BATCH)]
-                futures = [pool.submit(self._fill_batch, chunk, run["op"]) for chunk in chunks]
+                futures = []
+                for chunk in chunks:
+                    batch_number += 1
+                    prior = failed.get((generation, tuple(doc for doc, _ in chunk)))
+                    futures.append(pool.submit(self._observed_fill, chunk, run["op"], batch_number, prior))
                 for chunk, future in zip(chunks, futures):
                     docs = tuple(doc for doc, _ in chunk)
                     try:
@@ -426,10 +432,16 @@ class VectorEngine:
                         continue
                     run["requests"] += outcome.requests
                     if not outcome.ok:
+                        if outcome.attempt_id:
+                            # At most one pending window of retry parents. A changed batch is a fresh request.
+                            if len(failed) >= CLOUD_INFLIGHT and (generation, docs) not in failed:
+                                failed.pop(next(iter(failed)))
+                            failed[generation, docs] = outcome.attempt_id
                         run["retries"] += 1
                         if outcome.kind == "bad_answer":
                             rejected["docs"], rejected["count"] = docs, (rejected["count"] + 1 if rejected["docs"] == docs else 1)
                         continue
+                    failed.pop((generation, docs), None)
                     if rejected["docs"] == docs:
                         rejected["docs"], rejected["count"] = None, 0
                     if outcome.cost is not None:
@@ -448,6 +460,10 @@ class VectorEngine:
                     self._cloud_report(run, final=False)
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+
+    def _observed_fill(self, chunk, op, number, prior):
+        with trace.caller(fill_batch=number, retry_of=prior):
+            return self._fill_batch(chunk, op)
 
     def _fill_batch(self, chunk: list[tuple[int, str]], op: str):
         job = self.cloud
