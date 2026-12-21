@@ -179,13 +179,15 @@ def test_process_installs_the_handler_on_the_harness_route_and_not_on_the_direct
 # ---- real containers, the stub broker, a real SIGTERM (skips without Docker and the pinned image) ----------------------
 
 def docker_ready():
-    docker = shutil.which("docker")
-    if not docker:
+    """Docker answers and the pinned image is here, by the runner's own check (T-389: a refused connection is asked again, so a momentary
+    refusal does not skip the live tests)."""
+    if not shutil.which("docker"):
         return False
     try:
-        return subprocess.run([docker, "image", "inspect", pins.IMAGE], capture_output=True, timeout=20).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
+        runner.check_runtime()
+    except runner.InfraError:
         return False
+    return True
 
 
 needs_docker = pytest.mark.skipif(not docker_ready(), reason="no Docker or the pinned image is absent")
@@ -468,6 +470,13 @@ def test_33_types_apply_installs_the_routes_handler_for_both_signals_before_its_
 
 def test_33_with_every_call_sleeping_to_its_bound_the_cleanup_ends_within_12_seconds_in_two_steps(tmp_path, monkeypatch):
     calls = install(tmp_path, monkeypatch, FAKE_SLEEP_ALL="1")
+    launched = []                                                                # T-389: when the runner started each `rm` (step 1's own clock)
+    start_removal = runner._start_removal
+
+    def timed_removal(docker, name):
+        launched.append(time.time())
+        return start_removal(docker, name)
+    monkeypatch.setattr(runner, "_start_removal", timed_removal)
     spec, fired = pass_spec(calls)
     result = runner.run_attempt(spec)
     ended = time.monotonic()
@@ -476,7 +485,9 @@ def test_33_with_every_call_sleeping_to_its_bound_the_cleanup_ends_within_12_sec
     volume = of(calls, "volume", "rm")
     assert len(rm) == 2 and len([c for c in rm if c["name"].endswith("-broker")]) == 1       # the worker's and the broker's
     assert abs(rm[0]["t"] - rm[1]["t"]) < runner.REMOVE_SECONDS                 # the two removals overlap: the second starts while the first still runs (one after the other it would be 6 s later)
-    assert len(volume) == 1 and volume[0]["t"] >= min(c["t"] for c in rm) + runner.REMOVE_SECONDS      # `volume rm` starts after step 1's bound, so after both ended
+    # `volume rm` starts after step 1's bound, so after both ended. The bound runs from the runner's start of the removals, not from the
+    # fake's own log line, which a loaded machine delays by its interpreter's start (T-389: 30 ms short once under load).
+    assert len(volume) == 1 and volume[0]["t"] >= min(launched) + runner.REMOVE_SECONDS
     assert ended - volume[0]["t"] < runner.VOLUME_SECONDS + SLACK
     assert not of(calls, "kill")                                                 # the separate `kill --signal=TERM` is dropped
     assert len([c for c in rm if not c["name"].endswith("-broker")]) == 1       # the worker is removed once

@@ -195,6 +195,7 @@ FORMS = {
     "original_claim": ["0", "1"], "stage_attempt": ["1", "2"], "reserved_usd": ["0.00000000", "0.00231000"], "http_status": ["200", "429"],
     "dispatch_count": ["0", "2"],
     "action": ["opened", "created", "added", "replaced"],
+    "try": ["1", "3"], "next": ["retry", "stop"], "why": ["-", "tries_spent", "daemon_down", "deadline", "cancelled"],     # T-389: HARNESS_DOCKER_REFUSED
     "as_of": [DAY],
     "class": ["works_at", "has_part"],
     "client": ["kos-graph", f"kos-graph/{RUN}"],

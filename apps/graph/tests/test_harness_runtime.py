@@ -110,13 +110,15 @@ def test_the_broker_file_is_stdlib_only_and_its_digest_is_in_the_runtime_pin():
 
 
 def docker_ready():
-    docker = shutil.which("docker")
-    if not docker:
+    """Docker answers and the pinned image is here, by the runner's own check (T-389: a refused connection is asked again, so a momentary
+    refusal does not skip the live tests)."""
+    if not shutil.which("docker"):
         return False
     try:
-        return subprocess.run([docker, "image", "inspect", pins.IMAGE], capture_output=True, timeout=20).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
+        runner.check_runtime()
+    except runner.InfraError:
         return False
+    return True
 
 
 docker = pytest.mark.skipif(not docker_ready(), reason="no Docker or the pinned image is absent")

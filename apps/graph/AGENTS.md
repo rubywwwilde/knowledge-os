@@ -496,3 +496,27 @@ The Lake is the one place an object's type is decided; the store's own copies (`
   nickname match also needs an original quotation of that form outside a handle.
   Named events require an explicit event noun or a quoted title. The grammar
   also reads an original appointment followed by an explicit rescheduling.
+
+## T-389 (2026-12-21): a Docker command the daemon refused is run again, and every refusal is logged
+
+- **Behaviour.** Docker Desktop's socket can refuse a connection for a moment under load. A client that the daemon refused sent
+  no request, so its container never started; it may have been created, and if so it is removed. The runner then asks
+  `docker version` every 0.2 s, for at most 5 s (`READY_SECONDS`) and never past the pass's deadline, and runs the step
+  again. A step is tried at most `START_TRIES` (3) times. The steps are a volume, the setup, the broker, the worker,
+  `docker create`, `docker inspect`, the answer-state check and the runtime check. Any other failure stands as before.
+  The client's two wordings are matched as phrases (`DAEMON_REFUSED`), with a `docker: ` prefix or CR LF too. Only the
+  first `ERRORS_KEPT` (4 KiB) of a client's standard error are kept, in memory, to match it.
+- **Log** (function `harness`). `HARNESS_DOCKER_REFUSED` is written once per refused try. Its fields:
+  - `step`: `volume`, `setup`, `broker`, `worker`, `create`, `inspect`, `check` or `runtime`.
+  - `run`: the note run, when there is one.
+  - `try`: 1 to 3.
+  - `kind`: `dial` or `short`.
+  - `next`: `retry` at importance 7, or `stop` at importance 9.
+  - `why`, with `stop`: `tries_spent`, `daemon_down`, `deadline` or `cancelled`.
+
+  A final `harness_runtime_unavailable`, `harness_sandbox_setup` or `harness_broker_unavailable` that follows a `stop`
+  line is a refused connection, not a failure of the step itself. The line never holds the client's message or a path. The server's relay names `next` and `why` among its code keys
+  (`GraphRun.ts`).
+- **The stop probe.** `probe.stop_check` counts its `seconds` from the worker's first line (`Spec.stop_after_ready`).
+  A start slower than `STARTUP_SECONDS` (60) fails the probe with `failure` `start_slow`; no worker line at all gives
+  `no_start`.

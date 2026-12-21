@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import secrets
 import subprocess
+import time
 
 from kos_graph.harness import pins, runner as runner_mod
 
@@ -117,8 +118,10 @@ python3 /work/inputs/.rt/probe.py
 
 
 def _inspect(name: str) -> dict:
-    out = subprocess.run([runner_mod.docker_command(), "inspect", name], capture_output=True, timeout=20, check=True).stdout
-    return json.loads(out)[0]
+    result = runner_mod._run_refusable(runner_mod.docker_command(), ["inspect", name], 20, step="inspect")     # T-389: a refused connection is asked again
+    if result.returncode != 0:
+        raise subprocess.CalledProcessError(result.returncode, ["docker", "inspect", name])
+    return json.loads(result.stdout)[0]
 
 
 def seal_check() -> dict:
@@ -209,21 +212,41 @@ printf '{"probe_stop":{"after_stop":true}}\\n'
 """
 
 
+# T-389: the pass's own deadline counts the containers' start (a real pass is a wall-clock share of the note's horizon), so a slow Docker start
+# could use up the probe's few seconds before the worker ran and the probe then checked nothing. The probe's `seconds` therefore run from the
+# worker's first row, its line that it now waits (`Spec.stop_after_ready`); `STARTUP_SECONDS` only bounds the start before it, and a start
+# slower than that fails the probe as a start (`failure` `start_slow`): from a start within it the probe always has its whole `seconds`.
+STARTUP_SECONDS = 60
+
+
 def stop_check(seconds: float = 8) -> dict:
-    """Amendment (g): `ok` when `kill` is a builtin of the image's `/bin/sh`, `tr` and `/proc` are there for the sweep, and the runner's stop at the
-    pass's deadline ended the waiting process while the worker script went on and ended within `COLLECT_SECONDS` (`collect` `empty`: it
-    exports nothing). No model request is made."""
+    """Amendment (g): `ok` when `kill` is a builtin of the image's `/bin/sh`, `tr` and `/proc` are there for the sweep, and the runner's stop
+    `seconds` after the worker said it waits ended the waiting process while the worker script went on and ended within `COLLECT_SECONDS`
+    (`collect` `empty`: it exports nothing). No model request is made."""
     runner_mod.check_runtime()
-    rows = []
-    spec = runner_mod.Spec(files={"REQUEST.md": b"probe\n"}, prompt="probe\n", key="stub-key", seconds=seconds,
+    rows, seen = [], []
+
+    def on_row(row):
+        rows.append(row)
+        seen.append(time.monotonic())
+
+    spec = runner_mod.Spec(files={"REQUEST.md": b"probe\n"}, prompt="probe\n", key="stub-key", seconds=STARTUP_SECONDS + seconds,
                            broker_path=pins.STUB_BROKER_PATH, broker_extra={"script": []}, worker_script=STOP_WORKER,
-                           keep_parts=True, on_row=rows.append)
+                           keep_parts=True, on_row=on_row, stop_after_ready=seconds)
+    begun = time.monotonic()
     result = runner_mod.run_attempt(spec)
+    ended = time.monotonic()
     found = {}
     for row in rows:
         if isinstance(row.get("probe_stop"), dict):
             found.update(row["probe_stop"])
+    after_ready = round(ended - seen[0], 3) if seen else None          # the stop, the collect and the cleanup, from the worker's first line
+    start = round(seen[0] - begun, 3) if seen else None                # the volumes, the setup, the broker and the worker's start
+    if start is None or start > STARTUP_SECONDS:                       # the pass's deadline is begun + STARTUP_SECONDS + seconds or later
+        return {"ok": False, "failure": "no_start" if start is None else "start_slow", "start_seconds": start, "shell": found, "collect": result.collect,
+                "reason": result.reason, "seconds": result.seconds, "after_ready": after_ready}
     ok = (found.get("kill") == "kill" and found.get("tr", "none") != "none" and found.get("proc") == "yes"
           and found.get("after_stop") is True and result.collect == "empty" and result.exit_status is None
-          and result.reason == "harness_timeout" and result.seconds <= seconds + pins.COLLECT_SECONDS + 8)
-    return {"ok": bool(ok), "shell": found, "collect": result.collect, "reason": result.reason, "seconds": result.seconds}
+          and result.reason == "harness_timeout" and after_ready is not None and after_ready <= seconds + pins.COLLECT_SECONDS + 8)
+    return {"ok": bool(ok), "failure": None if ok else "stop", "start_seconds": start, "shell": found, "collect": result.collect,
+            "reason": result.reason, "seconds": result.seconds, "after_ready": after_ready}

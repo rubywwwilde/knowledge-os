@@ -18,6 +18,7 @@ import shutil
 import signal
 import subprocess
 import tarfile
+import threading
 import time
 import uuid
 from collections import Counter
@@ -25,6 +26,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from io import BytesIO
 
+from kos_graph import log
 from kos_graph.harness import pins
 from kos_graph.harness.broker import CAUSES
 from kos_graph.harness.inputs import bundle_digest
@@ -366,9 +368,9 @@ def answer_state(docker, worker, timeout=None):
     """One answer-state check in the running worker: `(files, bytes, digest)`, or `None` when it failed, timed out or printed anything else.
     `timeout` (seconds, at most `ANSWER_CHECK_TIMEOUT`) is the time the pass has left."""
     wait = pins.ANSWER_CHECK_TIMEOUT if timeout is None else min(pins.ANSWER_CHECK_TIMEOUT, timeout)
-    try:
-        done = subprocess.run([docker, "exec", "--user", "1000:1000", worker, "python3", "-c", ANSWER_STATE, ANSWER_STATE_FOLDER],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=wait)
+    try:                                                    # T-389: a refused connection ran no check; it is asked again within `wait`
+        done = _run_refusable(docker, ["exec", "--user", "1000:1000", worker, "python3", "-c", ANSWER_STATE, ANSWER_STATE_FOLDER], wait,
+                              deadline=time.monotonic() + wait, step="check")
     except (OSError, subprocess.TimeoutExpired):
         return None
     return parse_answer_state(done.stdout) if done.returncode == 0 else None
@@ -424,6 +426,8 @@ class Spec:
     sampling: object = None           # SPEC-104 C7: the broker's `sampling` (a `Sampling`); None is the defaults
     instance: str | None = None       # SPEC-096 amendment (m), m2.3: the labels of the pass's containers and volumes (the route gives both; a probe or a test, none)
     start: str | None = None
+    stop_after_ready: float | None = None   # T-389, the stop probe only: the pass's deadline moves to this many seconds after the worker's first
+                                            # row (its own line that it waits), never later than `seconds`; None (every real pass) leaves it as it is
 
 
 @dataclass
@@ -1044,16 +1048,63 @@ class AttemptState:
 # ---- Docker ----------------------------------------------------------------------------------------------------------
 
 
+# T-389: the Docker client's own message when the daemon's socket refused one of its connections (`dial unix <socket>: connect: connection
+# refused`, or `dial tcp` for a TCP host). On macOS a Unix socket whose accept queue is momentarily full refuses at once, and Docker Desktop's
+# socket does so under load. Every dial of `run`, `create` and `start -a` (create, attach, wait, start) comes before the container's start, so a
+# client ended by this message never started its container: the step can be run again once the daemon answers. Nothing else is matched.
+# The client's two wordings of a connection that never reached the daemon: the dial error itself, and the older form it prints for a failed
+# dial without the detail (`volume create` showed it once under load; the volume was not created). Either way no request was sent. The phrase
+# is matched wherever it stands: `docker run` puts `docker: ` before it, and a line may end in CR LF.
+DAEMON_REFUSED = re.compile(rb"(?P<dial>dial (?:unix|tcp) \S+: connect: connection refused)"
+                            rb"|(?P<short>Cannot connect to the Docker daemon at (?:unix|tcp)://\S+?\. Is the docker daemon running\?)")
+ERRORS_KEPT = 4096                # T-389: the bytes of a client's standard error kept to match a refusal; the rest is read and dropped
+START_TRIES = 3                   # T-389: the tries of one start step (a volume, the setup, the broker, the worker) when the daemon refused it
+READY_SECONDS = 5.0               # T-389: how long the daemon is waited for after a refusal, at most what is left of the pass
+
+
+def _refusal_kind(errors) -> str | None:
+    """T-389: `dial` or `short`, the wording of a refused daemon connection in the first `ERRORS_KEPT` bytes of a client's standard error;
+    None for any other text. Only this class leaves the function: the text is neither logged nor kept."""
+    found = DAEMON_REFUSED.search(bytes(errors[:ERRORS_KEPT]))
+    return None if found is None else found.lastgroup
+
+
+def _note_refusal(step, tries, kind, why=None) -> None:
+    """T-389: `HARNESS_DOCKER_REFUSED` for every refused Docker command of the runner: the `step`, the `try` (1 to `START_TRIES`), the
+    wording's `kind`, `next` (`retry`, or `stop` with `why`: `tries_spent`, `daemon_down`, `deadline`, `cancelled`). A step that ends in
+    `stop` fails as before (`harness_runtime_unavailable`, `harness_sandbox_setup`, `harness_broker_unavailable`, a failed check); this line
+    tells such an end from a real failure. The note run (`run`) is on the line when there is one. No path, no message text."""
+    log.event(7 if why is None else 9, "harness", "HARNESS_DOCKER_REFUSED", step=step, **{"try": tries}, kind=kind,
+              next="retry" if why is None else "stop", why=why or "-")
+
+
+def _why_not_again(docker, tries, deadline, cancelled=None) -> str | None:
+    """T-389: None when a refused step may run again (tries left and the daemon answers again, `_daemon_ready`), else why not."""
+    if tries >= START_TRIES:
+        return "tries_spent"
+    if _daemon_ready(docker, deadline, cancelled):
+        return None
+    if cancelled is not None and cancelled():
+        return "cancelled"
+    return "deadline" if time.monotonic() >= deadline else "daemon_down"
+
+
 class _Pipe:
     def __init__(self, docker, args, payload, hold_stdin=False):
         # `hold_stdin` (SPEC-096 amendment (m), m2.1; SPEC-109, C1): the payload is written and the pipe stays open until `close`, so that the child's end
         # of file is this process's end: the broker stops serving when it sees it, even when this process dies without a cleanup.
         self.hold_stdin = hold_stdin
+        # T-389: the client's standard error is drained by a thread that keeps its first `ERRORS_KEPT` bytes in memory, read only by
+        # `refusal()`, and drops the rest (a container's own standard error reaches it too, for as long as the pass runs); never logged.
+        self.errors = bytearray()
         try:
             self.process = subprocess.Popen([docker, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                            stderr=subprocess.DEVNULL, start_new_session=True)
+                                            stderr=subprocess.PIPE, start_new_session=True)
         except OSError:
             raise InfraError("harness_runtime_unavailable") from None
+        self.drain = threading.Thread(target=self._drain_errors, daemon=True)
+        self.drain.start()
+        self.received = 0                 # T-389: bytes read from the client's standard output; a refused client has sent none
         self.payload = memoryview(payload)
         self.pending = bytearray()
         self.eof = False
@@ -1095,6 +1146,7 @@ class _Pipe:
             return []
         if not block:
             self.eof = True
+        self.received += len(block)
         self.pending.extend(block)
         rows = self.pending.split(b"\n")
         self.pending = rows.pop()
@@ -1113,6 +1165,33 @@ class _Pipe:
                 continue
         return parsed
 
+    def _drain_errors(self):
+        # The thread owns the standard error pipe and closes it at its end of file: `close` never touches it, because closing the buffered
+        # stream waits for the lock `read1` holds, and a writer that outlives the client (one that left the process group) would hold it open.
+        stream = self.process.stderr
+        try:
+            while chunk := stream.read1(65536):
+                if len(self.errors) < ERRORS_KEPT:
+                    self.errors += chunk[:ERRORS_KEPT - len(self.errors)]
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    def refusal(self) -> str | None:
+        """T-389: the wording's kind (`_refusal_kind`) when the client has ended, sent nothing on standard output, and its standard error holds
+        the Docker client's message for a refused daemon connection: its container never started. Else None."""
+        if self.process.poll() is None or self.received:
+            return None
+        self.drain.join(1.0)                                  # the client has ended: its standard error is at its end
+        return _refusal_kind(self.errors)
+
+    def refused(self) -> bool:
+        return self.refusal() is not None
+
     def close(self, keep_output=False, wait=3):
         """Ends the `docker run` client (its process group) and closes its pipes, waiting at most `wait` seconds for it to end. `keep_output` leaves
         standard output open, so that the rows the client had already received can still be read to the pipe's end (the cleanup of a pass cut at
@@ -1125,7 +1204,7 @@ class _Pipe:
         try:
             self.process.wait(timeout=wait)
         finally:
-            for stream in (self.process.stdin, *([] if keep_output else [self.process.stdout])):
+            for stream in (self.process.stdin, *([] if keep_output else [self.process.stdout])):    # standard error: `_drain_errors`
                 try:
                     stream.close()
                 except OSError:
@@ -1143,9 +1222,8 @@ def check_runtime() -> None:
     """Docker answers and the pinned image is here (`--pull never`); else `InfraError("harness_runtime_unavailable")`. The environment is the caller's
     (`DOCKER_HOST` naming a missing socket makes Docker unavailable for one command)."""
     docker = docker_command()
-    try:
-        result = subprocess.run([docker, "image", "inspect", "--format", "{{.Id}}", pins.IMAGE], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    try:                                                    # T-389: a refused connection is asked again once the daemon answers
+        result = _run_refusable(docker, ["image", "inspect", "--format", "{{.Id}}", pins.IMAGE], 20, step="runtime")
     except (OSError, subprocess.TimeoutExpired):
         raise InfraError("harness_runtime_unavailable") from None
     if result.returncode != 0:
@@ -1348,20 +1426,50 @@ class _Cancelled(Exception):
     """The caller's cancel hook fired while the volumes, the setup container or the broker were starting (SPEC-089 Amendment 1)."""
 
 
-def _run_plain(docker, args, payload, deadline, container=None, cancelled=None) -> int:
-    pipe = _Pipe(docker, args, payload)
-    try:
-        while not pipe.done:
-            if _guard(deadline, cancelled) == "cancelled":
-                raise _Cancelled()
-            if _guard(deadline, None):
-                return 1
-            pipe.rows()
-        return pipe.process.returncode
-    finally:
-        if container and not pipe.done:
-            _remove_container(docker, container)
-        pipe.close()
+def _daemon_ready(docker, deadline, cancelled=None) -> bool:
+    """T-389: the explicit readiness check after a refused connection: `docker version` is asked every 0.2 s until the daemon answers, for at
+    most `READY_SECONDS` and never past the pass's deadline. False when it did not answer (a daemon that is down: the step's failure stands)
+    or the cancel hook fired."""
+    end = min(deadline, time.monotonic() + READY_SECONDS)
+    while time.monotonic() < end:
+        if cancelled is not None and cancelled():
+            return False
+        if _cleanup(docker, ["version", "--format", "{{.Server.Version}}"], max(.5, min(2.0, end - time.monotonic()))):
+            return True
+        time.sleep(.2)
+    return False
+
+
+def _run_plain(docker, args, payload, deadline, container=None, cancelled=None, step="volume") -> int:
+    """One Docker command run to its end within the pass's deadline; its exit status (1 at the deadline). A command the daemon refused
+    (`_Pipe.refused`) ran nothing: once the daemon answers again it is run again, at most `START_TRIES` times in all. The named `container`
+    is removed when the command did not end by itself, and after a refusal, which can come after the container was created and before it
+    was started (T-389: such a container was left behind)."""
+    for tries in range(1, START_TRIES + 1):
+        pipe = _Pipe(docker, args, payload)
+        kind = None
+        try:
+            while not pipe.done:
+                if _guard(deadline, cancelled) == "cancelled":
+                    raise _Cancelled()
+                if _guard(deadline, None):
+                    return 1
+                pipe.rows()
+            returncode = pipe.process.returncode
+            kind = pipe.refusal() if returncode != 0 else None
+        finally:
+            if container and (not pipe.done or kind):
+                _remove_container(docker, container)
+            pipe.close()
+        if not kind:
+            return returncode
+        why = _why_not_again(docker, tries, deadline, cancelled)
+        _note_refusal(step, tries, kind, why)
+        if why == "cancelled":
+            raise _Cancelled()
+        if why:
+            return returncode
+    return returncode
 
 
 def _settle_idle(broker, state, spec, deadline, stop_worker):
@@ -1429,38 +1537,58 @@ def run_attempt(spec: Spec) -> Result:
             if _guard(deadline, spec.cancelled) == "cancelled":
                 raise _Cancelled()
             volumes.append(name)
-            if _run_plain(docker, ["volume", "create", *labels, name], b"", deadline, cancelled=spec.cancelled):
+            if _run_plain(docker, ["volume", "create", *labels, name], b"", deadline, cancelled=spec.cancelled, step="volume"):
                 raise InfraError("harness_runtime_unavailable")
         setup_args = [*container_flags(setup_name, labels=labels), "--network", "none", "--user", "0:0",
                       "--mount", f"type=volume,src={input_name},dst=/input", "--entrypoint", "/bin/sh", pins.IMAGE, "-ec",
                       "tar -xf - -C /input && chmod -R a-w /input"]
         if _run_plain(docker, setup_args, archive(spec.files, spec.runtime_files), deadline, container=setup_name,
-                      cancelled=spec.cancelled):
+                      cancelled=spec.cancelled, step="setup"):
             raise InfraError("harness_sandbox_setup")
         control = control_of(spec, deadline)
         local = ["--add-host", "host.docker.internal:host-gateway"] if (control.get("recipient") or {}).get("free") else []
         broker_args = [*trusted_flags(broker_name, spec.broker_path, labels), *local, "--mount", f"type=volume,src={socket_name},dst=/broker",
                        pins.IMAGE, "/carrier.py", "generation"]
-        broker = _Pipe(docker, broker_args, json.dumps(control, separators=(",", ":")).encode() + b"\n", hold_stdin=True)    # m2.1: ends with this process
+        control_line = json.dumps(control, separators=(",", ":")).encode() + b"\n"
+        broker = _Pipe(docker, broker_args, control_line, hold_stdin=True)    # m2.1: ends with this process
+        broker_tries = 1
         while not state.ready:
             why = _guard(deadline, spec.cancelled)
             if why == "cancelled":
                 raise _Cancelled()
             if why:
                 raise InfraError("harness_broker_unavailable")
-            for row in broker.rows():
+            for row in broker.rows():                         # T-389: every row goes on, those read with `ready` in one block too
                 state.receive_broker(row)
+                if spec.on_broker_row:
+                    spec.on_broker_row(row)
             if broker.done and not state.ready:
+                # T-389: a broker client the daemon refused never started its container (it may have created it): it is removed and the
+                # broker started again once the daemon answers. Any other end before `ready` is the broker's failure, as before.
+                kind = broker.refusal()
+                why = kind and _why_not_again(docker, broker_tries, deadline, spec.cancelled)
+                if kind:
+                    _note_refusal("broker", broker_tries, kind, why)
+                if kind and not why:
+                    _end_client(broker)
+                    _remove_container(docker, broker_name)
+                    broker = _Pipe(docker, broker_args, control_line, hold_stdin=True)
+                    broker_tries += 1
+                    continue
                 raise InfraError("harness_broker_unavailable")
         emit("broker_ready")
         prompt = spec.prompt.encode()
         worker_seconds = max(1, min(pins.PASS_SECONDS, int(deadline - time.monotonic())) + 1)    # m2.2: the pass's remaining whole seconds plus one
         worker_args = [*container_flags(identity, remove=spec.inspect is None, labels=labels), *worker_flags(identity, input_name, socket_name, worker_seconds),
                        "--entrypoint", "/bin/sh", pins.IMAGE, "-ec", spec.worker_script]
-        if spec.inspect is not None:                          # the probe: create, let the caller inspect both containers, then start
-            worker_pipe = _inspect_then_start(docker, identity, broker_name, worker_args, prompt, spec.inspect)
-        else:
-            worker_pipe = _Pipe(docker, worker_args, prompt)
+        def start_worker():
+            if spec.inspect is not None:                      # the probe: create, let the caller inspect both containers, then start
+                return _inspect_then_start(docker, identity, broker_name, worker_args, prompt, spec.inspect, deadline)
+            return _Pipe(docker, worker_args, prompt)
+
+        worker_pipe = start_worker()
+        worker_tries = 1
+        ready_at = None
         state.check = lambda: _check_in_time(docker, identity, deadline)   # SPEC-104 C2: looked up at each call; the worker's answer files, as the export reads them
         state.last_check = state.clock()
         while not worker_pipe.done:
@@ -1481,6 +1609,20 @@ def run_attempt(spec: Spec) -> Result:
                 state.receive_worker(row)
                 if spec.on_row:
                     spec.on_row(row)
+                if spec.stop_after_ready is not None and not ready_at:
+                    ready_at = time.monotonic()
+                    deadline = min(deadline, ready_at + spec.stop_after_ready)
+            # T-389: a worker client the daemon refused never started its container and sent no row: it is removed (it may have been
+            # created) and the worker started again once the daemon answers. Any other end of the worker is read as before.
+            kind = worker_pipe.refusal() if worker_pipe.done else None
+            why = kind and _why_not_again(docker, worker_tries, deadline, spec.cancelled)
+            if kind:
+                _note_refusal("worker", worker_tries, kind, why)
+            if kind and not why:
+                _end_client(worker_pipe)
+                _remove_container(docker, identity)
+                worker_pipe = start_worker()
+                worker_tries += 1
         state.check = None                                    # no answer-state check after the loop: the rows still to come only count
         if state.no_progress:
             # Start the sweep concurrently with the drain. Unlike kill -1 this
@@ -1608,10 +1750,33 @@ def _stop_and_collect(docker, worker, worker_pipe, broker, state, spec) -> str:
     return "ok" if state.answers else "empty"
 
 
-def _inspect_then_start(docker, worker_name, broker_name, run_args, prompt, inspect):
+def _run_refusable(docker, args, timeout, deadline=None, name=None, step="inspect"):
+    """T-389: one short Docker command (`create`, `inspect`, the answer-state `exec`) with its output captured; run again, at most `START_TRIES` times in all, while the
+    daemon refused it (`DAEMON_REFUSED` in its standard error, which is matched and dropped) and answers again. `name`, when given, is removed
+    before a new try (a refused `create` may have made it). Raises what `subprocess.run` raises."""
+    deadline = deadline if deadline is not None else time.monotonic() + timeout
+    for tries in range(1, START_TRIES + 1):
+        wait = timeout if tries == 1 else min(timeout, deadline - time.monotonic())     # a try after a refusal never passes the deadline
+        if wait <= 0:
+            return result
+        result = subprocess.run([docker, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=wait)
+        kind = _refusal_kind(result.stderr) if result.returncode != 0 else None
+        result.stderr = b""
+        if not kind:
+            return result
+        why = _why_not_again(docker, tries, deadline)
+        _note_refusal(step, tries, kind, why)
+        if why:
+            return result
+        if name:
+            _remove_container(docker, name)
+    return result
+
+
+def _inspect_then_start(docker, worker_name, broker_name, run_args, prompt, inspect, deadline=None):
     """Creates the worker container with the same flags (`docker create`), lets `inspect(worker, broker)` read both with `docker inspect`, then starts it."""
     create_args = ["create", *run_args[1:]]
-    result = subprocess.run([docker, *create_args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    result = _run_refusable(docker, create_args, 30, deadline, name=worker_name, step="create")
     if result.returncode != 0:
         raise InfraError("harness_sandbox_setup")
     inspect(worker_name, broker_name)

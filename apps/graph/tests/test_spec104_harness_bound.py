@@ -329,7 +329,7 @@ def test_10_a_check_that_times_out_or_exits_with_an_error_is_failed(monkeypatch)
     assert runner.answer_state("docker", "worker") is None
     good_line = b'{"files":1,"bytes":2,"digest":"' + b"c" * 64 + b'"}\n'
     for code, expected in ((0, (1, 2, "c" * 64)), (1, None)):
-        monkeypatch.setattr(runner.subprocess, "run", lambda *a, code=code, **k: types.SimpleNamespace(returncode=code, stdout=good_line))
+        monkeypatch.setattr(runner.subprocess, "run", lambda *a, code=code, **k: types.SimpleNamespace(returncode=code, stdout=good_line, stderr=b""))   # the check captures standard error since T-389
         assert runner.answer_state("docker", "worker") == expected
     monkeypatch.setattr(runner.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no docker")))
     assert runner.answer_state("docker", "worker") is None
@@ -337,7 +337,7 @@ def test_10_a_check_that_times_out_or_exits_with_an_error_is_failed(monkeypatch)
 
 def test_10_a_check_never_waits_past_the_pass_time_bound(monkeypatch):
     seen = []
-    monkeypatch.setattr(runner.subprocess, "run", lambda *a, **k: seen.append(k["timeout"]) or types.SimpleNamespace(returncode=1, stdout=b""))
+    monkeypatch.setattr(runner.subprocess, "run", lambda *a, **k: seen.append(k["timeout"]) or types.SimpleNamespace(returncode=1, stdout=b"", stderr=b""))
     monkeypatch.setattr(runner.time, "monotonic", lambda: 100.0)
     assert runner._check_in_time("docker", "worker", 100.5) is None and seen == []          # under a second left: no check is made
     assert runner._check_in_time("docker", "worker", 90.0) is None and seen == []           # past the bound: none either

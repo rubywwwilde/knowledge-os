@@ -36,13 +36,15 @@ BODY = b'{"type":"error","error":{"type":"authentication_error","message":"inval
 
 
 def docker_ready():
-    docker = shutil.which("docker")
-    if not docker:
+    """Docker answers and the pinned image is here, by the runner's own check (T-389: a refused connection is asked again, so a momentary
+    refusal does not skip the live tests)."""
+    if not shutil.which("docker"):
         return False
     try:
-        return subprocess.run([docker, "image", "inspect", pins.IMAGE], capture_output=True, timeout=20).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
+        runner_mod.check_runtime()
+    except runner_mod.InfraError:
         return False
+    return True
 
 
 needs_docker = pytest.mark.skipif(not docker_ready(), reason="no Docker or the pinned image is absent")

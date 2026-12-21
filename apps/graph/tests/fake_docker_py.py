@@ -34,6 +34,11 @@ if head == ["run"]:
         sys.exit(0)
     if name.endswith("-broker"):
         mode = os.environ.get("FAKE_BROKER", "sleep")
+        if mode == "ready_row":                 # T-389: `ready` and a request row in one write, so the host reads both in one block
+            sys.stdout.write(json.dumps({{"event": "ready"}}) + "\n" + json.dumps({{"event": "request", "request": 1, "request_bytes": 10, "charged_upper_usd": 0.01, "temperature": 0, "thinking": "disabled"}}) + "\n")
+            sys.stdout.flush()
+            time.sleep(60)
+            sys.exit(0)
         print(json.dumps({{"event": "ready"}}), flush=True)
         if mode == "exit":
             sys.exit(0)
