@@ -38,6 +38,7 @@ import { PipelineToolHandlers, PipelineTools, ReadNoteTool } from "./McpPipeline
 import { AnswerToolHandlers, AnswerTools } from "./McpAnswer.ts"
 import { ReadCitationTool } from "./McpCitation.ts"
 import { makeModelsReader } from "./ModelsRoutes.ts"
+import { OperationsToolHandlers, OperationsTools } from "./McpOperations.ts"
 import { VersionTool } from "./KwizReadback.ts"
 import { SearchToolHandlers, SearchTools } from "./McpSearch.ts"
 import { reportingStoreErrors } from "./LakeStoreError.ts"
@@ -572,6 +573,8 @@ export const instructions = [
   "Only the way backfill costs money. Decisions wait while a graph run is in hand; graph_run_status shows it.",
   "- create_object, create_type and create_property make something new on every call, and so does add_value with " +
   "a text. So look before you create, and after an unclear result, read before creating again.",
+  "- operations_status, diagnostics_export and update_status read the workspace's operations with no probe or repair. retry_group and service_resume act, " +
+  "and each asks the person through elicitation first (a client that cannot be asked gets a refusal and nothing changes). There is no update or rollback tool.",
   "- A refused call changes nothing, and its message names what was wrong."
 ].join("\n")
 
@@ -595,6 +598,7 @@ const HealthHandlers = HealthTools.toLayer(Effect.gen(function*() {
 
 export const McpRoutes = Layer.mergeAll(
   McpServer.toolkit(HealthTools),
+  McpServer.toolkit(OperationsTools),
   McpServer.toolkit(LakeTools),
   McpServer.toolkit(PipelineTools),
   McpServer.toolkit(SearchTools),
@@ -614,4 +618,4 @@ export const McpRoutes = Layer.mergeAll(
     allowedOrigins: [],
     allowSessionTermination: true
   })
-).pipe(Layer.provide([HealthHandlers, LakeToolHandlers, PipelineToolHandlers, SearchToolHandlers, AnswerToolHandlers, InboxToolHandlers, LocalOnly.layer]))
+).pipe(Layer.provide([HealthHandlers, OperationsToolHandlers, LakeToolHandlers, PipelineToolHandlers, SearchToolHandlers, AnswerToolHandlers, InboxToolHandlers, LocalOnly.layer]))

@@ -15,7 +15,7 @@ from uuid import uuid7
 from .door import CONTRACT, Door, DoorHooks, parse_fault
 from .door_http import DoorServer
 from .door_store import DATABASE_NAME, SCHEMA_VERSION, DoorStore
-from . import model_config
+from . import model_config, model_versions
 from .model_roles import ModelConfigRefused, ModelError, ModelRoles
 
 logger = logging.getLogger(__name__)
@@ -130,6 +130,12 @@ def serve(instance: Path, port: int, operation: str, *, hooks: DoorHooks | None 
         _watch_host(request_stop)
         if not (instance / DATABASE_NAME).is_file() and any(instance.iterdir()):
             raise StartupRefused(2, "invalid_instance")
+        try:
+            labels = model_versions.record(roles.effective, instance)
+            logger.info("[IMP:9][serve][MODEL_VERSIONS_RECORDED] operation=%s roles=%s reported=%s", operation, len(labels),
+                        sum(1 for v in labels.values() if v["version"]))
+        except OSError:
+            logger.warning("[IMP:9][serve][MODEL_VERSIONS_RECORDED] operation=%s roles=0 reported=0 reason=write_failed", operation)
         door = Door(instance, hooks, roles=roles, fault=fault)
         logger.info("[IMP:8][serve][WORKER_CREATED] operation=%s worker_operation=%s",
                     operation, door.service_operation)

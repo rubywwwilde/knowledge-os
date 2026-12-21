@@ -671,6 +671,12 @@ def run(args, audit):
             root = Path(item['path'])
             require(not any(root.samefile(p) for p in [scratch, *scratch.parents]))
         temp = Path(locks.enter_context(tempfile.TemporaryDirectory(dir=scratch)))
+        # SPEC-324, B4: an ownership mark, so that the server's start removes this directory if the run was killed.
+        # The instance is the digest of DATA_DIR as the server reads it; the start is this run's own.
+        mark = temp / '.kwiz-scratch'
+        mark.write_text(json.dumps(dict(
+            kwiz=1, instance=sha(os.environ.get('DATA_DIR', '').encode())[:32], start=str(uuid.uuid4()), pid=os.getpid())))
+        os.chmod(mark, 0o600)
         if command == 'snapshot':
             image(plan, folder, temp, locks, audit)
         else:

@@ -31,7 +31,11 @@ import { realpath, stat } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { updatePaused } from "./UpdatePause.ts"
+import { classOf, retrySettingsFrom } from "./FailureClasses.ts"
 import { graphInterval, scheduleGraph, type GraphTimer } from "./GraphSchedule.ts"
+import { recordDiagnostic, releaseCommit } from "./OperationsDiagnostics.ts"
+import { consecutiveFailureBound, registerService } from "./ServiceControl.ts"
 import { countNames, ProcessEvidence, noteEvent } from "./GraphProcessResult.ts"
 import * as DataDir from "./DataDir.ts"
 import type { ExtractGraphJob } from "./ModelConfigCheck.ts"
@@ -819,6 +823,19 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
         }),
       counts_from: countsFrom ?? "-", ms
     }, 9)
+    if (run.trigger === "scheduled" && run.job.kind === "process") {
+      const code = outcome === "failed" && reason !== undefined && classOf(reason) === "reversible" ? reason : null
+      if (scheduleBound?.record(code)) {
+        const stopped = scheduleBound.stopped()
+        trace("SERVICE_STOPPED_REPEATING", { service: "graph", trigger: "scheduled", code: stopped?.code, failed_runs: stopped?.count }, 10)
+        try {
+          recordDiagnostic(deps.dataDir, { stage: "graph", code: stopped?.code ?? "unexpected", counts: { failed_runs: stopped?.count ?? 0 }, release: releaseCommit() },
+            { maxRecords: scheduleSettings.diagnosticsMaxRecords, maxBytes: scheduleSettings.diagnosticsMaxBytes }, run.operationId)
+        } catch {
+          trace("DIAGNOSTIC_FAILED", { reason: "unwritable" }, 10)
+        }
+      }
+    }
     if (outcome === "failed" && (reason === "spawn_failed" || reason === "time_limit" || reason === "exited")) {
       trace("GRAPH_RUN_FAILED", { operation_id: run.operationId, reason, exit_code: ended.code, ms }, 10)
     }
@@ -925,6 +942,8 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
   }
 
   let stopSchedule: (() => void) | undefined
+  let scheduleBound: ReturnType<typeof consecutiveFailureBound> | undefined
+  let unregisterControl: (() => void) | undefined
   const close = async () => {
     const machine = MutableRef.get(state.ref)
     if (machine.tag === "closing") {
@@ -934,6 +953,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     const run = machine.tag === "running" ? machine.run : undefined
     MutableRef.set(state.ref, { tag: "closing", run })
     stopSchedule?.()
+    unregisterControl?.()
     trace("GRAPH_SCHEDULE_STOPPED", { trigger: "scheduled", enabled: stopSchedule !== undefined })
     if (run !== undefined) {
       stopRun(run, "host_shutdown")
@@ -987,6 +1007,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     // A server that is stopping, and a run in hand, are answered first: neither depends on whether the module could start.
     const before = MutableRef.get(state.ref)
     if (before.tag === "closing") return yield* refuse("host_shutdown")
+    if (updatePaused()) return yield* refuse("update_in_progress")
     if (before.tag === "running") return yield* refuse("already_running", before.run.operationId)
     const judged = yield* judge
     noteAvailability(judged)
@@ -1020,6 +1041,19 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
 
   const start = (operationId: string, job: StartJob = { kind: "process" }) => admit(operationId, job, "manual")
 
+  // SPEC-324, B2: a schedule whose runs end three times running with the same reversible code stops until it is resumed.
+  const scheduleSettings = retrySettingsFrom(deps.env ?? {})
+  scheduleBound = consecutiveFailureBound(scheduleSettings.graphConsecutiveFailures)
+  const unregister = registerService(deps.workspace ?? "-", "graph", {
+    stopped: () => scheduleBound?.stopped() ?? null,
+    resume: () => {
+      const resumed = scheduleBound?.resume() ?? false
+      if (resumed) trace("SERVICE_RESUMED", { service: "graph", trigger: "scheduled" }, 9)
+      return resumed
+    }
+  })
+  unregisterControl = unregister
+
   const schedule = graphInterval(deps.env?.["MEMORY_OS_GRAPH_INTERVAL_MINUTES"], deps.pipelineDisabled)
   trace("GRAPH_SCHEDULE_CONFIGURED", { trigger: "scheduled", ...schedule })
   if (schedule.minutes > 0) {
@@ -1027,6 +1061,11 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     stopSchedule = scheduleGraph(schedule.minutes, async () => {
       const operationId = randomUUID()
       trace("GRAPH_SCHEDULE_DUE", { trigger: "scheduled", operation_id: operationId })
+      const held = scheduleBound?.stopped()
+      if (held) {
+        trace("GRAPH_SCHEDULE_HELD", { trigger: "scheduled", operation_id: operationId, reason: "repeating_failure", code: held.code }, 8)
+        return
+      }
       try {
         // Accepted and refused operations have their own terminal events in the shared path.
         await runAdmission(admit(operationId, { kind: "process" }, "scheduled").pipe(Effect.result))

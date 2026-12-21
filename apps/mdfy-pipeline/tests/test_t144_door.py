@@ -70,7 +70,7 @@ def test_restart_and_a_describe_only_reopening_write_the_list_in_their_own_trans
         store.restart(item_id, ())
         assert store.names(item_id) == ()
     # a describe-only reopening needs an item whose description ended without a note; its list is written with it
-    harness.script = ["fail"]
+    harness.script = ["fail"] * 3  # SPEC-324: a reversible failure is started three times before it is given up
     instance, digest, _, item_id = seed_text(tmp_path / "b", harness)
     with serving(instance, tmp_path / "b") as service:
         settle(service, digest)
@@ -230,20 +230,20 @@ def test_again_carries_the_list_and_a_joining_again_replaces_it(tmp_path, harnes
 
 
 def test_a_describe_only_again_carries_the_list_and_the_description_gets_it(tmp_path, harness, caplog):
-    harness.script = ["fail"] * 4          # a failed description keeps the base, so each request can run again
+    harness.script = ["fail"] * 12          # a failed description keeps the base, so each request can run again
     instance, digest, _, item_id = seed_text(tmp_path, harness)
     with serving(instance, tmp_path) as service, caplog.at_level(logging.INFO, logger=door.logger.name):
         settle(service, digest)
         assert "names" not in harness.calls[0]["options"]               # AC-3: no names, no key
         service.again(digest, 0, "again", step="describe", names=(A, B))
         settle(service, digest)
-        assert harness.calls[1]["options"]["names"] == (A, B)
+        assert harness.calls[3]["options"]["names"] == (A, B)   # each run makes three starts (SPEC-324)
         service.again(digest, 0, "again2", step="describe")             # no key: the kept list is read again
         settle(service, digest)
-        assert harness.calls[2]["options"]["names"] == (A, B)
+        assert harness.calls[6]["options"]["names"] == (A, B)
         service.again(digest, 0, "again3", step="describe", names=())   # [] empties it: no names go
         settle(service, digest)
-        assert "names" not in harness.calls[3]["options"]
+        assert "names" not in harness.calls[9]["options"]
     assert [" names=2" in m for m in logged(caplog, "RESTART_COMMITTED")] == [True, True, False]
 
 

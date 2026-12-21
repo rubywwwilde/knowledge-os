@@ -69,7 +69,7 @@ const WorkspaceHealth = Schema.Struct({
     freshness: code, reason, checkedAt: Schema.NullOr(time),
     roles: Schema.Array(Schema.Struct({
       role: code, configured: Schema.Boolean, model: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/))),
-      reason, version: Schema.NullOr(code), versionReason: reason
+      reason, version: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/))), versionReason: reason
     })).check(Schema.isMaxLength(64))
   })
 })

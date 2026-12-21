@@ -64,6 +64,13 @@ export function stepEnvironment(
   if (step === "serve") {
     if (extras.doorToken !== undefined) env.MEMORY_OS_DOOR_TOKEN = extras.doorToken
     take("HF_HUB_CACHE")
+    // SPEC-324: the retry settings the worker reads, and the Docker client's configuration folder: its current context is
+    // how the worker finds the container runtime, so a private folder reaches the worker's own checks unchanged.
+    for (const name of ["KWIZ_RETRY_FIRST_MS", "KWIZ_RETRY_SECOND_MS", "KWIZ_DEPENDENCY_RECHECK_MS", "DOCKER_CONFIG"]) take(name)
+    // The update pause marker: the profile refuses any `MEMORY_OS_*` name in the server's own environment, so the server derives the
+    // worker's variable from the updater state folder it was given (`KWIZ_UPDATER_STATE`).
+    const updaterState = source.KWIZ_UPDATER_STATE
+    if (updaterState !== undefined && updaterState !== "") env.MEMORY_OS_PAUSE_FILE = `${updaterState}/intake-paused`
     for (const name of extras.envNames ?? []) take(name)
   }
   return { env, names: Object.keys(env).sort() }
@@ -94,7 +101,7 @@ export function graphEnvironment(
     if (value !== undefined && value !== "") env[name] = value
   }
   for (const name of baseNames) take(name)
-  if (extras.harness === true) for (const name of ["DOCKER_HOST", "DOCKER_CONTEXT"]) take(name)   // never a key variable
+  if (extras.harness === true) for (const name of ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"]) take(name)   // never a key variable
   env.PYTHONDONTWRITEBYTECODE = "1"
   env.PYTHONPATH = extras.pythonPath
   env.KOS_MODELS_CONFIG = extras.configPath

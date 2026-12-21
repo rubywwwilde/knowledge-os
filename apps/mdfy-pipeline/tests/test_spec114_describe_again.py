@@ -191,10 +191,10 @@ def refused(service, digest, status, code):
 def test_a_failed_description_is_run_again_from_the_stored_base_with_no_conversion(
         tmp_path, monkeypatch, harness, no_conversion, caplog, kind):
     instance, digest, base, _ = (seed_text(tmp_path, harness) if kind == "text" else seed_docx(tmp_path, monkeypatch, harness))
-    harness.script = ["fail", "ok"]
+    harness.script = ["fail"] * 3 + ["ok"]   # SPEC-324: three starts per failed run
     with serving(instance, tmp_path) as service, caplog.at_level(logging.INFO, logger=door.logger.name):
         first = settle(service, digest)
-        assert first["stages"]["describe"] == {**first["stages"]["describe"], "state": "failed", "reason": "model_unreachable"}
+        assert first["stages"]["describe"] == {**first["stages"]["describe"], "state": "failed", "reason": "attempts_exhausted"}
         assert first["note"] == base and "model" not in first["stages"]["describe"]
         caplog.clear()
         head = service.store.head()
@@ -226,12 +226,12 @@ def test_a_failed_description_is_run_again_from_the_stored_base_with_no_conversi
 @pytest.mark.parametrize("kind", ["text", "docx"])
 def test_a_second_failure_leaves_the_base_as_the_note_with_no_model(tmp_path, monkeypatch, harness, no_conversion, kind):
     instance, digest, base, _ = (seed_text(tmp_path, harness) if kind == "text" else seed_docx(tmp_path, monkeypatch, harness))
-    harness.script = ["fail", "fail", "ok"]
+    harness.script = ["fail"] * 6 + ["ok"]
     with serving(instance, tmp_path) as service:
         settle(service, digest)
         service.again(digest, 30, "again", step="describe")
         second = settle(service, digest)
-        assert second["note"] == base and second["stages"]["describe"]["reason"] == "model_unreachable"
+        assert second["note"] == base and second["stages"]["describe"]["reason"] == "attempts_exhausted"
         assert "model" not in second["stages"]["describe"]
         # a describe-only epoch of a describe-only epoch keeps the conversion's epoch as the base's
         service.again(digest, 30, "again", step="describe")
@@ -375,7 +375,7 @@ def test_an_unknown_item_is_refused_by_its_kind_with_or_without_a_pending_restar
 
 
 def test_the_other_refusals_come_in_their_order_and_open_no_epoch(tmp_path, harness, caplog, monkeypatch):
-    harness.script = ["fail"] * 10          # every description fails, so the base is the note each item keeps
+    harness.script = ["fail"] * 40          # every description fails, so the base is the note each item keeps
     # not final: the description is still waiting while the worker is held
     instance, digest, _, _ = seed_text(tmp_path / "a", harness)
     hold = Hold()
@@ -418,7 +418,7 @@ def test_the_other_refusals_come_in_their_order_and_open_no_epoch(tmp_path, harn
 
 def test_a_pending_request_is_joined_and_one_epoch_opens(tmp_path, harness, caplog):
     instance, digest, base, _ = seed_text(tmp_path, harness)
-    harness.script = ["fail"]
+    harness.script = ["fail"] * 3
     hold = Hold()
     with serving(instance, tmp_path, DoorHooks(pre_take=hold)) as service, caplog.at_level(logging.INFO, logger=door.logger.name):
         hold.released.set()

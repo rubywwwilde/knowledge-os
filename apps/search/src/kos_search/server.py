@@ -229,6 +229,12 @@ class Service:
         log.event(8, "delete_note", "NOTE_REMOVED", operation_id=operation_id, digest=content_id[7:], units=units)
         return {"outcome": "removed", "units": units}
 
+    def retry_vectors(self, operation_id: str) -> dict:
+        """`POST /v1/vectors/retry`: the vector job's next probe is now (SPEC-324, A5 `index` retry)."""
+        changed = self.vectors.retry_now()
+        trace.emit("VECTOR_RETRY_REQUESTED", operation_id=operation_id, changed=changed)
+        return {"outcome": "probing" if changed else "nothing_to_probe"}
+
     def put_holders(self, body) -> dict:
         contents = body.get("contents") if isinstance(body, dict) and set(body) == {"contents"} else None
         if not isinstance(contents, list) or not 1 <= len(contents) <= 1000:
@@ -320,6 +326,8 @@ def make_handler(service: Service):
                         route, result = "delete_note", service.delete_note(content_id, operation_id)
                 elif method == "PUT" and path == "/v1/holders":
                     route, result = "put_holders", service.put_holders(self._body())
+                elif method == "POST" and path == "/v1/vectors/retry":
+                    route, result = "vectors_retry", service.retry_vectors(operation_id)
                 elif method == "POST" and path == "/v1/search":
                     route = "search"
                     result = service.search(self._body(), operation_id)

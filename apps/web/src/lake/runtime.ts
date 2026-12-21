@@ -19,6 +19,7 @@ import { createSignal } from "solid-js"
 import { makePace } from "./pace.ts"
 import { schema } from "./schema.ts"
 import { claimSession } from "./session.ts"
+import { isReplacedHistory } from "./restored.ts"
 import { whyFailed, whyStopped } from "./stopped.ts"
 import { workspace } from "../workspace.ts"
 import { render, rendering } from "./updates.ts"
@@ -81,6 +82,10 @@ type LakeState =
   | { readonly state: "stopped"; readonly message: string }
 
 const [state, setState] = createSignal<LakeState>({ state: "starting" })
+const [replaced, setReplaced] = createSignal(false)
+
+// Whether the tab stopped because the server's history was replaced, as a restore does (restored.ts).
+export const lakeReplaced = (): boolean => replaced()
 
 export const lakeReady = (): boolean => {
   const current = state().state
@@ -138,6 +143,7 @@ export const openLake = (): void => {
       }
       void runtime.runPromise(store.stopped).then((stopped) => {
         console.error("The Lake stopped", stopped)
+        setReplaced(isReplacedHistory(stopped))
         setState({ state: "stopped", message: whyStopped(stopped) })
       })
     },

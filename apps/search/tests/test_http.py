@@ -203,3 +203,10 @@ def test_an_index_cut_at_13_is_emptied_by_14_and_nothing_else_changes(tmp_path):
         assert again.counts(False)["units"] == 0 and again.counts(False)["notes"] == 0
     finally:
         again.close()
+
+
+def test_vector_retry_is_answered_and_changes_nothing_when_no_job_waits(child):
+    instance = child()
+    status, body = instance.call("POST", "/v1/vectors/retry", {})
+    assert status == 200 and body == {"outcome": "nothing_to_probe"}
+    assert instance.stop() == 0

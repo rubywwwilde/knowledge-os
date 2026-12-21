@@ -157,6 +157,12 @@ class VectorEngine:
         if self.thread:
             self.thread.join(timeout=10)
 
+    def retry_now(self) -> bool:
+        """The vector job's next probe is now (SPEC-324, A5): the filler goes on at once with what is pending."""
+        changed = self.cloud.probe_now() if self.cloud else False
+        self.wake.set()
+        return changed
+
     def status(self) -> dict:
         if self.cloud:
             out = self.cloud.status()

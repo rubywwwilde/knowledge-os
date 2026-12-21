@@ -39,7 +39,7 @@ def summary(door: Door) -> dict:
         latest = None
         now = datetime.fromisoformat(timestamp())
 
-        def observe(stage, state, reason, attempts, since=None):
+        def observe(stage, state, reason, attempts, since=None, retry_ms=None):
             key = stage, state, reason, attempts
             group = groups.setdefault(key, dict(stage=stage, state=state, reason=reason, attempts=attempts,
                                                 count=0, oldestWaitMs=None, retryInMs=None))
@@ -49,6 +49,8 @@ def summary(door: Door) -> dict:
                 if elapsed < 0:
                     raise DoorError(503, "clock_skew")
                 group["oldestWaitMs"] = max(group["oldestWaitMs"] or 0, elapsed)
+            if retry_ms is not None:
+                group["retryInMs"] = retry_ms if group["retryInMs"] is None else min(group["retryInMs"], retry_ms)
 
         for entry in door.queue:
             if isinstance(entry, Restart):
@@ -75,6 +77,12 @@ def summary(door: Door) -> dict:
                 continue
             elif attempts >= MAX_ATTEMPTS:
                 observe(stage, "exhausted", "attempts_exhausted", attempts, at)
+            elif item in door._held_deps and door._held_deps[item][:2] == (epoch, stage):
+                # SPEC-324: held on the container runtime; read from the worker's own last observation, never probed here.
+                observe(stage, "held", "harness_runtime_unavailable", attempts, at,
+                        max(0, int((door._held_deps[item][2] - monotonic()) * 1000)))
+            elif item in door._retry_at and door._retry_at[item][:2] == (epoch, stage):
+                observe(stage, "eligible", "retry", attempts, at, max(0, int((door._retry_at[item][2] - monotonic()) * 1000)))
             elif kind == "media" and stage == "convert" and door._held_epochs.get(item) == epoch:
                 # Only the worker decides that weights or policy hold an item. A read cannot probe or release it.
                 text_only = getattr(door.roles.effective, "text_only", False)

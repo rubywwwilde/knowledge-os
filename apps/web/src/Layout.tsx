@@ -9,7 +9,9 @@ import { Brain, ChevronRight, Cpu, Inbox, LibraryBig, Pickaxe, Search, Waypoints
 import { createEffect, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 import { inboxSummary, usePendingCount } from "./inbox.ts"
 import { DismissAlert } from "./commands/screen/index.ts"
-import { lakeFailure, lakeInMemory, lakeReady, lakeReceiving, lakeStopped } from "./lake/runtime.ts"
+import { lakeFailure, lakeInMemory, lakeReady, lakeReceiving, lakeReplaced, lakeStopped } from "./lake/runtime.ts"
+import { loadRestoredHistory } from "./lake/restored.ts"
+import { workspace as currentWorkspace } from "./workspace.ts"
 import { nameOf, objectById, shownTypeOf } from "./objects.ts"
 import {
   GRAPH_VIEW_PATH,
@@ -312,6 +314,12 @@ function LakeGate(props: { readonly children: JSX.Element }) {
           {(message) => (
             <div role="alert" class="kos-alert">
               <p>{message()}</p>
+              <Show when={lakeReplaced()}>
+                <button type="button" onClick={() => void loadRestoredHistory(currentWorkspace.storeId).then((done) => {
+                  if (done === "reload") location.reload()
+                  else window.alert("Close the other tabs of Knowledge OS, then press the button again.")
+                })}>Load restored history</button>
+              </Show>
             </div>
           )}
         </Show>

@@ -85,7 +85,7 @@ describe("GET /configuration/models", () => {
       assert.strictEqual(json.state, "read")
       assert.strictEqual(json.health.operationId, headers.get("x-operation-id"))
       assert.strictEqual(json.health.models.freshness, "current")
-      assert.strictEqual(json.health.models.roles[0].versionReason, "not_reported")
+      assert.strictEqual(json.health.models.roles[0].versionReason, "not_checked")
       assert.strictEqual(json.health.queues[0].count, null)
       assert.strictEqual(json.health.backup.freshnessReason, "no_policy")
       assert.strictEqual(json.layer, "owner")

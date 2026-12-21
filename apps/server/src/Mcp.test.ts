@@ -254,8 +254,11 @@ const repeatableTools = [
 const inboxReadTools = ["inbox_list", "inbox_show", "registry_show", "types_preview", "graph_run_status"]
 const inboxDecisionTools = ["inbox_accept", "inbox_merge", "inbox_defer", "inbox_reject", "inbox_reopen"]
 const applyTool = "types_apply"
+// The operations tools (McpOperations.ts, tested in McpOperations.test.ts): three read, two act after the person confirms.
+const operationsReadTools = ["operations_status", "diagnostics_export", "update_status"]
+const operationsActTools = ["retry_group", "service_resume"]
 const allTools = [
-  ...readTools, answerTool, ...addingTools, "rename", "set_type", "replace_value", "remove_value", "set_text", "trash",
+  ...readTools, ...operationsReadTools, ...operationsActTools, answerTool, ...addingTools, "rename", "set_type", "replace_value", "remove_value", "set_text", "trash",
   ...inboxReadTools, ...inboxDecisionTools, applyTool
 ]
 
@@ -280,9 +283,9 @@ describe("MCP endpoint", () => {
       for (const tool of tools) {
         assert.isFalse(tool.inputSchema.additionalProperties, tool.name)
         assert.strictEqual(tool.annotations.openWorldHint, tool.name === answerTool || tool.name === applyTool, tool.name)
-        assert.strictEqual(tool.annotations.readOnlyHint, [...readTools, answerTool, ...inboxReadTools].includes(tool.name), tool.name)
-        assert.strictEqual(tool.annotations.destructiveHint, ![...readTools, answerTool, ...addingTools, ...inboxReadTools, ...inboxDecisionTools].includes(tool.name), tool.name)
-        assert.strictEqual(tool.annotations.idempotentHint, [...repeatableTools, ...inboxReadTools].includes(tool.name), tool.name)
+        assert.strictEqual(tool.annotations.readOnlyHint, [...readTools, answerTool, ...inboxReadTools, ...operationsReadTools].includes(tool.name), tool.name)
+        assert.strictEqual(tool.annotations.destructiveHint, ![...readTools, answerTool, ...addingTools, ...inboxReadTools, ...inboxDecisionTools, ...operationsReadTools, ...operationsActTools].includes(tool.name), tool.name)
+        assert.strictEqual(tool.annotations.idempotentHint, [...repeatableTools, ...inboxReadTools, ...operationsReadTools].includes(tool.name), tool.name)
       }
     })), 60_000)
 

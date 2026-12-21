@@ -443,6 +443,17 @@ class CloudJob:
                 self.cooldown_until = 0.0
                 self.next_probe_at = float("inf")
 
+    def probe_now(self) -> bool:
+        """SPEC-324, A5 (`index` retry): a job that waits to be probed is probed now; a ready or loading one is left as it is.
+        Returns whether it changed anything."""
+        with self.cond:
+            if self.state not in ("unavailable", "failed"):
+                return False
+            self.cooldown_until = 0.0
+            self.next_probe_at = 0.0
+            self.cond.notify_all()
+            return True
+
     def probe_due_in(self) -> float:
         with self.cond:
             return max(self.next_probe_at - time.monotonic(), 0.0)

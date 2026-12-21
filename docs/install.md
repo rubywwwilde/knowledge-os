@@ -483,3 +483,10 @@ The parts that changed:
 | `egress_not_allowed`, `route_refused` | The Harness jobs differ from the models file above (model, address or provider order), or no `[[egress]]` rule matches their model |
 | `egress_not_allowed`, `source_refused` | No `[[egress]]` rule lets this material go to that model |
 | Update graph not offered: `graph_not_set_up`, `key_by_variable`, `key_missing`, `pipeline_not_ready` | "First start", step 2; a key from a file or the Keychain; wait for `READY_VALIDATED` |
+
+## Operating and updating the installed copy
+
+After the first start, the person who runs the copy uses [the operations guide](operations.md): what starts after login, the
+Operations view with "Retry now", "Resume service" and "Save diagnostics", and the "Update" and "Status" command files.
+Whoever installs puts `update.conf` and `ops.json` beside those files once (clone, state directory, LaunchAgent file, backup
+index, the pipeline interpreter, the server address); [deployment.md](deployment.md) says what each holds.

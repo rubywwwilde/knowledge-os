@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
-  defaultBackoff, defaultLaunch, disabledPipelineProcess, exitReading, maxRelayedLine, pipelineChild, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
+  defaultBackoff, defaultLaunch, disabledPipelineProcess, failureCounter, exitReading, maxRelayedLine, pipelineChild, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
 } from "./PipelineProcess.ts"
 
 // Every start now spawns four processes (sync, check, migrate, service); a loaded machine needs more than the default 5 s for three starts.
@@ -115,7 +115,7 @@ const handClock = () => {
 
 const begin = (over: {
   launch?: Launch; backoff?: Backoff; stopAfter: number; ready?: (ready: ReadyPipeline) => void; exited?: (reason: string) => void
-  now?: () => number; configured?: (modelsConfigured: boolean, graph?: any) => void; env?: NodeJS.ProcessEnv
+  now?: () => number; stopBound?: { failedStarts: number; windowMs: number }; configured?: (modelsConfigured: boolean, graph?: any) => void; env?: NodeJS.ProcessEnv
   checkFailed?: (reason: "invalid_model_config" | "model_config_check_failed", at: Date) => void
 }) => {
   const waits = sleeper(over.stopAfter)
@@ -129,7 +129,8 @@ const begin = (over: {
     ready: (value) => { ready.push(value); over.ready?.(value) },
     exited: (reason) => { exited.push(reason); over.exited?.(reason) },
     launch: over.launch ?? launch(), backoff: over.backoff ?? defaultBackoff, sleep: waits.sleep,
-    ...(over.now === undefined ? {} : { now: over.now })
+    ...(over.now === undefined ? {} : { now: over.now }),
+    ...(over.stopBound === undefined ? {} : { stopBound: over.stopBound })
   })
   return { child, ready, exited, ...waits }
 }
@@ -167,6 +168,62 @@ describe("what a child kind is given", () => {
     expect(seen.every((value) => value === "<key file>")).toBe(true)
     expect(blocks("READY_VALIDATED")).toHaveLength(0)
   })
+})
+
+describe("a supervisor that stops for a repeating failure (SPEC-324, B3)", () => {
+  it("counts only consecutive failed starts with one reason inside the window", () => {
+    const counter = failureCounter({ failedStarts: 3, windowMs: 1_000 })
+    expect(counter.failed("a", 0)).toBe(false)
+    expect(counter.failed("a", 100)).toBe(false)
+    expect(counter.failed("b", 200)).toBe(false)
+    expect(counter.failed("b", 300)).toBe(false)
+    expect(counter.failed("b", 2_000)).toBe(false)
+    expect(counter.failed("b", 2_100)).toBe(false)
+    expect(counter.failed("b", 2_200)).toBe(true)
+  })
+
+  it("stops at the bound with no later start until resumed, then makes exactly one new start", async () => {
+    const waits = sleeper(100)
+    const recorded: Array<string> = []
+    const child = startPipelineProcess({
+      dataDir: join(directory, "data"), blobDir: join(directory, "blobs"),
+      ready: () => {}, exited: () => {},
+      launch: launch({ serve: () => ["node", "-e", "process.exit(1)"] }), backoff: defaultBackoff, sleep: waits.sleep,
+      stopBound: { failedStarts: 2, windowMs: 60_000 },
+      stoppedRepeating: (stopped) => { recorded.push(stopped.code) }
+    })
+    await wait(() => child.stopped?.() !== null && child.stopped?.() !== undefined, "the stop")
+    expect(child.phase()).toEqual({ state: "down", reason: "repeating_failure" })
+    const begun = blocks("START_BEGUN").length
+    expect(begun).toBe(2)
+    expect(recorded).toHaveLength(1)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(blocks("START_BEGUN")).toHaveLength(begun)
+    expect(child.resume?.()).toBe(true)
+    await wait(() => blocks("START_BEGUN").length === begun + 1 && child.stopped?.() !== null, "the one start and the second stop")
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(blocks("START_BEGUN")).toHaveLength(begun + 1)
+    expect(blocks("SERVICE_STOPPED_REPEATING")).toHaveLength(2)
+    await child.close()
+    expect(child.resume?.()).toBe(false)
+  })
+})
+
+describe("a conversion-mode stop (SPEC-324, B3)", () => {
+  it("hands its stop to the recorder: the worker cannot start three times", async () => {
+    const recorded: Array<string> = []
+    const child = startPipelineProcess({
+      dataDir: join(directory, "data"), blobDir: join(directory, "blobs"),
+      ready: () => {}, exited: () => {},
+      conversion: { config: join(directory, "missing.toml"), hash: "0".repeat(64), verify: () => {} },
+      launch: launch({}), backoff: defaultBackoff, sleep: sleeper(100).sleep,
+      stopBound: { failedStarts: 5, windowMs: 60_000 },
+      stoppedRepeating: (stopped) => { recorded.push(stopped.code) }
+    })
+    await wait(() => blocks("CONVERSION_STOPPED").length === 1, "the conversion stop")
+    expect(recorded).toHaveLength(1)
+    await child.close()
+  }, 60_000)
 })
 
 describe("the worker's lifecycle", () => {
@@ -230,7 +287,7 @@ describe("the worker's lifecycle", () => {
   })
 
   it("retries a failing environment sync after 1, 2, 4 … seconds up to 60", async () => {
-    const run = begin({ launch: launch({ sync: ["node", "-e", "process.exit(1)"] }), stopAfter: 8 })
+    const run = begin({ launch: launch({ sync: ["node", "-e", "process.exit(1)"] }), stopAfter: 8, stopBound: { failedStarts: 100, windowMs: 1e9 } })
     await wait(() => run.delays.length >= 8, "eight failures")
     await run.child.close()
     expect(run.delays.slice(0, 8)).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000])

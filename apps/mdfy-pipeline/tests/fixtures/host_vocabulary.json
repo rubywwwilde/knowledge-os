@@ -284,6 +284,15 @@
   "charts": "counter",
   "charts_omitted": "counter",
   "check": "code",
+  "used": "counter",
+  "delay_s": "counter",
+  "recheck_s": "counter",
+  "in_seconds": "counter",
+  "held": "counter",
+  "roles": "counter",
+  "reported": "counter",
+  "last_reason": "code",
+  "dependency": "code",
   "child_end": "code",
   "child_id": "session_identifier",
   "chosen_event": "counter",
@@ -1103,6 +1112,7 @@
   "model_key_refused"
  ],
  "trace_only_reasons": [
+  "not_checked",
   "frame_limit",
   "frame_bytes_limit",
   "frame_time_limit",

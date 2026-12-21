@@ -76,17 +76,18 @@ def test_an_exception_inside_a_step_fails_its_own_unit_and_the_worker_goes_on(mo
         assert bad["final"]
         if step == "convert":
             assert bad["stages"]["convert"] == {"state": "failed", "at": bad["stages"]["convert"]["at"],
-                                                "reason": "unexpected"}
+                                                "reason": "attempts_exhausted"}
             assert bad["note"] is None
         else:
             # The base note stays, as for any failed description.
             assert bad["stages"]["convert"]["state"] == "done" and bad["note"] is not None
             assert bad["stages"]["describe"]["state"] == "failed"
-            assert bad["stages"]["describe"]["reason"] == "unexpected"
+            assert bad["stages"]["describe"]["reason"] == "attempts_exhausted"
         assert service.worker_state == {"state": "idle"} and not service.aborted
     stage = "convert" if step == "convert" else "describe"
     failed = [r for r in caplog.records if "[UNIT_FAILED]" in r.getMessage()]
-    assert len(failed) == 1
+    # SPEC-324: "unexpected" is a reversible failure, so the unit starts three times before it is given up on.
+    assert len(failed) == 4   # three failed starts, and the closing failure that gives the unit up
     message = failed[0].getMessage()
     assert f"stage={stage} reason=unexpected error_class={type(error).__name__}" in message
     assert "secret detail" not in caplog.text
@@ -165,7 +166,7 @@ def test_fault_raise_fails_only_the_named_unit_and_is_announced_at_startup(tmp_p
     try:
         submit_text(service, poisoned, poisoned_digest)
         submit_text(service, healthy, healthy_digest)
-        assert service.get(poisoned_digest, 5, "bad")["stages"]["convert"]["reason"] == "unexpected"
+        assert service.get(poisoned_digest, 5, "bad")["stages"]["convert"]["reason"] == "attempts_exhausted"
         assert service.get(healthy_digest, 5, "good")["stages"]["convert"]["state"] == "done"
     finally:
         service.close()

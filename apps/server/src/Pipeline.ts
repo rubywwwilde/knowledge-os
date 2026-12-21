@@ -2,6 +2,7 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import { Cause, Config, Context, Effect, FiberSet, Layer } from "effect"
 import { randomUUID } from "node:crypto"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { channel } from "node:diagnostics_channel"
 import { BlobStore } from "./BlobStore.ts"
@@ -11,6 +12,10 @@ import { classOfCause, PassCounters, PipelineHandoff, PipelineReoffer, registrat
 import { reader as uploadHistory } from "./UploadHistory.ts"
 import { protectedUploadNames, makeUploadHandoff, makeUploadNames, fileName as uploadNamesFile, UploadHandoff, uploadRegistrations } from "./UploadNames.ts"
 import type { ExtractGraphJob, ModelsCheck } from "./ModelConfigCheck.ts"
+import { retrySettingsFrom } from "./FailureClasses.ts"
+import { recordDiagnostic, releaseCommit } from "./OperationsDiagnostics.ts"
+import { registerService } from "./ServiceControl.ts"
+import { instanceDigest, sweepScratch } from "./ScratchSweep.ts"
 import { disabledPipelineProcess, pipelineTrace, startPipelineProcess } from "./PipelineProcess.ts"
 import { makePipelineQueue, type Registration } from "./PipelineQueue.ts"
 import { PipelineView, type Availability } from "./PipelineView.ts"
@@ -49,6 +54,8 @@ export class ModelsPageCheck extends Context.Service<ModelsPageCheck, {
   readonly workerHealth?: ReturnType<typeof makePipelineQueue>["workerHealth"]
 }>()("knowledge-os/server/ModelsPageCheck") {}
 
+const serverStart = randomUUID()
+
 // One construction gives both services, so they share one queue and one supervisor (SPEC-030).
 export const layer = Layer.effectContext(Effect.gen(function*() {
   const blobs = yield* BlobStore
@@ -57,6 +64,9 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   const store = yield* LakeStore
   // `PIPELINE_DISABLED=true` starts no pipeline: no child, no environment sync, no restart loop (docs/development.md).
   const disabled = yield* Config.Boolean("PIPELINE_DISABLED").pipe(Config.withDefault(false))
+  // SPEC-324, B4: the marked scratch directories of earlier starts of this instance go; nothing unmarked does.
+  const scratchRoot = yield* Config.String("TMPDIR").pipe(Config.withDefault(tmpdir()))
+  yield* Effect.sync(() => sweepScratch([scratchRoot], instanceDigest(dataDir), serverStart, randomUUID()))
   // The workspace this pipeline serves (SPEC-102): its child is built from the workspace's environment, and the queue, the
   // record of upload names, the view and the supervisor name it on every line they write outside a fiber, and on every
   // message of the diagnostics channels.
@@ -200,6 +210,16 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
         }, 9)
       }
     },
+    stopBound: { failedStarts: retrySettingsFrom(env ?? process.env).supervisorFailedStarts, windowMs: retrySettingsFrom(env ?? process.env).supervisorWindowMs },
+    stoppedRepeating: (stopped) => {
+      const settings = retrySettingsFrom(env ?? process.env)
+      try {
+        recordDiagnostic(dataDir, { stage: "pipeline", code: stopped.code, counts: { failed_starts: stopped.failedStarts }, release: releaseCommit() },
+          { maxRecords: settings.diagnosticsMaxRecords, maxBytes: settings.diagnosticsMaxBytes })
+      } catch {
+        pipelineTrace("Pipeline", "DIAGNOSTIC_FAILED", { reason: "unwritable" }, 10)   // the supervisor goes on
+      }
+    },
     checkFailed: (reason, at) => { modelsPage = { kind: "check_failed", reason, at } },
     ready: (ready) => {
       queue.ready(ready)
@@ -218,6 +238,14 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   })
 
   const availability = (): Availability => child.phase()
+  // The operations tools (SPEC-324) find the supervisor here to see that it stopped and to resume it.
+  const unregisterControl = registerService(workspace ?? "-", "pipeline", {
+    stopped: () => {
+      const stopped = child.stopped?.()
+      return stopped ? { code: stopped.code, at: stopped.at, count: stopped.failedStarts } : null
+    },
+    resume: () => child.resume?.() ?? false
+  })
 
   // The folder watch writes these and the view reads them: one instance, provided in the context this layer returns.
   const counters: PassCountersState = { passesStarted: 0, passesHandedOff: 0 }
@@ -253,6 +281,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
   process.once("SIGINT", onSignal)
   process.once("SIGTERM", onSignal)
   yield* Effect.addFinalizer(() => Effect.promise(() => {
+    unregisterControl()
     process.removeListener("SIGINT", onSignal)
     process.removeListener("SIGTERM", onSignal)
     return stop()

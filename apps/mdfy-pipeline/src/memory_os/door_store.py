@@ -392,11 +392,40 @@ class DoorStore:
     def waiting_media(self) -> dict[str, int]:
         return dict(self.db.execute("SELECT item_id, epoch FROM items WHERE convert = 'waiting' AND kind = 'media'"))
 
-    def due(self, *, hold_media: bool = False) -> sqlite3.Row | None:
+    def due(self, *, hold_media: bool = False, skip: frozenset[str] = frozenset()) -> sqlite3.Row | None:
         eligible = " AND NOT (convert = 'waiting' AND kind = 'media')" if hold_media else ""
+        if skip:
+            # SPEC-324: items whose retry is scheduled for later, or that wait on a dependency, are not due now.
+            marks = ",".join("?" * len(skip))
+            return self.db.execute(
+                f"SELECT * FROM items WHERE {DUE}{eligible} AND item_id NOT IN ({marks}) ORDER BY receipt LIMIT 1",
+                tuple(skip),
+            ).fetchone()
         return self.db.execute(
             f"SELECT * FROM items WHERE {DUE}{eligible} ORDER BY receipt LIMIT 1",
         ).fetchone()
+
+    def schedule_retry(self, item: sqlite3.Row, step: str, reason: str, due_at: str, used: int) -> int:
+        """Record that a reversible failure re-queues the unit in the same epoch at `due_at` (SPEC-324, B2). The event kind
+        is kept out of the changes feed, like the fragment metadata's, so no reader of the feed changes."""
+        with self.db:
+            return self._event(item["item_id"], "retry_scheduled", timestamp(), epoch=item["epoch"], step=step,
+                               reason=reason, due=due_at, used=used)
+
+    def scheduled_retries(self) -> dict[str, dict]:
+        """Waiting items whose latest event is a scheduled retry of their current epoch: what a restart keeps."""
+        rows = self.db.execute(
+            """SELECT e.item_id, e.fields FROM events e JOIN items i ON i.item_id = e.item_id
+               WHERE e.change = 'retry_scheduled'
+                 AND e.seq = (SELECT MAX(x.seq) FROM events x WHERE x.item_id = e.item_id)
+                 AND (i.convert = 'waiting' OR i.describe = 'waiting')""").fetchall()
+        found = {}
+        for row in rows:
+            fields = json.loads(row["fields"])
+            item = self.item(row["item_id"])
+            if item is not None and fields.get("epoch") == item["epoch"]:
+                found[row["item_id"]] = fields
+        return found
 
     def due_count(self) -> int:
         return self.db.execute(f"SELECT COUNT(*) FROM items WHERE {DUE}").fetchone()[0]
@@ -589,7 +618,8 @@ class DoorStore:
                route: str | None, note: dict | None, duration: int, *,
                pages: dict | None = None, model: str | None = None,
                describe_due: bool = False, provenance: dict | None = None,
-               jobs_not_run: list | None = None, fragment_metadata: FragmentMetadata | None = None) -> int:
+               jobs_not_run: list | None = None, fragment_metadata: FragmentMetadata | None = None,
+               check: str | None = None) -> int:
         at = timestamp()
         with self.db:
             if item["kind"] == "media":
@@ -618,12 +648,13 @@ class DoorStore:
                 raise RuntimeError("conversion epoch is no longer due")
             return self._finished_events(
                 item, unit, "convert", "converted" if outcome == "done" else outcome,
-                outcome, reason, route, note, duration, at, fragment_metadata=fragment_metadata,
+                outcome, reason, route, note, duration, at, fragment_metadata=fragment_metadata, check=check,
             )
 
     def finish_description(self, item: sqlite3.Row, unit: str, outcome: str, reason: str | None,
                            model: str | None, note: dict | None, duration: int, *,
-                           fragment_metadata: FragmentMetadata | None = None, fence_unit: bool = False) -> int:
+                           fragment_metadata: FragmentMetadata | None = None, fence_unit: bool = False,
+                           check: str | None = None) -> int:
         at = timestamp()
         keep = bool(note) and self.keeps_base(item, outcome, reason)
         with self.db:
@@ -645,7 +676,8 @@ class DoorStore:
             transition = {"done": "described", "skipped": "description_skipped",
                           "failed": "description_failed"}[outcome]
             return self._finished_events(item, unit, "describe", transition, outcome,
-                                         reason, None, note, duration, at, fragment_metadata=fragment_metadata)
+                                         reason, None, note, duration, at, fragment_metadata=fragment_metadata,
+                                         check=check)
 
     def finish_accepted_harness_description(
         self, item: sqlite3.Row, unit: str, markdown: bytes, model: str, duration: int, *,
@@ -668,11 +700,13 @@ class DoorStore:
                                        fragment_metadata=metadata, fence_unit=True)
 
     def _finished_events(self, item, unit, step, transition, outcome, reason, route,
-                         note, duration, at, *, fragment_metadata=None):
+                         note, duration, at, *, fragment_metadata=None, check=None):
         item_id, epoch = item["item_id"], item["epoch"]
         fields = {"step": step} if step == "describe" else {}
         if reason:
             fields["reason"] = reason
+        if check:
+            fields["check"] = check   # the failing sandbox check is kept with the outcome (SPEC-324, B2)
         self._event(item_id, transition, at, epoch=epoch, **fields)
         if note:
             note_fields = {"step": step} if step == "describe" else {}
@@ -737,6 +771,7 @@ class DoorStore:
             params.append(item_id)
         if not include_fragment_metadata or item_id is not None:
             query += " AND change != 'fragment_metadata_written'"
+        query += " AND change != 'retry_scheduled'"
         rows = self.db.execute(query + " ORDER BY seq LIMIT ?", (*params, limit + 1)).fetchall()
         more = len(rows) > limit
         items = [

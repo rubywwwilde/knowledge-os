@@ -42,6 +42,9 @@ class StepResult:
     deadline: float | None = None  # the description's grown deadline (SPEC-072), when its budget grew
     media_completed_at: float | None = None
     harness_item_map: dict | None = None
+    # SPEC-324: the harness's own reason and the failing sandbox check, so that the class of the failure can be chosen.
+    detail: str | None = None
+    check: str | None = None
 
 
 def _not_run(trace, job, reason, digest, units=1):
@@ -744,7 +747,8 @@ def _describe_harness(item, roles, trace, deadline, cancelled, profile, instance
     except harness_enrich.HarnessFailure as error:
         trace(9, "HARNESS_NOT_PUBLISHED", reason=error.reason, harness_reason=error.detail)
         skipped = {"egress_not_allowed", "model_not_configured", "no_eligible_text"}
-        return StepResult("skipped" if error.reason in skipped else "failed", error.reason)
+        return StepResult("skipped" if error.reason in skipped else "failed", error.reason,
+                          detail=error.detail if isinstance(error.detail, str) else None, check=getattr(error, "check", None))
     except (SourceError, OSError) as error:
         reason = _source_reason(str(error)) if isinstance(error, SourceError) else "source_unreadable"
         trace(10, "HARNESS_NOT_PUBLISHED", reason=reason)

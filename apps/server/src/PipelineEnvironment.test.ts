@@ -15,6 +15,11 @@ const base = ["HOME", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "PYTHONDO
 const syncUv = ["UV_CACHE_DIR", "UV_INDEX_URL", "UV_PYTHON"]
 
 describe("stepEnvironment", () => {
+  it("derives the worker's pause marker from the updater folder, over any value of the host's", () => {
+    const withState = { ...host, KWIZ_UPDATER_STATE: "/state", MEMORY_OS_PAUSE_FILE: "/elsewhere/marker" }
+    expect(stepEnvironment("serve", withState, { configPath: "/c.toml" }).env.MEMORY_OS_PAUSE_FILE).toBe("/state/intake-paused")
+  })
+
   it("gives migrate the base only: no uv setting, and bytecode off", () => {
     const { env, names } = stepEnvironment("migrate", host, { configPath: "/data/models.toml", envNames: ["OPENAI_API_KEY"] })
     expect(names).toEqual(base)

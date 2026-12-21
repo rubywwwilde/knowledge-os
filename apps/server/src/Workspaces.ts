@@ -39,6 +39,7 @@ import { isInside, isInsideAsWritten } from "./Inside.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import { McpRoutes } from "./Mcp.ts"
 import { ModelsRoutes } from "./ModelsRoutes.ts"
+import { OperationsRoutes } from "./OperationsRoutes.ts"
 import * as Pipeline from "./Pipeline.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 import { ProcessingRoutes } from "./ProcessingRoutes.ts"
@@ -109,7 +110,7 @@ const GraphInboxLive = GraphInbox.layer.pipe(Layer.provide(GraphLive), Layer.pro
 // `layerHttpServices`, never from a layer that would listen again. The services stay in what the stack gives, so a
 // request of the workspace runs with them.
 export const app = Layer.mergeAll(
-  McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, EnrichAgainRoutes, ModelsRoutes, SearchRoutes, GraphRunRoutes,
+  McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, EnrichAgainRoutes, ModelsRoutes, OperationsRoutes, SearchRoutes, GraphRunRoutes,
   GraphInboxRoutes, WebApp.layerConfig
 ).pipe(
   Layer.provideMerge(NodeHttpServer.layerHttpServices),

@@ -67,6 +67,8 @@ const digests = new Set(["config_sha256", "request_sha256", "sha256", "verified"
 const calendarOutcomes = new Set(["rendered", "no_events", "omitted_limit", "malformed"])
 const calendarFields = new Set(["operation_id", "sha256", "reader", "events", "outcome"])
 const counters = new Set([
+  // SPEC-324: scheduled retries and held units.
+  "used", "delay_s", "recheck_s", "in_seconds", "held", "roles", "reported",
   "local_lines", "scan_lines", "paired", "paired_local", "paired_scan", "retained", "alignment_limited",
   "events",
   "call", "window", "candidates", "sections", "total_sections", "source_characters", "stream_start", "stream_end", "assets", "chunks",
@@ -176,7 +178,7 @@ const counters = new Set([
   // A picture's frame read at a lower OCR scale (SPEC-118): how far the largest side of those frames reached, in pixels.
   "largest_side_px"
 ])
-const codes = new Set(["harness_phase", "changed", "address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient", "hint", "map",
+const codes = new Set(["last_reason", "dependency", "harness_phase", "changed", "address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient", "hint", "map",
   // The guard's reason and the two languages of the check (SPEC-095 part I): codes only.
   "parse_skip", "source_language", "description_language",
   // Where the summary's found quotes are (SPEC-113): text, name or none.
@@ -620,6 +622,15 @@ async function ownsProcess(pid: number, group: number, signal: AbortSignal) {
   return Number(stdout.trim()) === group
 }
 
+/** Every process group any supervisor of this server runs now: the shutdown backstop ends them before it exits. */
+const everyLiveGroup = new Set<number>()
+export function killEveryChild() {
+  for (const group of everyLiveGroup) {
+    try { process.kill(-group, "SIGKILL") } catch { /* already gone */ }
+  }
+  everyLiveGroup.clear()
+}
+
 function signalGroup(group: number, signal: NodeJS.Signals | 0) {
   try {
     process.kill(-group, signal)
@@ -783,6 +794,42 @@ export interface PipelineProcess {
     readonly events: ReadonlyArray<SupervisorEvent>
   }
   readonly close: () => Promise<void>
+  /** The service stopped for a repeating failure (SPEC-324, B3): the last code and counts; null while it is not stopped. */
+  readonly stopped?: () => StoppedService | null
+  /** Clears `stopped` and allows one new start; false when the service was not stopped. */
+  readonly resume?: () => boolean
+}
+
+export interface StoppedService {
+  readonly code: string
+  readonly failedStarts: number
+  readonly at: string
+}
+
+/** The failed-start bound of a supervisor: this many failed starts with one reason inside the window stop it. */
+export interface StopBound {
+  readonly failedStarts: number
+  readonly windowMs: number
+}
+export const defaultStopBound: StopBound = { failedStarts: 5, windowMs: 30 * 60_000 }
+
+/**
+ * Decides when a run of failed starts is a repeating failure: `bound.failedStarts` consecutive failed starts with the
+ * same reason, the first no older than the window. A success or another reason starts the count again.
+ */
+export function failureCounter(bound: StopBound) {
+  let run: Array<{ readonly reason: string; readonly at: number }> = []
+  return {
+    /** Records a failed start; true when the bound is reached. */
+    failed(reason: string, at: number): boolean {
+      if (run.length > 0 && run[run.length - 1]!.reason !== reason) run = []
+      run.push({ reason, at })
+      run = run.filter((entry) => at - entry.at <= bound.windowMs)
+      return run.length >= bound.failedStarts
+    },
+    reset() { run = [] },
+    count: () => run.length
+  }
 }
 
 /**
@@ -878,6 +925,10 @@ export function startPipelineProcess(options: StartLaunch & {
   /** The worker is gone: it exited after it was ready, or it failed to start. A restart follows. */
   readonly exited: (reason: string) => void
   readonly backoff?: Backoff
+  /** Failed starts that stop the supervisor (SPEC-324, B3); the default is 5 within 30 minutes. */
+  readonly stopBound?: StopBound
+  /** The service stopped for a repeating failure; the host records the diagnostic. */
+  readonly stoppedRepeating?: (stopped: StoppedService) => void
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   readonly env?: NodeJS.ProcessEnv
   /** The clock that measures how long a worker stayed ready, in milliseconds; a test gives its own. */
@@ -901,6 +952,11 @@ export function startPipelineProcess(options: StartLaunch & {
       operation_id: operationId, ...(kind.label === undefined ? {} : { child: kind.label }), ...fields
     }, importance)
   let policyRefused = false
+  const counter = failureCounter(options.stopBound ?? defaultStopBound)
+  let stoppedAt: StoppedService | null = null
+  let resumeWake: (() => void) | undefined
+  // After a resume exactly one start is allowed: if it fails, the service stops again at once.
+  let resumed = false
   const verify = (step: Parameters<Conversion["verify"]>[0]) => {
     try {
       conversion?.verify(step)
@@ -1018,7 +1074,7 @@ export function startPipelineProcess(options: StartLaunch & {
       }))
     }
     const group = child.pid
-    if (group !== undefined) live.add(group)
+    if (group !== undefined) { live.add(group); everyLiveGroup.add(group) }
     trace(`${step.name}_STARTED`, { launcher_pid: group })
     const limit = AbortSignal.any([stop.signal, AbortSignal.timeout(step.limitMs)])
     let exit: ExitKeys | undefined
@@ -1067,7 +1123,7 @@ export function startPipelineProcess(options: StartLaunch & {
     if (group !== undefined) {
       // A step that ended cleanly has nothing left to stop.
       if (outcome !== undefined) await terminate(group)
-      live.delete(group)
+      { live.delete(group); everyLiveGroup.delete(group) }
     }
     if (outcome === undefined) {
       trace(step.done, { launcher_pid: group, elapsed_ms: Math.round(performance.now() - started) })
@@ -1194,7 +1250,7 @@ export function startPipelineProcess(options: StartLaunch & {
         stdio: ["pipe", "pipe", "pipe"]
       })
       group = child.pid
-      if (group !== undefined) live.add(group)
+      if (group !== undefined) { live.add(group); everyLiveGroup.add(group) }
       kind.onSpawn?.(options.env ?? process.env, log)
       trace("SPAWN", { launcher_pid: group })
       const exited = new Promise<string>((resolve) => {
@@ -1292,7 +1348,7 @@ export function startPipelineProcess(options: StartLaunch & {
     } finally {
       if (group !== undefined) {
         await terminate(group, workerPid)
-        live.delete(group)
+        { live.delete(group); everyLiveGroup.delete(group) }
       }
     }
     return readyAt === undefined ? undefined : now() - readyAt
@@ -1319,13 +1375,41 @@ export function startPipelineProcess(options: StartLaunch & {
       if (readyFor !== undefined && readyFor >= backoff.stableMs) {
         failures = 0
         wait = backoff.firstMs
+        counter.reset()
+        resumed = false
       } else failures++
+      if (readyFor !== undefined) resumed = false
+      if (!conversion && !(readyFor !== undefined && readyFor >= backoff.stableMs)) {
+        const code = phase.state === "down" ? phase.reason : "child_exited"
+        if (counter.failed(code, now()) || resumed) {
+          stoppedAt = { code, failedStarts: Math.max(counter.count(), 1), at: new Date().toISOString() }
+          phase = { state: "down", reason: "repeating_failure" }
+          trace("SERVICE_STOPPED_REPEATING", { code, failed_starts: stoppedAt.failedStarts }, 10)
+          note("start_failed", { reason: "repeating_failure" })
+          options.stoppedRepeating?.(stoppedAt)
+          await new Promise<void>((resolve) => {
+            resumeWake = resolve
+            stop.signal.addEventListener("abort", () => resolve(), { once: true })
+          })
+          resumeWake = undefined
+          if (stopping) return
+          stoppedAt = null
+          counter.reset()
+          resumed = true
+          wait = backoff.firstMs
+          phase = { state: "starting" }
+          trace("SERVICE_RESUMED", { start: starts + 1 }, 9)
+          continue
+        }
+      }
       if (conversion && (policyRefused || failures >= 3)) {
         const reason = phase.state === "down" ? phase.reason : "child_exited"
         phase = { state: "down", reason: conversionRestartPrefix + reason }
         trace("CONVERSION_STOPPED", {
           reason, failures, policy_refused: policyRefused, recovery: "Restore the installed worker and matching store, then restart the app."
         }, 10)
+        // The stop leaves a retained record like the repeating stop of the other modes (SPEC-324, B3).
+        options.stoppedRepeating?.({ code: reason, failedStarts: Math.max(failures, 1), at: new Date().toISOString() })
         return
       }
       trace("CHILD_RESTART_SCHEDULED", { delay_ms: wait, start: starts })
@@ -1341,6 +1425,12 @@ export function startPipelineProcess(options: StartLaunch & {
 
   return {
     phase: (): Phase => phase,
+    stopped: () => stoppedAt,
+    resume: () => {
+      if (stoppedAt === null || resumeWake === undefined) return false
+      resumeWake()
+      return true
+    },
     /** This server process's start, the current worker's, how many workers it started and the last 50 events. */
     health: () => ({ serverStartedAt, workerStartedAt, starts, events: history.map((event) => ({ ...event })) }),
     async close() {

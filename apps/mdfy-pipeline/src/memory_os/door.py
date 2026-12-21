@@ -7,6 +7,7 @@ import re
 from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from threading import Condition, Event, Thread
 from time import monotonic
 from uuid import UUID, uuid7
 
-from . import door_steps, vision_trace
+from . import door_steps, failure_classes, vision_trace
 from .converters import docling_route, granite_route
 from .door_source import (TAKE_MEDIA_SECONDS, MediaHashLane, SourceRefusal, check_document_source,
                           check_media_source, hash_source)
@@ -127,6 +128,12 @@ class Restart:
 RESERVED_KEYS = frozenset({"timestamp", "importance", "function", "block", "source", "child_timestamp"})
 
 
+def _update_paused() -> bool:
+    """SPEC-324, B5: the updater's marker, named by the launcher, outside every protected store. No unit starts while it stands."""
+    marker = os.environ.get("MEMORY_OS_PAUSE_FILE")
+    return bool(marker) and Path(marker).exists()
+
+
 def _trace(importance: int, function: str, block: str, operation: str, /, **facts) -> None:
     facts = {key: value for key, value in facts.items() if key not in RESERVED_KEYS}
     # A missing value is `-`, as everywhere in these lines; never the word `None`.
@@ -186,12 +193,17 @@ class Door:
         self.whisper_configured = False
         self._weights_retry_at = 0.0
         self._held_epochs: dict[str, int] = {}
+        # SPEC-324: item -> (epoch, step, monotonic time it is due again) for a scheduled retry, and the same for a unit
+        # held on a dependency (it also carries the check that held it). Neither uses an attempt while it waits.
+        self._retry_at: dict[str, tuple[int, str, float]] = {}
+        self._held_deps: dict[str, tuple[int, str, float, str]] = {}   # item -> (epoch, step, recheck at, the dependency waited on)
         self.docling_folder: Path | None = None
         self.granite_state = None   # the state this door installed at start (SPEC-115); reset only if still current
 
     def start(self) -> None:
         self.store = DoorStore(self.instance, self.service_operation)
         self.started_at = timestamp()
+        self._restore_retries()
         _trace(8, "start", "STORE_OPENED", self.service_operation, head=self.store.head(),
                due=self.store.due_count(), schema_version=SCHEMA_VERSION,
                page_configured=bool(self.roles.page),
@@ -1061,6 +1073,127 @@ class Door:
         self._held_epochs = waiting
         return bool(waiting)
 
+    def _restore_retries(self) -> None:
+        """A restart keeps each scheduled retry, with the time left, and the counted starts (SPEC-324, B6)."""
+        now = datetime.now(UTC)
+        for item_id, fields in self.store.scheduled_retries().items():
+            try:
+                left = max(0.0, (datetime.fromisoformat(fields["due"]) - now).total_seconds())
+            except (KeyError, ValueError):
+                left = 0.0
+            self._retry_at[item_id] = (fields["epoch"], fields["step"], monotonic() + left)
+            _trace(8, "start", "RETRY_RESTORED", self.service_operation, item_id=item_id, epoch=fields["epoch"],
+                   step=fields["step"], in_seconds=int(left), used=fields.get("used", "-"))
+
+    def _not_due_now(self) -> frozenset[str]:
+        """Under changed: the items that wait for a retry time or a dependency; an entry of an older epoch is dropped."""
+        now = monotonic()
+        skip = set()
+        for registry in (self._retry_at, self._held_deps):
+            for item_id, (epoch, _step, due, *_rest) in list(registry.items()):
+                item = self.store.item(item_id)
+                if item is None or item["epoch"] != epoch or not pending(item):
+                    del registry[item_id]
+                elif registry is self._held_deps or due > now:
+                    skip.add(item_id)
+        return frozenset(skip)
+
+    def _next_wake(self) -> float | None:
+        """Seconds until the earliest scheduled retry or dependency recheck, or None when nothing is scheduled."""
+        times = [entry[2] for entry in (*self._retry_at.values(), *self._held_deps.values())]
+        return max(0.0, min(times) - monotonic()) if times else None
+
+    def _observe(self, dependency: str, state: str, check: str | None = None) -> None:
+        """The worker's own last observation of a dependency, with its time, for the Operations view (SPEC-324, B1). The host
+        reads this file; a read of health never probes. Codes only: no address, no path."""
+        path = self.instance / "dependencies.json"
+        try:
+            try:
+                rows = json.loads(path.read_text())
+            except (OSError, ValueError):
+                rows = {}
+            rows[dependency] = {"state": state, "check": check or "-",
+                                "observed_at": datetime.now(UTC).isoformat(timespec="seconds")}
+            temporary = path.with_name(path.name + ".tmp")
+            temporary.write_text(json.dumps(rows, sort_keys=True))
+            os.replace(temporary, path)
+        except OSError:
+            pass
+
+    def _recheck_dependencies(self) -> None:
+        """Under changed: at most once per interval and per dependency, the worker's own check of that dependency for the units
+        held on it; a pass releases those units only. A read of health never calls this."""
+        if not self._held_deps:
+            return
+        now = monotonic()
+        for dependency in sorted({entry[3] for entry in self._held_deps.values()}):
+            held = {item_id: entry for item_id, entry in self._held_deps.items() if entry[3] == dependency}
+            if min(entry[2] for entry in held.values()) > now:
+                continue
+            interval = failure_classes.dependency_recheck()
+            check = self._check_dependency(dependency)
+            if check is not None:
+                self._observe(dependency, "down", check)
+                _trace(9, "worker", "DEPENDENCY_CHECKED", self.service_operation, dependency=dependency,
+                       outcome="down", check=check, held=len(held))
+                for item_id, (epoch, step, _due, _dep) in held.items():
+                    self._held_deps[item_id] = (epoch, step, monotonic() + interval, dependency)
+                continue
+            self._observe(dependency, "up")
+            _trace(9, "worker", "DEPENDENCY_CHECKED", self.service_operation, dependency=dependency,
+                   outcome="up", check="-", held=len(held))
+            for item_id, (epoch, step, _due, _dep) in held.items():
+                _trace(9, "worker", "UNITS_RELEASED", self.service_operation, item_id=item_id, epoch=epoch, step=step,
+                       dependency=dependency)
+                del self._held_deps[item_id]
+
+    def _check_dependency(self, dependency: str) -> str | None:
+        """The check of one dependency: None when it passes, else the code of the check that failed."""
+        if dependency == "docling_runtime":
+            from .converters import docling_route
+
+            return None if docling_route.runtime()[0] == "available" else "docling_unavailable"
+        from . import harness_worker
+
+        harness_worker.SANDBOX_ENDPOINT = None   # a stale verification must not hide an outage
+        try:
+            harness_worker.sandbox_checked(lambda i, block, **facts: _trace(i, "worker", block, self.service_operation, **facts))
+        except harness_worker.SandboxRefused as refusal:
+            return refusal.check
+        return None
+
+    def _retry_or_hold(self, item: Row, step: str, unit: str, counted: int, result, trace) -> bool:
+        """Under changed. A reversible failure is re-queued in the same epoch, at most `MAX_ATTEMPTS` starts in all; a failure
+        that waits on a dependency is held with no attempt used. True when the result was taken here and nothing is
+        finished. The class is chosen by `failure_classes.class_of` (SPEC-324, B2)."""
+        if result.outcome not in ("failed", "skipped"):
+            return False
+        kind = failure_classes.class_of(result.reason, getattr(result, "detail", None), getattr(result, "check", None))
+        dependency = "docling_runtime" if str(result.reason).startswith("docling") else "container_runtime"
+        if dependency == "docling_runtime":
+            self._observe("docling_runtime", "failing", result.reason)
+        if kind == "dependency":
+            self.store.release_attempt(unit)
+            interval = failure_classes.dependency_recheck()
+            self._held_deps[item["item_id"]] = (item["epoch"], step, monotonic() + interval, dependency)
+            if dependency == "container_runtime":
+                self._observe("container_runtime", "down", getattr(result, "check", None))
+            trace(9, "UNITS_HELD", stage=step, dependency=dependency, reason=result.reason,
+                  check=getattr(result, "check", None) or "-", recheck_s=int(interval))
+            return True
+        if kind != "reversible" or result.outcome != "failed":
+            return False
+        used = counted + 1
+        if used >= MAX_ATTEMPTS:
+            return False
+        delay = failure_classes.retry_delays()[used - 1]
+        due_at = (datetime.now(UTC) + timedelta(seconds=delay)).isoformat(timespec="microseconds")
+        seq = self.store.schedule_retry(item, step, result.reason, due_at, used)
+        self._retry_at[item["item_id"]] = (item["epoch"], step, monotonic() + delay)
+        trace(9, "RETRY_SCHEDULED", stage=step, reason=result.reason, event=seq, used=used, limit=MAX_ATTEMPTS,
+              delay_s=int(delay))
+        return True
+
     def _work(self) -> None:
         operation = self.service_operation
         try:
@@ -1068,6 +1201,10 @@ class Door:
                 with self.changed:
                     if self.stopping.is_set():
                         break
+                    if _update_paused():
+                        # SPEC-324, B5: while an update closes the app, no queued request, no watched-folder intake and no unit starts.
+                        self.changed.wait(1.0)
+                        continue
                     if self.queue:
                         entry = self.queue[0]
                         item = None
@@ -1075,10 +1212,13 @@ class Door:
                     else:
                         entry = None
                         held = self._hold_media()
-                        item = self.store.due(hold_media=held)
+                        self._recheck_dependencies()
+                        item = self.store.due(hold_media=held, skip=self._not_due_now())
                         if item is None:
                             timed = held and not getattr(self.roles.effective, "text_only", False)
-                            self.changed.wait(max(0.0, self._weights_retry_at - monotonic()) if timed else None)
+                            waits = [value for value in (max(0.0, self._weights_retry_at - monotonic()) if timed else None,
+                                                         self._next_wake()) if value is not None]
+                            self.changed.wait(min(waits) if waits else None)
                             continue
                         operation = str(uuid7())
                         unit = str(uuid7())
@@ -1279,6 +1419,18 @@ class Door:
         with self.changed:
             if self.stopping.is_set():
                 return
+            if item["item_id"] in self._retry_at and self._retry_at[item["item_id"]][:2] == (item["epoch"], step):
+                del self._retry_at[item["item_id"]]
+            if result.outcome == "done" and getattr(result, "route", None) == "docling":
+                self._observe("docling_runtime", "up")
+            if self._retry_or_hold(item, step, unit, counted, result, trace):
+                self._idle()
+                return
+            if (counted + 1 >= MAX_ATTEMPTS and result.outcome == "failed"
+                    and failure_classes.class_of(result.reason, getattr(result, "detail", None)) == "reversible"):
+                # The third start of a reversible failure: the unit ends exhausted, the last code stays in the trace.
+                trace(10, "UNIT_FAILED", stage=step, reason="attempts_exhausted", attempt=counted + 1, last_reason=result.reason)
+                result = door_steps.StepResult("failed", "attempts_exhausted")
             if media and result.outcome == "done":
                 try:
                     completed = result.media_completed_at
@@ -1324,6 +1476,7 @@ class Door:
                     item, unit, result.outcome, result.reason, result.route, result.note, duration,
                     pages=result.pages, model=result.model, describe_due=describe_due,
                     provenance=result.provenance, jobs_not_run=result.jobs_not_run,
+                    check=getattr(result, "check", None),
                 )
                 if result.outcome == "done":
                     # A new note is stored: the receipts and assets of this digest's earlier epochs go (SPEC-090).
@@ -1348,6 +1501,7 @@ class Door:
                     seq = self.store.finish_description(
                         item, unit, result.outcome, result.reason, model, result.note, duration,
                         fragment_metadata=getattr(result, "fragment_metadata", None),
+                        check=getattr(result, "check", None),
                     )
             kept = {} if step == "convert" else {"base_kept": int(self.store.keeps_base(item, result.outcome, result.reason))}
             trace(8, "RESULT_COMMITTED", step=step, event=seq, outcome=result.outcome, ms=duration,

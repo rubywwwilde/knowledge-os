@@ -59,3 +59,21 @@ If you need to learn more about particular Effect APIs and concepts that the gui
 
 After changing TypeScript code, run `pnpm check` and `pnpm test` from the root. `pnpm check` also runs the Effect language service: its errors and warnings fail the check, and its suggestions are printed for you to consider.
 
+
+# Logs
+
+The server and its children write one JSON object per line to stderr (`timestamp`, `importance` 1 to 10, `function`, `block`, the
+operation identifier as `operation_id`, and safe facts). The Python modules write `[IMP:n][function][BLOCK] key=value` lines; the host relays
+the ones it knows. View them with `launchctl`'s log file for the installed agent, or in the terminal that started the server.
+Operations (SPEC-324) adds these blocks: `RETRY_SCHEDULED`, `RETRY_STARTED`, `DEPENDENCY_CHECKED`, `UNITS_HELD`, `UNITS_RELEASED`,
+`SERVICE_STOPPED_REPEATING`, `SERVICE_RESUMED`, `DIAGNOSTIC_RECORDED`, `DIAGNOSTICS_EXPORTED`, `CLEANUP_FINISHED`, `SHUTDOWN_STARTED`,
+`CONNECTIONS_CLOSED`, `SHUTDOWN_FINISHED` and `OPERATIONS_ACTION` (channel, action, confirmation).
+
+The updater (`apps/updater/`) and its launcher write one line per event to `~/Library/Logs/Knowledge OS/updater.log` (the path is set with
+`KWIZ_UPDATER_LOG`): `time [IMP:n][function][BLOCK] update=<update ID> key=value`. The update ID is the operation identifier. Events:
+`UPDATER_STARTED`, `UPDATER_STOPPED` (6); `UPDATE_STATE_CHANGED` (7); `INSTALL_FINISHED` (8); `PACKAGE_VERIFIED`, `PACKAGE_REFUSED`, `PLAN_READY`,
+`UPDATE_CONFIRMED`, `LAUNCH_CONFIG_UPDATED`, `CLIENTS_CLOSED`, `SNAPSHOT_FINISHED`, `UPDATE_RECOVERY_STARTED`, `ROLLBACK_FINISHED`,
+`UPDATE_CHECK_FINISHED` on a pass (9); `SNAPSHOT_FAILED`, `START_REFUSED`, `ROLLBACK_FAILED`, `UPDATE_CHECK_FINISHED` on a failure (10).
+View it with `tail -f` on that file. The limits of the retries and stops are settings: `KWIZ_RETRY_FIRST_MS`, `KWIZ_RETRY_SECOND_MS`,
+`KWIZ_DEPENDENCY_RECHECK_MS`, `KWIZ_SUPERVISOR_FAILED_STARTS`, `KWIZ_SUPERVISOR_WINDOW_MS`, `KWIZ_GRAPH_FAILURE_BOUND`,
+`KWIZ_SHUTDOWN_GRACE_MS`, `KWIZ_DIAGNOSTICS_MAX_RECORDS` and `KWIZ_DIAGNOSTICS_MAX_BYTES`.

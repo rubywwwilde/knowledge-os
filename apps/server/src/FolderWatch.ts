@@ -50,6 +50,7 @@ import * as FolderListing from "./FolderListing.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 import { checkStorage } from "./FolderWatchStorage.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
+import { updatePaused } from "./UpdatePause.ts"
 import * as Look from "./Look.ts"
 import * as Reconcile from "./Reconcile.ts"
 import type { Registration } from "./PipelineQueue.ts"
@@ -547,6 +548,11 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
       // Debounce can flush its last event when the native stream fails.
       // Drop that event, including a failure during storage resolution.
       if (native.failed) return
+      if (updatePaused()) {
+        // SPEC-324, B5: while an update closes the app the watched folder is not read; the pass comes again soon after.
+        yield* Queue.offer(again, Option.some(Duration.seconds(5)))
+        return
+      }
       const run = yield* guard("scan")
       if (native.failed) return
       const catchingUp = yield* Ref.get(catchUpRenames)

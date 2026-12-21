@@ -10,8 +10,8 @@ const ErrorCode = Schema.Literals(["attempts_exhausted", "unsupported_format", "
 const WorkerGroup = Schema.Struct({
   stage: Schema.Literals(["submission", "restart", "convert", "describe"]),
   state: Schema.Literals(["running", "eligible", "exhausted", "failed", "held"]),
-  reason: Schema.Union([ErrorCode, Schema.Literals(["restart", "queued", "taking_in", "working", "speech_disabled", "weights_missing", "retry"])]),
-  attempts: Count, count: Schema.Int.check(Schema.isGreaterThan(0)), oldestWaitMs: Schema.NullOr(Count), retryInMs: Schema.Null
+  reason: Schema.Union([ErrorCode, Schema.Literals(["restart", "queued", "taking_in", "working", "speech_disabled", "weights_missing", "retry", "harness_runtime_unavailable"])]),
+  attempts: Count, count: Schema.Int.check(Schema.isGreaterThan(0)), oldestWaitMs: Schema.NullOr(Count), retryInMs: Schema.NullOr(Count)
 })
 export const WorkerHealth = Schema.Struct({
   operation: Operation,

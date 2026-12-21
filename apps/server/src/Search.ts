@@ -14,6 +14,10 @@
 //
 // Every event is in the server's log under function `Search`; a line holds identifiers, counts, digests, sizes and
 // reason codes, never a query, note text, a file name, a path or an error's message.
+import { retrySettingsFrom } from "./FailureClasses.ts"
+import { registerService } from "./ServiceControl.ts"
+import { updatePaused } from "./UpdatePause.ts"
+import { recordDiagnostic, releaseCommit } from "./OperationsDiagnostics.ts"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import * as Queries from "@knowledge-os/lake/queries"
 import { Config, Context, DateTime, Effect, Layer, Schema, Semaphore, type Scope } from "effect"
@@ -152,6 +156,8 @@ export interface SearchApi {
   readonly answer?: (operationId: string, request: AnswerRequest) => Effect.Effect<ChildAnswerBody, SearchUnavailable | SearchQueryFailed>
   /** Whether the child has an answer job: from its status. */
   readonly answerStatus?: Effect.Effect<AnswerStatus>
+  /** SPEC-324, A5 `index` retry: the vector job's next probe is now, and the notes whose sending failed are sent again now. */
+  readonly retryIndex?: (operationId: string) => Effect.Effect<{ readonly probing: boolean; readonly resent: number }, SearchUnavailable>
 }
 
 const nothing: IndexProgress = { notes: 0, units: 0, pendingVectors: 0, pendingNotes: 0, complete: false }
@@ -726,6 +732,19 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
       ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
       ...(deps.env === undefined ? {} : { env: deps.env }),
       ...(deps.workspace === undefined ? {} : { workspace: deps.workspace }),
+      stopBound: {
+        failedStarts: retrySettingsFrom(deps.env ?? process.env).supervisorFailedStarts,
+        windowMs: retrySettingsFrom(deps.env ?? process.env).supervisorWindowMs
+      },
+      stoppedRepeating: (stopped) => {
+        const settings = retrySettingsFrom(deps.env ?? process.env)
+        try {
+          recordDiagnostic(deps.dataDir, { stage: "search", code: stopped.code, counts: { failed_starts: stopped.failedStarts }, release: releaseCommit() },
+            { maxRecords: settings.diagnosticsMaxRecords, maxBytes: settings.diagnosticsMaxBytes })
+        } catch {
+          trace("DIAGNOSTIC_FAILED", { reason: "unwritable" }, 10)   // the supervisor goes on
+        }
+      },
       migration: async (instance, capabilities) => {
         executableSupportsOrdered = executableCapabilities(capabilities) !== undefined
         preparedPublisherId = undefined
@@ -748,6 +767,13 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     })
   }
   let supervisor = deps.disabled ? disabledSearchProcess(deps.workspace) : start()
+  const unregisterControl = registerService(deps.workspace ?? "-", "search", {
+    stopped: () => {
+      const stopped = supervisor.stopped?.()
+      return stopped ? { code: stopped.code, at: stopped.at, count: stopped.failedStarts } : null
+    },
+    resume: () => supervisor.resume?.() ?? false
+  })
   const stop = () => {
     closing = true
     child = undefined
@@ -757,6 +783,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   globalThis.process.once("SIGINT", onSignal)
   globalThis.process.once("SIGTERM", onSignal)
   yield* Effect.addFinalizer(() => Effect.promise(() => {
+    unregisterControl()
     globalThis.process.removeListener("SIGINT", onSignal)
     globalThis.process.removeListener("SIGTERM", onSignal)
     return stop()
@@ -1175,9 +1202,25 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
 
   // ---- the loops --------------------------------------------------------------------------------------------------
 
+  // The index retry of the Operations view: the child's vector job probes now, and every pending delivery is due now.
+  const retryIndex = Effect.fnUntraced(function*(operationId: string) {
+    const on = child
+    if (on === undefined) return yield* new SearchUnavailable({ state: { state: "down", reason: "worker_unavailable" } })
+    const answer = yield* call(on, "POST", "/v1/vectors/retry", operationId, undefined, 10_000).pipe(Effect.result)
+    const probing = answer._tag === "Success" && answer.success.status === 200 &&
+      (answer.success.json as { outcome?: string } | undefined)?.outcome === "probing"
+    const now = clock()
+    for (const [contentId, entry] of [...pending]) pending.set(contentId, { ...entry, due: now })
+    const before = pending.size
+    yield* retryDue(on).pipe(Effect.ignore)
+    return { probing, resent: Math.max(before - pending.size, 0) }
+  })
+
   const step = Effect.fnUntraced(function*() {
     const on = child
     if (on === undefined) return
+    // SPEC-324, B5: while an update closes the app, no index delivery is sent (the updater's marker).
+    if (updatePaused()) return
     const [availability, health] = yield* Effect.all([deps.view.availability, deps.view.health])
     const key = `${on.generation}:${health.starts}:${health.workerStartedAt ?? ""}`
     currentKey = key
@@ -1345,7 +1388,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     )
   })
   return { state: Effect.sync(stateNow), progress, query: (id, request) => observe(query(id, request)),
-    answer: (id, request) => observe(answer(id, request)), answerStatus, health, healthGeneration: () => generation }
+    answer: (id, request) => observe(answer(id, request)), answerStatus, health, healthGeneration: () => generation,
+    retryIndex: (id) => retryIndex(id) }
 })
 
 /**

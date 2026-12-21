@@ -85,6 +85,8 @@ class HarnessFailure(Exception):
         super().__init__(reason)
         self.reason = reason
         self.detail = detail
+        # The sandbox check that refused (`docker_unavailable`, `image_missing`, ...): the class of the failure follows it.
+        self.check = None
 
 
 
@@ -171,8 +173,10 @@ def preflight(profile, layer, trace):
         raise HarnessFailure("model_not_configured", PILOT_CAP_UNSET)
     try:
         harness_worker.sandbox_checked(trace, layer)
-    except harness_worker.SandboxRefused:
-        raise HarnessFailure("model_not_configured", SANDBOX_UNVERIFIED) from None
+    except harness_worker.SandboxRefused as refusal:
+        failure = HarnessFailure("model_not_configured", SANDBOX_UNVERIFIED)
+        failure.check = refusal.check
+        raise failure from None
 
 
 def source_view(body, spans):

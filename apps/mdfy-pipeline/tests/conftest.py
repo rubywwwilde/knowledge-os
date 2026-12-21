@@ -162,3 +162,11 @@ def stub():
     yield make
     for item in made:
         item.close()
+
+
+@pytest.fixture(autouse=True)
+def quick_retries(monkeypatch):
+    """SPEC-324: the retry delays are settings; tests use milliseconds, not the minutes of the defaults."""
+    monkeypatch.setenv("KWIZ_RETRY_FIRST_MS", "20")
+    monkeypatch.setenv("KWIZ_RETRY_SECOND_MS", "20")
+    monkeypatch.setenv("KWIZ_DEPENDENCY_RECHECK_MS", "100")

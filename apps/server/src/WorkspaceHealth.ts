@@ -1,4 +1,7 @@
 import { Config, DateTime, Effect, Option } from "effect"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import * as DataDir from "./DataDir.ts"
 import { GraphRun } from "./GraphRun.ts"
 import type { ModelsAnswer } from "./ModelsRoutes.ts"
 import type { ModelsPageCheck, ModelsPageState } from "./Pipeline.ts"
@@ -31,6 +34,29 @@ function latest(...events: Array<Incident | null | undefined>) {
   }
   return found
 }
+
+const versionLabel = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
+const versionCodes = new Set(["endpoint_unreported", "not_checked"])
+/** The model versions the worker recorded, by role. Anything that is not a plain label or a known code is dropped. */
+export function readModelVersions(dataDir: string): Record<string, { version: string | null; reason: string | null } | undefined> {
+  if (!dataDir) return {}
+  try {
+    const parsed = JSON.parse(readFileSync(join(dataDir, "mdfy-pipeline", "model-versions.json"), "utf8")) as Record<string, { version?: unknown; reason?: unknown }>
+    const found: Record<string, { version: string | null; reason: string | null }> = {}
+    for (const [role, entry] of Object.entries(parsed)) {
+      const version = typeof entry.version === "string" && versionLabel.test(entry.version) && !entry.version.includes("://") ? entry.version : null
+      const reason = typeof entry.reason === "string" && versionCodes.has(entry.reason) ? entry.reason : null
+      found[role] = { version, reason: version ? null : reason ?? "not_checked" }
+    }
+    return found
+  } catch {
+    return {}
+  }
+}
+const versionOf = (configured: boolean, entry: { version: string | null; reason: string | null } | undefined) =>
+  !configured ? { version: null, versionReason: "not_configured" }
+    : entry?.version ? { version: entry.version, versionReason: null }
+    : { version: null, versionReason: entry?.reason ?? "not_checked" }
 
 export function service(phase: Availability | undefined, supervisor: Supervisor | undefined,
   activity: string | null, statusReason: string | null, error?: Incident | null) {
@@ -78,6 +104,7 @@ export const healthReader = Effect.gen(function*() {
     GRAPH_DATA_DIR: yield* Config.String("GRAPH_DATA_DIR").pipe(Effect.orElseSucceed(() => undefined))
   } }
   const trace = traceFor(workspace.id)
+  const dataDir = workspace.dataDir || (yield* DataDir.dataDir.pipe(Effect.orElseSucceed(() => "")))
   return Effect.fnUntraced(function*(channel: "http" | "mcp", check: ModelsPageCheck["Service"] | undefined,
     state: ModelsPageState, answer: ModelsAnswer) {
     const operationId = answer.operationId
@@ -119,6 +146,8 @@ export const healthReader = Effect.gen(function*() {
         : queue("index", index?.groups, index ? index.queueReason : "not_observed")
     ]
     const stale = state.kind === "read" && state.generation !== undefined && state.generation !== after?.starts
+    // SPEC-324: the label each role's endpoint reported at worker start (the worker wrote it; a read never probes).
+    const versions = readModelVersions(dataDir)
     const models = {
       checkedAt: answer.checkedAt,
       freshness: stale || answer.file.changedSinceCheck ? "stale" : answer.file.changedSinceCheck === false ? "current" : "unknown",
@@ -129,7 +158,7 @@ export const healthReader = Effect.gen(function*() {
         const model = configured && job.model && !job.model.includes("://") && state.kind === "read" && state.labels?.has(job.model)
           ? job.model : null
         return { role: job.job, configured, model, reason: model ? null : configured ? "label_unavailable" : "not_configured",
-          version: null, versionReason: "not_reported" }
+          ...versionOf(configured, versions[job.job]) }
       }))
     }
     const latestError = latest(pipeline.latestError, searchService.latestError, graphService.latestError)

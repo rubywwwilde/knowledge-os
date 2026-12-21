@@ -223,6 +223,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist
 
 The server creates `DATA_DIR` on first start. It refuses to start when `WEB_DIR` holds no `index.html`, and the log says why.
 
+Under the protected profile the Web root (`WEB_DIR`) is bound by directory identity, and the update's build recreates `apps/web/dist`. The updater keeps the bound directory itself (`BOUND_DIRECTORY_KEPT` in its log): the build's files are moved into the original directory, and a rollback moves the old files back into it. Keep `WEB_DIR` at `apps/web/dist` of the installed clone, or outside the clone. The updater's backup and restore commands run with the plist's own `EnvironmentVariables`, so a variable the profile binds is never missing.
+
 launchd keeps the plist as it was when the agent was loaded, and `launchctl kickstart -k` restarts it with those old settings. After any change to the plist, such as the conversion settings below, load the agent again. These commands check the plist first, and stop the running server only when it is valid. `bootout` returns before launchd has removed the agent, so they wait for it before `bootstrap`, which otherwise fails with `5: Input/output error` and leaves the server stopped:
 
 ```sh
@@ -459,3 +461,47 @@ claude mcp add --scope user --transport http knowledge-os https://knowledge.exam
 The endpoint refuses requests that carry an `Origin` header, so command-line and desktop clients work and web pages don't ([mcp-schema.md](mcp-schema.md) describes the tools).
 
 The front page has a line for agents, hidden from people, that points to `/mcp` and to `/llms.txt` (`apps/web/public/llms.txt`), which says how to connect. In the MAR-155 runs, against a local copy over plain HTTP, Claude Code fetching the address with its shell followed these to the endpoint. Claude Code's WebFetch and other clients' fetch tools are not checked on an installed copy's HTTPS address.
+
+## Operations without Terminal (SPEC-324)
+
+The person who runs the copy has [the operations guide](operations.md). For whoever builds a package and installs the updater:
+
+- `apps/updater/build_package.py` makes a package folder: the code bundle (`git bundle` of the commits after the prerequisite), its checksum and the
+  release manifest (commit, prerequisite, schema identities before and after, migrations, image and lock changes, rebuild estimate, risks,
+  space and downloads).
+- `apps/updater/e2e/` holds the end-to-end checks of the updater (a real update, a kill and its recovery, repeated start failures) on a fresh protected synthetic store. They need a built checkout, so `python3 -m unittest test_updater` does not collect them; `apps/updater/e2e/e2e_common.py` lists the prerequisites and how to run each (`E2E_WORKTREE` and `E2E_WORK` are optional).
+- `Restore.command` (beside them, with the same `update.conf`) runs `updater.py restore`: the idempotent restore of a half restored web build folder, as the last resort before the documented backup restore.
+- `Update.command` and `Status.command` (with `update.conf` beside them: clone, state directory, plist, package folder) copy the updater into
+  `<state>/updates/<update ID>/` and run that copy. The first package that carries the launcher asks, once, to change the LaunchAgent's
+  `ProgramArguments` (the launcher calls the server) and `KeepAlive` (`{SuccessfulExit: false}`: a graceful stop or a server that stopped
+  itself for a repeating failure is not restarted). Every other key stays as it was; the old plist is kept beside it as `*.before-launcher`.
+- While `<state>/update-incomplete` exists and no updater is running, the launcher refuses to start the server, runs recovery and
+  starts the server after it. An updater, a recovery and a "Status" run take one lock (`<state>/updater.lock`, a file lock the system
+  drops with the process): a second update is refused; the launcher that the updater itself started with `launchctl bootstrap`
+  starts the server beside the live update (`START_DEFERRED`) and the updater checks it; a recovery that is already running is waited for.
+  The update installs with the documented steps, `pnpm install --frozen-lockfile`, `pnpm build` and `uv sync --locked --project <module>`
+  for each module with a `uv.lock` (`pnpm`, `uv` and their usual folders must be installable from where "Update" runs; the network is used),
+  and the check fails when the Web build or a module's Python environment is missing.
+- A package's downloads are `URL|BYTES|SHA256` in `build_package.py --download`; the updater fetches each into
+  `<state>/downloads/<update ID>/`, checks size and checksum before any change (a mismatch refuses the package), and names the folder to
+  the install commands as `KWIZ_DOWNLOADS`.
+- The updater writes `<state>/release.json` (commit and manifest digest); the launcher passes them to the server as
+  `KWIZ_RELEASE_COMMIT` and `KWIZ_RELEASE_MANIFEST_DIGEST`. A rollback writes the previous release back.
+- While `<state>/intake-paused` exists the server accepts no upload, starts no graph run or retry, reads no watched folder and sends no
+  index delivery, and the pipeline worker starts no unit (the server gives it the same marker as `MEMORY_OS_PAUSE_FILE`, derived from `KWIZ_UPDATER_STATE`: the protected profile refuses `MEMORY_OS_*` names in the server's own environment, so the launcher does not set it).
+- The server reads `KWIZ_UPDATER_STATE` (the state directory), `KWIZ_RELEASE_COMMIT` and `KWIZ_RELEASE_MANIFEST_DIGEST` for the Operations view.
+  The settings of the retries and stops are listed in `AGENTS.md`, "Logs".
+- `ops.json` (beside `update.conf`, copied once into the state directory) holds what the update commands need: `clone`, `profile` (the
+  first data generation's profile file), `backup_index`, `python` (the pipeline module's interpreter), `server_url`, `tmpdir`,
+  `max_age_seconds`, `check_wait_seconds` and an optional `web_dir` (the Web build the check looks for). The first update writes `commands.json` and installs `ops.py` from the package.
+  A restore writes the snapshot into new empty roots under `<state>/generations/g<N>`, then switches `<state>/generation.json`; the launcher
+  starts the server with that profile and its three roots. The failed generation stays until the owner removes it.
+- After a passed check the update removes the superseded Lake table files: in each store's folder under `lake/<history>/<store>/`, every
+  `state<fingerprint>@6.db` but the newest, with its WAL files, from a list made afresh after the check; nothing else is removed. The check
+  waits (`check_wait_seconds` in `ops.json`, 600 by default) for the server to listen, for the migrations to finish (the stores have the
+  schema identities the new code pins) and for every service to report with its start count, and reads the stores through the WAL. The Harness runs of the graph keep their scratch inside containers, which the existing
+  sweep of labelled containers and volumes removes; the graph run has no scratch directory on the host, so only the backup's scratch
+  carries an ownership mark.
+- `index` "Retry now" (SPEC-324, A5): the vector job of the search child probes at once (`POST /v1/vectors/retry` on the child,
+  loopback and token as its other routes) and every note whose sending failed is sent again at once. The child answers `probing` when
+  a job waited, else `nothing_to_probe`; `retry_group` answers `not_available` only when search is disabled or not running.

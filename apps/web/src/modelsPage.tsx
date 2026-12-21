@@ -2,7 +2,7 @@
 // check at its last start. It has no control and writes nothing; "Refresh" asks the server again.
 import { Menu, X } from "lucide-solid"
 import { Portal } from "solid-js/web"
-import { HealthPanel } from "./workspaceHealth.tsx"
+import { HealthPanel, OperationsPanel } from "./workspaceHealth.tsx"
 import { createSignal, For, type JSX, Match, onCleanup, onMount, Show, Switch } from "solid-js"
 import {
   fetchModels,
@@ -89,7 +89,7 @@ export function ModelsPage(): JSX.Element {
         <Match when={shown().kind === "answer" && (shown() as Extract<Shown, { kind: "answer" }>)}>
           {(done) => <>
             <Show when={readHealth(done().answer)} fallback={<p class="kos-hint">Workspace health unavailable for this read.</p>}>
-              {(health) => <HealthPanel health={health()} />}
+              {(health) => <><HealthPanel health={health()} /><OperationsPanel /></>}
             </Show>
             <Answer answer={done().answer} />
           </>}

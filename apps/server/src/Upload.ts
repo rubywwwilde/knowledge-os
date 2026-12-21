@@ -26,6 +26,7 @@ import { CurrentWorkspace } from "./Workspace.ts"
 import * as fs from "node:fs/promises"
 import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
+import { updatePaused } from "./UpdatePause.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import * as Look from "./Look.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
@@ -288,6 +289,7 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     return yield* (setup ? serial.withPermit(decide) : decide)
   })
   yield* router.add("POST", "/files", Effect.suspend(() => {
+    if (updatePaused()) return Effect.succeed(refused("The app is being updated. Try again in a few minutes.", 503))
     const op = new Attempt()
     const storageFailure = (why: string) => {
       op.code = why

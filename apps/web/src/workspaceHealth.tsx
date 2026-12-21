@@ -1,5 +1,6 @@
-import { For, Show } from "solid-js"
+import { createSignal, For, onMount, Show } from "solid-js"
 import type { Health } from "./models.ts"
+import { api } from "./workspace.ts"
 import "./workspaceHealth.css"
 
 const words = (code: string | null) => code?.replaceAll("_", " ") ?? ""
@@ -86,4 +87,76 @@ export function HealthPanel(props: { readonly health: Health }) {
     </details>
     <small>Read ID · {h().operationId}</small>
   </section>
+}
+
+// SPEC-324, B1: the operations beside the health. The answer of `GET /operations/status` is read once on mount and after each
+// action; a press is the person's confirmation. Only codes, counts and times are shown.
+interface Operations {
+  readonly services: Record<string, { readonly stopped: boolean; readonly code?: string }>
+  readonly groups: ReadonlyArray<{
+    readonly stage: string; readonly state: string; readonly reason: string; readonly class: string; readonly count: number
+    readonly retryInMs: number | null; readonly startsUsed: number; readonly startsLimit: number | null
+  }>
+  readonly release: { readonly commit: string | null }
+  readonly update: { readonly known: boolean; readonly incomplete: boolean; readonly state: string | null; readonly reason: string | null }
+  readonly cleanup: { readonly at: string; readonly removed: number; readonly kept: number; readonly failed: number } | null
+  readonly clients: number
+  readonly dependencies?: ReadonlyArray<{ readonly dependency: string; readonly state: string; readonly reason: string | null; readonly observedAt: string | null }>
+  readonly search?: { readonly state: string; readonly pending: number | null }
+}
+
+const retryable = (group: Operations["groups"][number]) =>
+  ["convert", "describe", "graph"].includes(group.stage) && ["failed", "exhausted"].includes(group.state) && group.class !== "not_a_failure"
+
+export function OperationsPanel() {
+  const [ops, setOps] = createSignal<Operations | undefined>()
+  const [note, setNote] = createSignal("")
+  const load = async () => {
+    try {
+      const response = await fetch(api("/operations/status"))
+      if (response.status === 200) setOps(await response.json() as Operations)
+    } catch {
+      setNote("Operations could not be read.")
+    }
+  }
+  const post = async (path: string, body: object) => {
+    setNote("")
+    try {
+      const response = await fetch(api(path), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+      const answer = await response.json() as { outcome?: string; units?: number; reason?: string }
+      setNote(response.ok ? `${words(answer.outcome ?? "done")} · ${answer.units ?? 0} unit(s)` : `Refused · ${words(answer.reason ?? "unknown")}`)
+    } catch {
+      setNote("The request did not reach the server.")
+    }
+    await load()
+  }
+  onMount(() => { void load() })
+  return <Show when={ops()}>{(data) => <section class="kos-health kos-operations" aria-labelledby="operations-title">
+    <h2 id="operations-title" class="kos-search-name">Operations</h2>
+    <p class="kos-hint">Release {data().release.commit?.slice(0, 12) ?? "not reported"} · update {data().update.known ? words(data().update.state) || "none yet" : "not set up"}
+      <Show when={data().update.incomplete}> · an update was interrupted: open Status</Show>
+      <Show when={data().cleanup}>{(cleanup) => <> · last cleanup removed {cleanup().removed}, kept {cleanup().kept}, failed {cleanup().failed}</>}</Show>
+      · {data().clients} open tab(s)
+      <Show when={data().search?.state === "rebuilding"}> · search is rebuilding, {data().search?.pending ?? "?"} note(s) left</Show></p>
+    <Show when={data().dependencies?.length}>
+      <details>
+        <summary>Dependencies (last observation by the worker)</summary>
+        <table><thead><tr><th>Dependency</th><th>State</th><th>Observed</th></tr></thead><tbody>
+          <For each={data().dependencies}>{(row) => <tr><th scope="row">{words(row.dependency)}</th>
+            <td>{words(row.state)}{row.reason ? " · " + words(row.reason) : ""}</td><td>{row.observedAt ? when(row.observedAt) : "—"}</td></tr>}</For>
+        </tbody></table>
+      </details>
+    </Show>
+    <For each={Object.entries(data().services).filter(([, service]) => service.stopped)}>{([name, service]) =>
+      <p role="alert">{name} stopped after repeating failures ({words(service.code ?? null)}).
+        {" "}<button type="button" onClick={() => void post("/operations/resume", { service: name })}>Resume service</button></p>
+    }</For>
+    <For each={data().groups.filter(retryable)}>{(group) =>
+      <p>{group.count} · {group.stage} · {words(group.reason)} · {words(group.class)} · starts {group.startsUsed}
+        <Show when={group.startsLimit}>{(limit) => <> of {limit()}</>}</Show>
+        {" "}<button type="button" onClick={() => void post("/operations/retry", { stage: group.stage, reason: group.reason })}>Retry now</button></p>
+    }</For>
+    <p><a href={api("/operations/diagnostics")} download="diagnostics.json">Save diagnostics</a></p>
+    <Show when={note()}><p class="kos-hint" role="status">{note()}</p></Show>
+  </section>}</Show>
 }
