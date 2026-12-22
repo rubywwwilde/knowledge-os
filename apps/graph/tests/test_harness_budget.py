@@ -6,9 +6,10 @@ import json
 import pytest
 
 from conftest import write_stand_models
+from extraction_support import obj
 from harness_support import HARNESS_MODELS, good, items
 from test_amendment4 import CIDS, ThreeNotes
-from test_extraction_cli import URL, last, run
+from test_extraction_cli import QUOTE, URL, last, run
 
 from kos_graph.extraction import commands
 from kos_graph.harness import broker, pins, runner
@@ -73,7 +74,8 @@ def decided(err):
     return events(err, "HARNESS_PASSES_DECIDED")
 
 
-DRAFT, SAME, CHANGED = good(), items(changed=False), items(changed=True)
+DRAFT, SAME = good(), items(changed=False)
+CHANGED = items(obj("o3", "organization", "Alder Co", QUOTE), changed=True)      # a change set: one item added (A4)
 
 
 def test_the_first_pass_gets_the_cap_less_a_cent_and_the_second_what_is_left_of_the_note_less_a_cent(stand, capsys, monkeypatch):

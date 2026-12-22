@@ -241,10 +241,13 @@ class Child:
             env["KOS_SEARCH_TOKEN"] = token
         if model:
             env["SEARCH_EMBEDDING_MODEL"] = model
+        env["KOS_SEARCH_EXIT_WITH_HOST"] = "1"      # the server ends when this process is gone, even killed (no teardown runs)
         env.update(extra_env or {})
         self.err = tempfile.NamedTemporaryFile(prefix="kos-search-err", delete=False)
-        self.process = subprocess.Popen([*COMMAND, "serve", "--index", str(index_dir), "--port", "0"], stdout=subprocess.PIPE,
-                                        stderr=self.err, env=env, text=True)
+        # stdin is a pipe the test process alone holds the write end of (not inheritable by its other children): its close,
+        # by exit or by SIGKILL, is the server's request to stop.
+        self.process = subprocess.Popen([*COMMAND, "serve", "--index", str(index_dir), "--port", "0"], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=self.err, env=env, text=True)
         self.ready = None
         self.url = None
 
@@ -284,6 +287,7 @@ class Child:
         if self.process.poll() is None:
             self.process.send_signal(signal.SIGTERM)
         code = self.process.wait(30)
+        self.process.stdin.close()
         self.err.close()
         return code
 

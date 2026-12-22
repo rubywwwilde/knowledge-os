@@ -440,7 +440,7 @@ class HarnessRoute:
         texts = self._texts(result)
         result.parts_read = len(texts)
         try:
-            items, flag, remarks, stats = passes_mod.parse_parts(texts, single=result.answer is not None)
+            items, flag, remarks, stats = passes_mod.parse_parts(texts, single=result.answer is not None, review=review)
         except passes_mod.AnswerBad as bad:                        # H1, H2: no output
             state["reason"] = result.bound_reason or bad.reason     # Amendment (g): a stopped draft that keeps nothing ends with its stop's reason
             result.parts_dropped = len(texts) if bad.reason == "part_invalid" else 0
@@ -455,14 +455,27 @@ class HarnessRoute:
             self._log_remarks(run, stage, number, task, held)
             result.carry = [passes_mod.Remark("earlier_review", None, r.reason, False, r.as_written, -1) for r in held]    # about the lost review, not PREVIOUS.json
             return record(len(held)), None, changed
-        if review and flag is False:                               # the answer's own items are ignored; the previous answer stands
-            state.update(outcome="unchanged", reason=None)
-            self._log_checked(run, stage, number, dict(proposed=len(items), kept=len(kept.previous["items"]), dropped=0, quotes=0,
+        deletes = stats["deletes"]
+        if review and (not items and not deletes):                       # A4: an empty change set is `unchanged`; `changed` does not decide
+            state.update(outcome="unchanged", reason=None)               # empty change set is `unchanged` whatever `changed` says)
+            self._log_checked(run, stage, number, dict(proposed=len(items) + len(deletes), kept=len(kept.previous["items"]), dropped=0, quotes=0,
                                                        quotes_found=0, match_unknown=0, known_named=0, **_by_kind(kept.previous["items"])),
                               changed)
             return record(0), None, changed
+        merged = None
         try:
+            if review and flag is False:                           # A4: the change set is applied whatever `changed` says; the disagreement is logged
+                log.event(8, "harness", "HARNESS_CHANGED_DISAGREES", run=run, stage=stage, **{"pass": number},
+                          items=len(items), proposed=len(items) + len(deletes))
+            if review:                                             # SPEC-326 A4: the change set is merged into PREVIOUS.json, then checked as one answer
+                merged = passes_mod.merge_review(kept.previous["items"], items, deletes)
+                remarks = [*remarks, *merged.remarks]
+                items = merged.items
+            prior = list(remarks)
             passed, remarks, counts = self._checked(task, number, items, remarks)
+            restored = 0
+            if merged is not None:
+                passed, remarks, restored, counts = self._restore_refused(task, number, merged, passed, remarks, counts, prior)
         except draft_mod.AnswerRejected as rejected:               # H9: a case H2 to H8 did not foresee; the remarks already made are kept
             state["reason"] = result.bound_reason or "check_failed"
             held = getattr(rejected, "remarks", remarks)
@@ -473,10 +486,22 @@ class HarnessRoute:
         state.update(outcome="described", reason=None, found=counts["quotes_found"], missing=counts["quotes"] - counts["quotes_found"])
         nothing_kept = review and kept.previous["items"] and not passed.previous["items"]
         # SPEC-104 C10.1: a stopped pass's part holds a live object or link, else it describes nothing and is not kept
+        # (A4: for a review, the part is the change set's own surviving items, not the carried ones)
         no_items = bool(result.bound_reason) and not nothing_kept and not any(
-            i.get("kind") in ("object", "link") for i in passed.previous["items"])
-        self._log_checked(run, stage, number, dict(proposed=len(items), kept=len(passed.previous["items"]),
-                                                   dropped=len(items) - len(passed.previous["items"]), **counts,
+            i.get("kind") in ("object", "link") for i in passed.previous["items"] if merged is None or i.get("id") in merged.written)
+        shown = dict(proposed=len(items), dropped=len(items) - len(passed.previous["items"]))
+        if merged is not None:                                     # A4: the classes of PREVIOUS.json's items, and the merge's own counts
+            shown = dict(proposed=merged.proposed, carried=merged.carried, replaced=len(merged.replaced), deleted=len(merged.deleted),
+                         kept_refused=merged.kept_refused, kind_mismatch=merged.kind_mismatch, added=merged.added, delete_unknown=merged.delete_unknown, merged=len(items),
+                         restored=restored, dropped=len(items) - len(passed.previous["items"]) + restored)
+            for kind, reason in merged.deleted:
+                log.event(5, "harness", "HARNESS_ITEM_DELETED", run=run, stage=stage, **{"pass": number},
+                          kind=kind if kind in task.kinds else "-", reason=reason)
+            if self.bundle_dir is not None:                        # the merged answer, beside the pass's inputs
+                folder = Path(self.bundle_dir) / run / stage / str(number)
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "merged.json").write_text(json.dumps({"items": passed.previous["items"]}, ensure_ascii=False), encoding="utf-8")
+        self._log_checked(run, stage, number, dict(kept=len(passed.previous["items"]), **shown, **counts,
                                                    **_by_kind(passed.previous["items"]), **(dict(refused="no_items") if no_items else {})),
                           changed)
         self._log_remarks(run, stage, number, task, remarks)
@@ -487,6 +512,30 @@ class HarnessRoute:
             state.update(outcome="no_output", reason=result.bound_reason)
             return record(len(remarks)), None, changed
         return record(len(remarks)), passed, changed
+
+    def _restore_refused(self, task, number, merged, passed, remarks, counts, prior):
+        """SPEC-326 A4: a replacement the checks dropped never costs the item it was meant to correct. The PREVIOUS version goes back (with the
+        check's own `kept=0` remark kept, and `replacement_refused` with `kept=1` added) when every reference of it still resolves in the kept
+        answer; otherwise the item leaves with its reason from the second check (`unknown_reference`). The checks run once more over the answer
+        with the earlier versions back, and what they say replaces the first check's: the remarks of the items that depend on a restored Task, and
+        the `found`/`missing` counts, come from the answer that is kept. `prior` is the remarks made before the first check.
+        Returns `(KeptPass, remarks, restored, counts)`."""
+        survivors = {i["id"] for i in passed.previous["items"]}
+        refused = [ident for ident in merged.replaced if ident not in survivors]
+        if not refused:
+            return passed, remarks, 0, counts
+        back = [merged.replaced[item["id"]] if item.get("id") in refused else item for item in merged.items if isinstance(item, dict)]
+        again, again_remarks, again_counts = self._checked(task, number, back, list(prior))
+        kept_now = {i["id"] for i in again.previous["items"]}
+        put_back = [ident for ident in refused if ident in kept_now]
+        final = list(again_remarks)
+        for ident in put_back:
+            earlier = merged.replaced[ident]
+            final += [r for r in remarks if r.item == ident and not r.kept]       # why the check dropped the replacement
+            final.append(passes_mod.Remark(ident, earlier.get("kind"), "replacement_refused", True, passes_mod._written(earlier),
+                                           next((n for n, i in enumerate(again.previous["items"]) if i["id"] == ident), -1)))
+        again.remarks = final
+        return again, final, len(put_back), again_counts
 
     @staticmethod
     def _log_remarks(run, stage, number, task, remarks) -> None:

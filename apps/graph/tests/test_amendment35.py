@@ -59,8 +59,8 @@ def test_the_harness_registry_file_shows_the_new_task_line(tmp_path):
 
 
 def test_the_extractor_versions_rose_so_every_note_runs_again_once():
-    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == ("2.12", "3.12")
-    assert extractor_version(True, "harness") == "3.12.8"
+    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == ("2.14", "3.14")
+    assert extractor_version(True, "harness") == "3.14.9"
 
 
 # ---- part 3: the source node's name -----------------------------------------------------------------------------------------

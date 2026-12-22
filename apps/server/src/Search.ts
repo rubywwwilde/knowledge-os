@@ -97,7 +97,7 @@ export type ChildAnswer = typeof ChildAnswer.Type
 /** A question for the child's answer: a search request and, when the page shows one, the search it came from (SPEC-091). */
 export interface AnswerRequest extends SearchRequest {
   readonly searchOperationId?: string | undefined
-  /** SPEC-105: false writes the answer from the passages alone; absent is the child's default (the graph's links are used). */
+  /** SPEC-105: true reads the graph's links for the answer; false or absent writes it from the passages alone (SPEC-326 Amendment 2). */
   readonly graph?: boolean | undefined
 }
 
@@ -226,7 +226,7 @@ const searchCounters = new Set([
   "notes", "vector_ms", "contents", "files", "tokens", "documents", "attempt", "retry_after_ms", "embed_ms", "rerank_ms",
   "embed_requests", "rerank_requests", "rerank_documents", "rerank_notes", "rerank_reserved", "beyond_cap", "requests", "retries", "reranked", "pending_notes", "sent", "removed", "failed",
   // The answer (SPEC-091): what it was written from, what the check kept and removed by reason, and how long it took.
-  "candidate", "writer_attempt", "statements", "kept", "removed_uncited", "removed_passage", "removed_quote", "removed_markup", "removed_long", "quotes",
+  "candidate", "writer_attempt", "statements", "kept", "removed_uncited", "removed_passage", "removed_markup", "quotes",
   "quotes_found", "answer_chars", "answer_ms", "passages_sent", "passages_withheld", "passage_chars", "answers",
   // SPEC-091 Amendment 1: the answer call's output tokens, what the model text was (bytes, cut, stale, over the budget) and
   // what the check made of `missing` (counts only).
@@ -236,15 +236,18 @@ const searchCounters = new Set([
   "index_vectors",
   // SPEC-105: what the graph read found, joined and sent (counts only), and what the meaning check judged. None of these names
   // is a reserved key of the relay, nor was one of these sets before.
-  "assertions", "objects", "seeds_named", "seeds_passage", "objects_visited", "depth", "facts_found", "facts_sent",
+  "assertions", "objects", "seeds_named", "seeds_passage", "seeds_prefix", "seeds_owner", "seeds_ambiguous", "facts_marked", "facts_owner", "objects_visited", "depth", "facts_found", "facts_sent",
   "facts_no_source", "facts_not_allowed", "facts_trashed", "facts_kind_other", "facts_duplicate", "facts_beyond_text",
   "facts_capped", "facts_withheld", "facts_stale_epoch", "facts_name_withheld", "facts_value_withheld", "facts_moment_withheld", "objects_name_withheld", "facts_cited", "facts_uncited", "join_unit", "join_quote", "join_none",
   "graph_passages", "graph_passages_cited", "graph_passage_bytes", "graph_ms", "schema_version", "statements_with_facts",
   "removed_fact", "removed_meaning", "checkable", "supported", "overstated", "contradicted", "unsupported", "unchecked",
-  "verdicts_ignored", "check_ms", "kinds_by_code", "checkable_by_code",
+  "verdicts_ignored", "check_ms",
+  // SPEC-325: the meaning check sees every passage the writer saw; counts of what it supported, recited, dropped and withheld.
+  "support_ignored", "recited", "cites_dropped", "passages_in_view", "input_bytes", "support_count", "statements_withheld",
+  "cites_added", "overflow",
   // SPEC-106: the selection of the facts (what was not selected, was sent in an earlier answer, was scored, scored below the
   // threshold) and the time of the router's and of the selection's calls. None is a reserved key of the relay.
-  "facts_not_selected", "facts_earlier_sent", "facts_scored", "facts_below_score", "route_ms", "select_ms", "retry_ms", "reply_bytes", "out_tokens", "cached_tokens", "in_tokens",
+  "facts_not_selected", "facts_earlier_sent", "facts_scored", "facts_below_score", "select_ms", "retry_ms", "reply_bytes", "out_tokens", "cached_tokens", "in_tokens",
   // SPEC-106: the retry of an answer (how many times, 0 or 1).
   "retried",
   // SPEC-106 Amendment 7: the shape of the reply an answer's state was judged from (counts only, never its text).
@@ -269,8 +272,8 @@ const searchCodes = new Set([
   // SPEC-105: the graph's state (`used`, `none_found`, `off`, `absent`, ...), the meaning check's state and its version.
   "graph", "check_state", "check_version",
   // SPEC-106: the question's and the answer's script (a lower-case word, `-` for none), who decided the graph (`request`,
-  // `router`, `router_fallback_<reason>`, `not_configured`, `not_decided`, ...), what selected the facts and the router's state.
-  "question_script", "answer_script", "graph_decided_by", "facts_selected_by", "router",
+  // `default`, `not_decided`, ...), and what selected the facts (SPEC-326: no router decides any more).
+  "question_script", "answer_script", "graph_decided_by", "facts_selected_by",
   // The retry: why it was skipped (a reason or `-`) and what came of it (the retried state or the failed call's kind).
   "retry_skipped", "retry_result",
   // SPEC-106 Amendment 7: the code of the validator's last refusal of the answer's reply (`-` for none).
@@ -283,7 +286,9 @@ const searchCodes = new Set([
 ])
 // `reply_answerable` is SPEC-106 Amendment 7's: the reply's own `answerable`.
 const searchFlags = new Set([
-  "replaced", "timed_out", "retryable", "search_reused", "transcripts", "owner_seed", "other_script", "answerable_overruled", "reply_answerable"
+  "replaced", "timed_out", "retryable", "search_reused", "transcripts", "owner_seed", "other_script", "answerable_overruled", "reply_answerable",
+  // SPEC-325: whether a statement of `CLAIM_EVIDENCE` carries a date qualifier or an inferred-year qualifier.
+  "qualifier", "year_qualifier"
 ])
 // A model's name as a provider gives it: `qwen/qwen3-embedding-8b`, one slash at most, no path, no URL.
 // A variant after a colon (`qwen/qwen3-embedding-8b:nitro`) is part of the name.
@@ -328,7 +333,9 @@ const diagnosticBlocks = new Map(Object.entries({
   ANSWER_REFERENCE: candidateKeys + " ref_kind ref_ordinal ref_number ref_state",
   ANSWER_QUOTE: candidateKeys + " quote_ordinal quote_state passage",
   ANSWER_CHECKPOINT: candidateKeys + " check_step",
-  ANSWER_VERDICT: candidateKeys + " check_ordinal check_state verdict check_request_id check_attempt_id",
+  ANSWER_VERDICT: candidateKeys + " check_ordinal check_state verdict check_request_id check_attempt_id item reason_code absence support_count passages_in_view",
+  ANSWER_MARKED: candidateKeys + " marks",
+  ANSWER_RECITED: candidateKeys + " via cites_added cites_dropped",
   ANSWER_RETAINED: candidateKeys + " statement_id",
   ANSWER_REMOVAL: candidateKeys + " stage category writer_attempt",
   SEARCH_TRACE_GAP: "trace_boundary"
@@ -347,14 +354,16 @@ const diagnosticWords = new Map(Object.entries({
   ref_kind: "passage fact",
   ref_state: "ignored supplied missing",
   quote_state: "ignored text context miss",
-  check_step: "reference quote fact evidence format length language",
+  check_step: "reference quote fact evidence number format length language",
+  reason_code: "matches different_date different_sum different_person different_status different_speaker stronger_than_source " +
+    "not_in_passages not_exact_words absence_refuted missing_given other -",
   verdict: "supported unsupported overstated contradicted unchecked not_needed",
   trace_boundary: "holders ranking graph input selection writer transport"
 }).map(([key, words]) => [key, new Set(words.split(" "))] as const))
 
 const diagnosticCodes = new Map(Object.entries({
   job: "answer route embed rerank",
-  purpose: "probe fill query check select retry route",
+  purpose: "probe fill query check select retry",
   outcome: "indexed unchanged epoch_updated",
   reason: "malformed too_large note_digest_mismatch source_content_mismatch publisher_mismatch publication_conflict",
   reply_error: "envelope content json shape missing missing_parts statement kinds integers other",
@@ -367,8 +376,9 @@ const traceNumbers = new Set([
   "ledger_row", "fill_batch", "fused_rank", "rank", "rerank_ordinal", "passage", "fact", "graph_ordinal", "holder_ordinal",
   "note_offset", "note_bytes", "source_offset", "source_bytes", "sent_bytes", "context_chars", "ref_ordinal", "ref_number", "quote_ordinal", "check_ordinal"
 ])
-const traceFlags = new Set(["local_cancel", "body_complete", "dispatched", "selected", "sent_whole", "stale", "verified", "current"])
+const traceFlags = new Set(["absence", "missing_checked", "missing_withheld", "local_cancel", "body_complete", "dispatched", "selected", "sent_whole", "stale", "verified", "current"])
 const traceIds = new Set(["request_id", "attempt_id", "parent_attempt_id", "winner_id", "check_request_id", "check_attempt_id", "repair_of", "retry_of"])
+const traceMarks = new Set(["quote_not_verbatim", "number_not_in_cited", "year_inferred", "recited", "fact_dropped", "scope_passages_found"])
 const traceUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 
 /**
@@ -391,7 +401,10 @@ export const searchFields: FieldClassifier = (key, value, block?: string) => {
   if (key === "dispatch_count") return /^[012]$/.test(value) ? Number(value) : rejected
   if (key === "http_status") return /^[1-5]\d\d$/.test(value) ? Number(value) : rejected
   if (key === "booked_cost") return value !== "-" && costForm.test(value) ? value : rejected
-  if (key === "statement_id") return /^s[1-8]$/.test(value) ? value : rejected
+  if (key === "item") return /^(?:statement|missing)$/.test(value) ? value : rejected
+  if (key === "marks") return value.split(",").every((mark) => traceMarks.has(mark)) ? value : rejected
+  if (key === "via") return value === "fact" || value === "support" ? value : rejected
+  if (key === "statement_id") return /^s[1-9]\d{0,2}$/.test(value) ? value : rejected
   if (key === "unit_sha256" || key === "file_sha256" || key === "assertion_sha256") return /^[a-f0-9]{64}$/.test(value) ? value : rejected
   if (key === "operation_id" || key === "search_operation_id") return operationForm.test(value) ? value : rejected
   if (key === "semantic_units" && value.length <= 16_384 &&
@@ -412,7 +425,7 @@ export const searchFields: FieldClassifier = (key, value, block?: string) => {
   if ((key === "model" || key === "embed_model" || key === "rerank_model") && modelName.test(value)) return value
   if (key === "host" && hostName.test(value)) return value
   if ((key === "upstream" || key === "configured_upstream" || key === "index_upstream") && /^(?:[A-Za-z0-9_]{1,32}|-)$/.test(value)) return value
-  if ((key === "cost" || key === "route_cost" || key === "select_cost" || key === "day_cost" || key === "cap_answer" || key === "cap_day" || key === "allowance") && costForm.test(value)) return value
+  if ((key === "cost" || key === "select_cost" || key === "day_cost" || key === "cap_answer" || key === "cap_day" || key === "allowance") && costForm.test(value)) return value
   // The HTTP status of a provider call, or what stands for none (`timeout`, `unreachable`, `abandoned`).
   if (key === "status" && /^(?:\d{3}|[a-z_]{1,32}|-)$/.test(value)) return value
   if (searchFlags.has(key) && /^(?:True|False|true|false)$/.test(value)) return value === "True" || value === "true"

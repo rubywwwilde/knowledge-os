@@ -53,9 +53,8 @@ class Timing:
     check_hedge: float = 6.0            # SPEC-105: the meaning check's own figures; the answer as a whole has `answer_total`
     check_deadline: float = 15.0
     answer_total: float = 60.0
-    route_deadline: float = 4.0         # SPEC-106: the router's and the selection's own figures; each is also bounded by the time left
     select_deadline: float = 5.0
-    model_min_left: float = 2.0         # less than this left of `answer_total` before a router or selection call: no call
+    model_min_left: float = 2.0         # less than this left of `answer_total` before a selection call: no call
 
 
 # -- the key -------------------------------------------------------------------------------------------------------
@@ -235,7 +234,7 @@ class Outcome:
 
 FAILED_KINDS = ("unauthorized", "bad_answer")
 CHECK_NO_CHANGE = ("server_error", "unreachable", "bad_answer")
-NUMBERED_PER_ATTEMPT = ("query", "check", "route", "select", "retry")      # a call numbered 1 (and 2 for its hedge), not by the job's running count
+NUMBERED_PER_ATTEMPT = ("query", "check", "select", "retry")      # a call numbered 1 (and 2 for its hedge), not by the job's running count
 MAX_COST_CHARS = 24
 
 
@@ -366,11 +365,11 @@ class CloudJob:
     def __init__(self, role: str, job: Job, get_key: Callable[[], tuple[Secret | None, str | None]],
                  timing: Timing | None = None, max_threads: int = MAX_REQUEST_THREADS,
                  first_key: tuple[Secret | None, str | None] | None = None) -> None:
-        self.role = role                              # embed | rerank | answer | route
+        self.role = role                              # embed | rerank | answer
         self.job = job
         self.timing = timing or Timing()
-        self.prefix = {"embed": "MODEL", "rerank": "RERANKER", "answer": "ANSWER_JOB", "route": "ROUTER"}[role]
-        self.function = {"embed": "model_state", "rerank": "reranker_state", "answer": "answer_state", "route": "router_state"}[role]
+        self.prefix = {"embed": "MODEL", "rerank": "RERANKER", "answer": "ANSWER_JOB"}[role]
+        self.function = {"embed": "model_state", "rerank": "reranker_state", "answer": "answer_state"}[role]
         self.get_key = get_key                        # `resolve_key` of the models module: (secret, None) or (None, reason)
         self.opener = make_opener()
         self.cond = threading.Condition()
@@ -516,9 +515,7 @@ class CloudJob:
                 return               # a reply the check could not use must not shut the answers (SPEC-105, "The job's state")
             if purpose == "select" and kind != "unauthorized":
                 return               # a slow or malformed selection never changes search's reranking; only a refused key does (SPEC-106)
-            if purpose == "route" and kind == "bad_answer":
-                return               # a reply the router could not use leaves it ready (SPEC-106)
-            fault = kind == "timeout" and purpose in ("query", "check", "route", "retry")
+            fault = kind == "timeout" and purpose in ("query", "check", "retry")
             # SPEC-106 Amendment 4: the answer job's `bad_answer` of a query or a retry fails its own answer only; it counts in the
             # same run as the timeouts, and the third in a row holds the job. Search's embed and rerank keep SPEC-063's table.
             fault = fault or (kind == "bad_answer" and self.role == "answer" and purpose in ("query", "retry"))
@@ -553,7 +550,7 @@ class CloudJob:
         started = attempt.started
         def done(kind: str, status: str, **extra) -> Outcome:
             return Outcome(kind, status, elapsed_ms=int((time.monotonic() - started) * 1000), **extra)
-        answering = self.role in ("answer", "route")      # the chat jobs: the client's own user agent and the declared cost figure
+        answering = self.role == "answer"      # the chat jobs: the client's own user agent and the declared cost figure
         headers = {"Content-Type": "application/json", "User-Agent": ANSWER_USER_AGENT if answering else USER_AGENT}
         if answering and self.job.session_header and attempt.session:
             headers[self.job.session_header] = attempt.session
@@ -676,7 +673,7 @@ class CloudJob:
             extra["request_id"] = outcome.request_id
         if outcome.attempt_id:
             extra["attempt_id"] = outcome.attempt_id
-        if self.role in ("answer", "route"):
+        if self.role == "answer":
             extra["out_tokens"] = outcome.out_tokens if outcome.out_tokens is not None else "-"
             extra["allowance"] = format_number(outcome.allowance) if outcome.allowance is not None else "-"
         extra["finish_reason"] = outcome.finish_reason if outcome.finish_reason in ("stop", "length", "content_filter", "tool_calls", "function_call") else "-"
@@ -714,7 +711,7 @@ class CloudJob:
             routing = rotated_routing(payload.get("provider"))
             if routing is not None:
                 hedge_body = json.dumps({**payload, "provider": routing}).encode()      # a copy: the payload is not changed
-        if session is None and self.role in ("answer", "route") and self.job.session_header:
+        if session is None and self.role == "answer" and self.job.session_header:
             session = str(uuid.uuid4())      # one per answer (the caller passes its own for a check, so both share it), never from content
         outcome = self._adopted(self._run(op, purpose, key, path, json.dumps(payload).encode(), validate, documents, hedge_after,
                                           deadline, number, hedge_body, session))

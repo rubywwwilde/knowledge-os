@@ -192,9 +192,11 @@ FORMS = {
     "provider_reason": ["invalid_reply", "preflight", "stream_cut", "worker_closed", "scheduled_local_required"],
     "request_id": [RUN], "attempt_id": [RUN], "parent_attempt_id": [RUN], "winner_id": [RUN],
     "file_id": [RUN, "a" * 64, "-"], "assertion_sha256": ["b" * 64],
-    "original_claim": ["0", "1"], "stage_attempt": ["1", "2"], "reserved_usd": ["0.00000000", "0.00231000"], "http_status": ["200", "429"],
+    "marks": ["-", "doer_not_named", "end_not_named,number_unmatched"], "modality": ["-", "decided"], "relation": ["assigned_to"],
+    "context_dropped": ["true", "false"],
+    "original_claim": ["0", "1"], "quotes_repeated": ["0", "2"], "stage_attempt": ["1", "2"], "reserved_usd": ["0.00000000", "0.00231000"], "http_status": ["200", "429"],
     "dispatch_count": ["0", "2"],
-    "action": ["opened", "created", "added", "replaced"],
+    "action": ["opened", "created", "added", "replaced", "offered", "withheld", "kept_marked"],
     "try": ["1", "3"], "next": ["retry", "stop"], "why": ["-", "tries_spent", "daemon_down", "deadline", "cancelled"],     # T-389: HARNESS_DOCKER_REFUSED
     "as_of": [DAY],
     "class": ["works_at", "has_part"],
@@ -286,7 +288,8 @@ GENERAL = {
     "by_marks", "marks_ambiguous",          # SPEC-069 amendment 39
     "endpoint_via_label", "endpoint_of_conflict",       # SPEC-104 B5
     "sig", "idle", "idle_max", "idle_bound", "answer_states", "checks", "checks_failed",   # SPEC-104 C1 and C3
-    "tasks", "turns", "assistant_turns", "task_without_doer", "doer_not_in_quote", "owner_task_from_assistant", "dependents_dropped", "tasks_dropped",   # SPEC-103 part A3
+    "year_stated", "unseen",       # SPEC-326: whether a resolved date's year is written in its text (1 or 0) and the aliases the note does not hold (counts)
+    "tasks", "turns", "assistant_turns", "task_without_doer", "owner_task_from_assistant", "dependents_dropped", "tasks_dropped",   # SPEC-103 part A3
     "variant_pairs", "spelling_variants", "mentioned", "lake",     # SPEC-103 parts B and E (`object` of MEETING_RENAMED, `files` and `cut` are named already; `lake` is true or false)
     "trashed", "task_names_with_doer", "retyped", "by_given_name", "given_name_refused", "would", "supported", "links_withdrawn",
     "objects_retyped", "retypes_skipped", "objects_trashed", "objects_restored", "empty_kept", "narrows", "retype_pool", "withdrawn",
@@ -305,6 +308,7 @@ GENERAL = {
     "parties_unresolved", "passages_shown", "passages_withheld", "possibly_same", "prompt_digest", "proposals", "proposed",
     "provider", "quote_not_found", "quote_too_long", "reason", "recorded", "records_meeting", "refs", "refused", "release",
     "no_instance",      # SPEC-104 C10.4: the proposals no item uses
+    "answered", "no", "unclear",      # SPEC-326: the counts of `LINK_LOOK`
     "unlisted",         # SPEC-122: `LAKE_TYPES_READ`, the index objects the Lake's `list_objects` did not list
     "containers", "volumes", "failed",      # SPEC-096 amendment (m), m2.5: the counts of `HARNESS_LEFTOVERS_SWEPT` (the relay keeps any integer)
     "removed", "repeats", "replaced", "request_sha256", "requests", "result", "retry", "root", "rule_hits", "run", "same",

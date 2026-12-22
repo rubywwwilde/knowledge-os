@@ -41,7 +41,7 @@ def test_a_changed_review_is_followed_by_a_third_pass_that_changes_nothing(stand
     assert (row["passes"], row["published"], row["reason"]) == ("3", "2", "unchanged")
     assert last(out)["done"] == 1
     store = Store.open(data, write=False)
-    assert sorted(r["name"] for r in store.q("SELECT name FROM draft_items WHERE kind='object'")) == ["Kestrel Shelving Ltd"]
+    assert sorted(r["name"] for r in store.q("SELECT name FROM draft_items WHERE kind='object'")) == ["Brightwater Ltd", "Kestrel Shelving Ltd"]      # A4: o1 replaced, o2 carried
 
 
 def test_two_changed_reviews_publish_the_third_pass_three_passes(stand, capsys):
@@ -52,7 +52,7 @@ def test_two_changed_reviews_publish_the_third_pass_three_passes(stand, capsys):
     row = decided(err)
     assert (row["passes"], row["published"], row["reason"]) == ("3", "3", "three_passes")
     store = Store.open(data, write=False)
-    assert [r["name"] for r in store.q("SELECT name FROM draft_items WHERE kind='object'")] == ["Brightwater Ltd"]
+    assert sorted(r["name"] for r in store.q("SELECT name FROM draft_items WHERE kind='object'")) == ["Brightwater Ltd", "Kestrel Shelving Ltd"]
 
 
 def test_a_review_with_no_answer_is_followed_by_a_review_of_the_first_pass(stand, capsys):
@@ -142,7 +142,7 @@ def test_a_done_run_carries_its_version_digests_route_and_one_row_per_pass(stand
     code, out, err = process(lake, data, capsys, tmp, {1: good(), 2: bad, 3: items(changed=False)})
     store = Store.open(data, write=False)
     row = store.one("SELECT * FROM run_runs WHERE trigger='cli'")
-    assert row["route"] == "harness" and row["extractor_version"] == "3.12.8" == extractor_version(True, "harness")
+    assert row["route"] == "harness" and row["extractor_version"] == "3.14.9" == extractor_version(True, "harness")
     assert row["prompt_digest"] == passes.passes_digest() and row["mode"] == "staged"
     draft = json.loads(store.one("SELECT draft_json FROM draft_drafts")["draft_json"])
     assert set(draft["prompt_digests"]) == {"harness_passes", "harness_runtime"} and draft["prompt_digests"]["harness_passes"] == passes.passes_digest()
@@ -173,11 +173,12 @@ def test_a_review_gets_the_previous_pass_and_every_remark_of_it(stand, capsys):
 def test_each_pass_folder_holds_exactly_the_files_of_part_2(stand, capsys):
     lake, data, tmp = stand
     bundles = tmp / "bundles"
-    process(lake, data, capsys, tmp, {1: good(), 2: items(changed=True), 3: items(changed=False)}, "--bundle-dir", str(bundles))
+    process(lake, data, capsys, tmp, {1: good(), 2: items(obj("o3", "organization", "Alder Co", QUOTE), changed=True), 3: items(changed=False)}, "--bundle-dir", str(bundles))
     base = {"note/SOURCE.md", "note/FACTS.json", "note/HEADER_DRAFT.json", "REGISTRY.md", "CANDIDATES.md", "KNOWN.tsv"}
     folder = next(bundles.iterdir()) / "extract"
     names = {n: {str(p.relative_to(folder / n)) for p in (folder / n).rglob("*") if p.is_file()} for n in "123"}
-    assert names["1"] == base and names["2"] == names["3"] == base | {"PREVIOUS.json", "REMARKS.json"}
+    assert names["1"] == base and names["3"] == base | {"PREVIOUS.json", "REMARKS.json"}
+    assert names["2"] == names["3"] | {"merged.json"}          # A4: a review that wrote changes also leaves the merged answer
     source = (folder / "1" / "note" / "SOURCE.md").read_bytes()
     assert source.startswith(b"Harbour Works Agreement") or b"Kestrel Shelving Ltd" in source
     assert (folder / "1" / "KNOWN.tsv").read_bytes() == (folder / "3" / "KNOWN.tsv").read_bytes()
@@ -283,8 +284,8 @@ def test_pins_hold_the_numbers_of_part_7():
 
 
 def test_the_two_routes_have_their_own_extractor_versions():
-    assert extractor_version(True, "direct") == "3.12" and extractor_version(True, "harness") == "3.12.8"
-    assert extractor_version(False, "direct") == "2.12"
+    assert extractor_version(True, "direct") == "3.14" and extractor_version(True, "harness") == "3.14.9"
+    assert extractor_version(False, "direct") == "2.14"
 
 
 # ---- the refusals of step 1 and the layers ----------------------------------------------------------------------------------------

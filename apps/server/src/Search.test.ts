@@ -1229,7 +1229,7 @@ describe("the child's lines", () => {
     `[answer][ANSWER_WRITTEN] ${answerOp} search_operation_id=00000000-0000-4000-8000-000000000002 search_reused=false ` +
     `query_chars=37 passages_sent=2 passages_withheld=0 passage_chars=100 passage_bytes=100 passages_cut=1 passages_stale=0 ` +
     `passages_over_budget=0 ${missing} state=${state} reason=- statements=1 kept=1 removed_uncited=0 removed_passage=0 ` +
-    `removed_quote=0 removed_markup=0 removed_long=0 quotes=0 quotes_found=0 answer_chars=37 answer_ms=1 requests=1 cost=0.0008 ` +
+    `removed_markup=0 quotes=0 quotes_found=0 answer_chars=37 answer_ms=1 requests=1 cost=0.0008 ` +
     `day_cost=0.0008 prompt_version=a2 elapsed_ms=2${extra}`
 
   it("keeps every line of the answer's events with its fields", () => {
@@ -1282,9 +1282,9 @@ describe("the child's lines", () => {
       `[graph][GRAPH_READ] ${answerOp} graph=used reason=- schema_version=7 ${countersLine(graphCounters.slice(0, 5))} owner_seed=True ` +
         countersLine(graphCounters.slice(5)),
       `[graph][GRAPH_READ] ${answerOp} graph=unreadable reason=normalizer_unloadable schema_version=7 owner_seed=False`,
-      `[answer][ANSWER_CHECKED] ${answerOp} check_state=done check_version=c1 checkable=3 kinds_by_code=2 checkable_by_code=1 supported=1 overstated=1 contradicted=0 ` +
+      `[answer][ANSWER_CHECKED] ${answerOp} check_state=done check_version=c3 checkable=3 missing_checked=true recited=1 cites_dropped=0 passages_in_view=4 input_bytes=900 supported=1 overstated=1 contradicted=0 ` +
         "unsupported=0 unchecked=1 verdicts_ignored=3 check_ms=812 requests=1 cost=0.0004 day_cost=0.0012",
-      `[answer][ANSWER_CHECKED] ${answerOp} check_state=daily_cap_reached check_version=c1 checkable=1 supported=0 overstated=0 ` +
+      `[answer][ANSWER_CHECKED] ${answerOp} check_state=daily_cap_reached check_version=c3 checkable=1 supported=0 overstated=0 ` +
         "contradicted=0 unsupported=0 unchecked=1 verdicts_ignored=0 check_ms=0 requests=0 cost=- day_cost=0.003",
       `[provider_call][PROVIDER_CALL] ${answerOp} job=answer purpose=check ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
         "upstream=DeepInfra status=200 attempt=1 documents=2 tokens=120 cost=0.0004 elapsed_ms=800 out_tokens=40 allowance=-",
@@ -1305,7 +1305,7 @@ describe("the child's lines", () => {
     assert.deepInclude(kept[2]!.fields, { graph: "used", owner_seed: true })
     assert.deepInclude(kept[3]!.fields, { graph: "unreadable", reason: "normalizer_unloadable", owner_seed: false })
     assert.deepInclude(kept[4]!.fields, {
-      check_state: "done", check_version: "c1", checkable: 3, kinds_by_code: 2, checkable_by_code: 1, supported: 1, overstated: 1, contradicted: 0, unsupported: 0, unchecked: 1,
+      check_state: "done", check_version: "c3", checkable: 3, missing_checked: true, recited: 1, cites_dropped: 0, passages_in_view: 4, input_bytes: 900, supported: 1, overstated: 1, contradicted: 0, unsupported: 0, unchecked: 1,
       verdicts_ignored: 3, check_ms: 812, requests: 1, cost: "0.0004", day_cost: "0.0012"
     })
     assert.deepInclude(kept[5]!.fields, { check_state: "daily_cap_reached", requests: 0, cost: "-" })
@@ -1314,6 +1314,38 @@ describe("the child's lines", () => {
       graph: "used", facts_sent: 3, facts_cited: 2, facts_uncited: 1, graph_passages: 1, graph_passages_cited: 1, statements_with_facts: 2,
       removed_fact: 1, removed_meaning: 2, check_state: "done"
     })
+  })
+
+  it("keeps the marks, the recitation and the per-item verdict lines of the meaning check and only their vocabulary (SPEC-325)", () => {
+    const core = `${op} request_id=00000000-0000-4000-8000-000000000002 attempt_id=00000000-0000-4000-8000-000000000003 writer_round=1`
+    const { kept, dropped } = relay(
+      `[search_trace][ANSWER_MARKED] ${core} candidate=1 marks=quote_not_verbatim,year_inferred`,
+      `[search_trace][ANSWER_RECITED] ${core} candidate=1 via=support cites_added=1 cites_dropped=0`,
+      `[search_trace][ANSWER_VERDICT] ${core} candidate=1 check_ordinal=1 item=statement verdict=supported reason_code=matches absence=false support_count=2 passages_in_view=5 check_state=done`,
+      `[search_trace][ANSWER_VERDICT] ${core} candidate=0 check_ordinal=0 item=missing verdict=supported reason_code=missing_given absence=true support_count=0 passages_in_view=5 check_state=done`,
+      `[search_trace][ANSWER_MARKED] ${core} candidate=1 marks=free text here`,
+      `[search_trace][ANSWER_VERDICT] ${core} candidate=1 check_ordinal=1 item=statement verdict=supported reason_code=because_I_said_so`,
+      `[answer][ANSWER_CHECK_UNAVAILABLE] ${op} purpose=check check_state=timed_out statements_withheld=3 missing_withheld=true`
+    )
+    assert.deepStrictEqual([kept.map((line) => line.block), dropped],
+      [["ANSWER_MARKED", "ANSWER_RECITED", "ANSWER_VERDICT", "ANSWER_VERDICT", "ANSWER_CHECK_UNAVAILABLE"], ["undefined", "undefined"]])
+    assert.deepInclude(kept[2]!.fields, { item: "statement", reason_code: "matches", absence: false, support_count: 2, passages_in_view: 5 })
+    assert.deepInclude(kept[4]!.fields, { statements_withheld: 3, missing_withheld: true })
+  })
+
+  it("relays the lines the module really writes: a verdict, a claim's evidence with its qualifiers, and a statement past s8 (SPEC-325)", () => {
+    // Copied from the output of the module's own logger, so a name or form changed on one side only is caught here.
+    const { kept, dropped } = relay(
+      "[search_trace][ANSWER_VERDICT] operation_id=00000000-0000-4000-8000-000000000001 writer_round=1 request_id=0b1633e8-83fa-48c0-8ba3-4c811d3a052f attempt_id=06091515-09e7-4f84-9bd4-b2264d59abbe candidate=1 check_ordinal=1 item=statement verdict=supported reason_code=matches absence=false support_count=1 passages_in_view=1 check_state=done check_request_id=bbe6c2bc-d5a0-4151-9b8e-9e215a86a500 check_attempt_id=133a6b7a-eaf8-4178-af7e-be87502810e9",
+      "[search_trace][ANSWER_VERDICT] operation_id=00000000-0000-4000-8000-000000000001 writer_round=1 request_id=c428d579-e268-4083-8e0a-9d5dcd064771 attempt_id=e1aaf574-d5e3-460b-b523-952a4ed753c5 candidate=1 check_ordinal=1 item=statement verdict=unchecked reason_code=- absence=false support_count=0 passages_in_view=2 check_state=no_time",
+      "[answer][CLAIM_EVIDENCE] operation_id=00000000-0000-4000-8000-000000000001 statement_n=1 passage_n=2 fact_n=0 digest=- note_sha256=sha256:" + "a".repeat(64) + " epoch=1 reason=- evidence_kind=note basis=- disposition=review date_basis=- qualifier=false year_qualifier=true",
+      "[search_trace][ANSWER_RETAINED] operation_id=00000000-0000-4000-8000-000000000001 writer_round=1 candidate=9 statement_id=s9"
+    )
+    assert.deepStrictEqual(dropped, [])
+    assert.deepStrictEqual(kept.map((line) => line.block), ["ANSWER_VERDICT", "ANSWER_VERDICT", "CLAIM_EVIDENCE", "ANSWER_RETAINED"])
+    assert.deepInclude(kept[0]!.fields, { item: "statement", reason_code: "matches", absence: false })
+    assert.deepInclude(kept[2]!.fields, { qualifier: false, year_qualifier: true })
+    assert.deepInclude(kept[3]!.fields, { statement_id: "s9" })
   })
 
   it("drops a graph or check line whose field is not of the form (SPEC-105 AC-10)", () => {
@@ -1374,34 +1406,28 @@ describe("the child's lines", () => {
   it("keeps every new field of SPEC-106 and drops a text where a code or a count stands (AC-15)", () => {
     const { kept, dropped } = relay(
       written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "rejected",
-        " question_script=latin answer_script=cyrillic graph_decided_by=router_fallback_format route_ms=412 route_cost=0.0002"),
-      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " question_script=- answer_script=- graph_decided_by=not_configured route_cost=-"),
+        " question_script=latin answer_script=cyrillic graph_decided_by=default"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " question_script=- answer_script=- graph_decided_by=request"),
       `[answer][ANSWER_REFUSED] ${answerOp} reason=daily_cap_reached graph_decided_by=not_decided`,
       `[graph][GRAPH_READ] ${answerOp} graph=used reason=- schema_version=7 facts_found=30 facts_sent=12 facts_not_selected=6 ` +
         "facts_earlier_sent=2 facts_scored=30 facts_below_score=15 select_ms=210 select_cost=0.0001 facts_selected_by=code_timeout seeds_passage=0 depth=1",
       `[graph][GRAPH_READ] ${answerOp} graph=none_found reason=none_selected schema_version=7 facts_selected_by=rerank select_cost=-`,
-      `[provider_call][PROVIDER_CALL] ${answerOp} job=route_question purpose=route ${answerModel.replace("locality=cloud ", "")} host=openrouter.ai ` +
-        "upstream=- status=200 attempt=1 documents=1 tokens=40 cost=0.0002 elapsed_ms=400 out_tokens=2 allowance=-",
       `[provider_call][PROVIDER_CALL] ${answerOp} job=rerank purpose=select provider=openrouter model=qwen/qwen3-reranker-8b host=openrouter.ai ` +
-        "upstream=- status=timeout attempt=1 documents=30 tokens=- cost=- elapsed_ms=5000",
-      `[jobs][JOBS_CONFIGURED] ${answerOp} router=configured reason=-`
+        "upstream=- status=timeout attempt=1 documents=30 tokens=- cost=- elapsed_ms=5000"
     )
     assert.deepStrictEqual(dropped, [])
-    assert.lengthOf(kept, 8)
+    assert.lengthOf(kept, 6)
     assert.deepInclude(kept[0]!.fields, {
-      state: "rejected", question_script: "latin", answer_script: "cyrillic", graph_decided_by: "router_fallback_format", route_ms: 412,
-      route_cost: "0.0002", prompt_version: "a2"
+      state: "rejected", question_script: "latin", answer_script: "cyrillic", graph_decided_by: "default", prompt_version: "a2"
     })
-    assert.deepInclude(kept[1]!.fields, { question_script: "-", answer_script: "-", graph_decided_by: "not_configured", route_cost: "-" })
+    assert.deepInclude(kept[1]!.fields, { question_script: "-", answer_script: "-", graph_decided_by: "request" })
     assert.deepInclude(kept[2]!.fields, { graph_decided_by: "not_decided" })
     assert.deepInclude(kept[3]!.fields, {
       facts_not_selected: 6, facts_earlier_sent: 2, facts_scored: 30, facts_below_score: 15, select_ms: 210, select_cost: "0.0001",
       facts_selected_by: "code_timeout", seeds_passage: 0, depth: 1
     })
     assert.deepInclude(kept[4]!.fields, { reason: "none_selected", facts_selected_by: "rerank", select_cost: "-" })
-    assert.deepInclude(kept[5]!.fields, { job: "route_question", purpose: "route", status: "200" })
-    assert.deepInclude(kept[6]!.fields, { job: "rerank", purpose: "select", status: "timeout" })
-    assert.deepInclude(kept[7]!.fields, { router: "configured" })
+    assert.deepInclude(kept[5]!.fields, { job: "rerank", purpose: "select", status: "timeout" })
     // The retry's fields on the answer's lines and its provider call.
     const retry = relay(
       written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " retried=1 retry_skipped=- retry_result=answered retry_ms=830"),
@@ -1469,16 +1495,16 @@ describe("the child's lines", () => {
     assert.lengthOf(retryText.dropped, 4)
     const text = relay(
       written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " question_script=Latin_with_words_of_the_question_x_y_z_1_2_3_4_5_6_7_8_9_0_a_b_c_d_e_f_g"),
-      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " route_cost=twelve_dollars"),
-      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " route_ms=slow"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " select_cost=twelve_dollars"),
+      written("missing_outcome=- missing_parts=0 parts_covered=0 parts_foreign=0", "answered", " select_ms=slow"),
       `[graph][GRAPH_READ] ${answerOp} graph=used reason=- facts_not_selected=-1`,
       `[graph][GRAPH_READ] ${answerOp} graph=used reason=- facts_selected_by=has space`
     )
     assert.lengthOf(text.kept, 0)
     assert.lengthOf(text.dropped, 5)
     const keys = [
-      "question_script", "answer_script", "graph_decided_by", "facts_selected_by", "router", "retried", "retry_skipped", "retry_result", "retry_ms", "facts_not_selected", "facts_earlier_sent",
-      "facts_scored", "facts_below_score", "route_ms", "select_ms", "route_cost", "select_cost"
+      "question_script", "answer_script", "graph_decided_by", "facts_selected_by", "retried", "retry_skipped", "retry_result", "retry_ms", "facts_not_selected", "facts_earlier_sent",
+      "facts_scored", "facts_below_score", "select_ms", "select_cost"
     ]
     for (const key of ["timestamp", "importance", "function", "block", "source", "child_timestamp"]) assert.notInclude(keys, key)
     for (const key of keys) {

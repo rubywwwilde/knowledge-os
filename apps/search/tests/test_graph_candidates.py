@@ -47,36 +47,27 @@ def owner_world(tmp_path, index):
     return world(tmp_path, index, objects, assertions)
 
 
-def test_named_seeds_and_the_owner_only_for_the_relations_the_questions_words_name(tmp_path, index):
+def test_named_seeds_come_first_and_the_owner_is_always_the_last_seed_with_at_most_three_facts(tmp_path, index):
     w = owner_world(tmp_path, index)
     timur = read(w, "Какие задачи у Тимура?")
-    assert timur.counters["seeds_named"] == 1 and timur.owner_seed is False and relations(timur) == ["assigned_to"]
-    assert [f["subject"]["name"] for f in timur.facts] == ["Timur Bekov"]
-    mine = read(w, "Какие у меня задачи?")
-    assert mine.owner_seed is True and mine.counters["seeds_named"] == 0 and relations(mine) == ["assigned_to"]
-    team = read(w, "Who is on our team?")
-    assert team.owner_seed is True and relations(team) == ["member_of"]
-    for question in ("What did I write about the pilot?", "Я еду в командировку, что взять?", "What should I do eventually?"):
+    assert timur.counters["seeds_named"] == 1 and timur.owner_seed is True and "Timur Bekov" in {f["subject"]["name"] for f in timur.facts}
+    assert timur.counters["facts_owner"] <= 3          # the owner's facts are capped once a named seed gave one
+    for question in ("Какие у меня задачи?", "Who is on our team?", "Какая погода?"):
         out = read(w, question)
-        assert out.owner_seed is False and (out.state, out.reason) == ("none_found", "no_seeds"), question
-    # a first-person word and the owner's own name: a named seed with every relation
-    named = read(w, "Show me everything about Dauren Alzhanov and my tasks")
-    assert named.owner_seed is True and named.counters["seeds_named"] == 1
-    assert relations(named) == ["assigned_to", "member_of", "participant_of", "role"]
-    nobody = read(w, "Какая погода?")
-    assert (nobody.state, nobody.reason, nobody.facts, nobody.lines) == ("none_found", "no_seeds", [], [])
-    assert all(read(w, q).counters["seeds_passage"] == 0 for q in ("Какие задачи у Тимура?", "Какая погода?"))
+        assert out.counters["seeds_named"] == 0 and out.counters["seeds_owner"] == 1, question
+    named = read(w, "Show me everything about Dauren Alzhanov")
+    assert named.counters["seeds_named"] == 1 and named.counters["seeds_owner"] == 0        # named, so not seeded again as the owner
+    assert set(relations(named)) >= {"assigned_to", "member_of", "participant_of", "role"}
 
 
-def test_a_question_naming_nobody_has_no_seed_and_the_owner_counts_in_the_eight(tmp_path, index):
+def test_the_owner_follows_eight_named_seeds_and_a_question_naming_nobody_seeds_only_the_owner(tmp_path, index):
     names = ["Kestrel", "Marlow", "Tundra", "Vellum", "Quorum", "Sable", "Pylon", "Ember"]
     objects = [(n, "person") for n in names] + [("Dauren Alzhanov", "person", {"owner": True}), ("team", "organization")]
     w = world(tmp_path, index, objects, [dict(kind="link", subject="Kestrel", relation="about", target="Marlow", quote="Kestrel met Marlow")])
-    assert read(w, "Who is on the roster?").reason == "no_seeds"
-    eight = read(w, " ".join(names) + " my tasks")
-    assert eight.counters["seeds_named"] == 8 and eight.owner_seed is False
-    seven = read(w, " ".join(names[:7]) + " my tasks")
-    assert seven.counters["seeds_named"] == 7 and seven.owner_seed is True
+    nobody = read(w, "Who is on the roster?")
+    assert nobody.counters["seeds_named"] == 0 and nobody.counters["seeds_owner"] == 1
+    eight = read(w, " ".join(names))
+    assert eight.counters["seeds_named"] == 8 and eight.counters["seeds_owner"] == 1
 
 
 # -- AC-10: the candidates, the order and the lines -----------------------------------------------------------------------------

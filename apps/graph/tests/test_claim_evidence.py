@@ -14,7 +14,7 @@ def extract(env, text, *, actor="Nora", quote=None, written=None, cid=CID1, file
     source = make_note(reader, f"{file}.{epoch}", text, people=[actor])
     words = quote or text
     items = [obj("a", "person", actor, words), obj("t", "task", "Submit report", words),
-             link("l", "assigned_to", "t", "a", words)]
+             link("l", "assigned_to", "t", "a", words, doer_text=actor)]
     if written:
         items.append(value("v", "t", "due_date", written, words))
     params, outcome = run_note(env, reader, source, cid, epoch, [answer(*items)], file=file, modified=modified)
@@ -29,11 +29,12 @@ def test_same_name_is_local_to_a_source_and_does_not_assign_another_files_task(e
     first, _, _ = extract(env, text)
     assert any(f["relation"] == "assigned_to" for f in first["facts"])
     second, _, _ = extract(env, text, cid=CID2, file="other")
-    assert not any(f["relation"] == "assigned_to" for f in second["facts"])
+    # SPEC-326: the other file's link is kept on its own, unsure object and marked; it never lands on the first file's task
+    assert [f["evidence"]["marks"] for f in second["facts"] if f["relation"] == "assigned_to"] == [["identity_unresolved"]]
     assert any(r["reason"] == "identity_uncertain" and r["alternatives"] for r in second["review"])
     people = env.store.q("SELECT lake_id FROM idx_objects WHERE name='Nora'")
     assert len({p["lake_id"] for p in people}) == 2
-    assert len(env.store.q("SELECT key FROM asrt_assertions WHERE relation_key='assigned_to'")) == 1
+    assert len({r["value"] for r in env.store.q("SELECT value FROM asrt_assertions WHERE relation_key='assigned_to'")}) == 2
 
 
 @pytest.mark.parametrize("year", ["", " 2029"])
@@ -51,38 +52,15 @@ def test_actor_speaker_and_literal_date(env, year):
         assert row["quote"] == ev["quote"] == raw[ev["start"]:ev["end"]].decode() == words
         assert ev["fileId"] == row["file"] == "F" and ev["epoch"] == row["note_epoch"] == 1
         assert ev["contentId"] == CID1 and ev["noteContentId"] == "sha256:" + hashlib.sha256(note).hexdigest()
-        assert ev["speaker"] == "Evan" and ev["byteSpace"] == "body"
+        assert ev["speaker"] is None and ev["byteSpace"] == "body"      # SPEC-326: the speaker is the model's field, not read by code
     date = due["evidence"]["dates"][0]
     assert date["written"] == written and date["inferred"] is (not year)
     assert date["reference"] == "2030-04-01" and date["rule"] == "modified_time_weak"
     assert date["resolved"] == ("2029-05-15" if year else "2030-05-15")
 
 
-@pytest.mark.parametrize("text, actor, quote", [
-    ("Nora will submit report.\n\nNora will submit report.", "Nora", "Nora will submit report."),
-    ("Evan: Nora will submit report.", "Evan", None),
-    ("Evan: We will submit report.", "Evan", None),
-    ("Nora: I suggest we submit report.", "Nora", None),
-    ("Nora refused to submit report.", "Nora", None),
-    ("Nora said: “I will submit report.”", "Nora", "I will submit report."),
-    ("Nora may submit report.", "Nora", None),
-])
-def test_ambiguous_or_unsupported_assignments_are_withheld(env, text, actor, quote):
-    data, _, _ = extract(env, text, actor=actor, quote=quote)
-    assert not any(f["relation"] == "assigned_to" for f in data["facts"])
-    assert not env.store.q("SELECT key FROM asrt_assertions WHERE relation_key='assigned_to'")
-    assert data["review"]
 
 
-@pytest.mark.parametrize("actor,expected", [("Nora", False), ("Evan", True)])
-@pytest.mark.parametrize("words", [
-    "Nora refused to submit report, but Evan accepted the task.",
-    "Evan accepted the task, but Nora refused to submit report.",
-    "Nora asked Evan to submit report.",
-])
-def test_one_proposed_link_cannot_borrow_another_actors_acceptance(env, actor, expected, words):
-    data, _, _ = extract(env, words, actor=actor)
-    assert any(f["relation"] == "assigned_to" for f in data["facts"]) is expected
 
 
 def test_corrected_date_keeps_literal_history_and_same_year_inference_changes_only_its_reference(env):
@@ -101,14 +79,14 @@ def test_conflicting_deadlines_are_visible_for_review_while_assignment_survives(
     two = "The other deadline for the report is 19 June."
     raw = make_note(reader, "draft", one + "\n\n" + two)
     payload = answer(obj("p", "person", "Nora", one), obj("t", "task", "Submit report", one),
-                     link("a", "assigned_to", "t", "p", one), value("d", "t", "due_date", "16 June", one),
+                     link("a", "assigned_to", "t", "p", one, doer_text="Nora"), value("d", "t", "due_date", "16 June", one),
                      value("e", "t", "due_date", "19 June", two))
     params, outcome = run_note(env, reader, raw, CID1, 1, [payload])
     hand_off(env, params, outcome)
     doc = json.loads(env.store.one("SELECT draft_json FROM draft_drafts")["draft_json"])["claimEvidence"]
-    assert [f["relation"] for f in doc["facts"]] == ["assigned_to"]
-    assert [r["reason"] for r in doc["review"]] == ["date_conflict", "date_conflict"]
-    assert all(r["alternatives"] == ["16 June", "19 June"] for r in doc["review"])
+    # SPEC-326 B5: disagreeing dates are written, not withheld; the reader shows them together as a conflict
+    assert sorted(f["relation"] for f in doc["facts"]) == ["assigned_to", "due_date", "due_date"]
+    assert not any(r["reason"] == "date_conflict" for r in doc["review"])
 
 
 def test_new_epoch_does_not_refresh_the_previous_keys_evidence(env):

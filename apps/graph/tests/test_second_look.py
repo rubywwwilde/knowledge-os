@@ -45,8 +45,8 @@ class Stand:
         self.reader = StubReader()
         self.epoch = 0
 
-    def run(self, n, body, items, *, second=None, setup=None, source=None, hand_off=True, again=False, **more):
-        raw = make_note(self.reader, f"n{n}-{len(self.reader.notes)}", body, doc_type="note")
+    def run(self, n, body, items, *, second=None, setup=None, source=None, hand_off=True, again=False, note_date=None, **more):
+        raw = make_note(self.reader, f"n{n}-{len(self.reader.notes)}", body, doc_type="note", date=note_date)
         src = source or model_mod.InjectedSource([answer(*items)], second_look=second)
         p = params(self.env.store, src, self.reader, setup=setup, **more)
         outcome = run_mod.process_note(p, content_id=CIDS[n], note=raw, epoch=self.epoch, file=f"F{n}",

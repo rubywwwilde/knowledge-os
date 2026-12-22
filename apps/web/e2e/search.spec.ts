@@ -521,7 +521,7 @@ test("an answer whose statements were all removed says so, then the lines that s
   await open("/search?q=who%20is%20on%20the%20team%3F")
   await expect(page.getByText(noneShown)).toBeVisible()
   await expect(page.getByText("2 statements removed: not supported by the passages")).toBeVisible()
-  await expect(page.getByText("their sources say otherwise or less")).toHaveCount(0)
+  await expect(page.getByText("the check did not confirm")).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0)
   await expect(page.getByText("could not be checked against the passages")).toHaveCount(0)
 })
@@ -530,7 +530,7 @@ test("the meaning check's removals are named when it ran, and only its failure w
   await fakeRejected(page, rejectedBody({ reason: "all_statements_removed", removed: 2, removedMeaning: 2, meaningCheck: { state: "done" } }))
   await open("/search?q=who%20decided%3F")
   await expect(page.getByText(noneShown)).toBeVisible()
-  await expect(page.getByText("2 statements removed: their sources say otherwise or less")).toBeVisible()
+  await expect(page.getByText("2 statements removed: the check did not confirm them in the sources. The passages found are below.")).toBeVisible()
   await expect(page.getByText("could not be checked this time")).toHaveCount(0)
 })
 
@@ -538,9 +538,24 @@ test("when the meaning check could not run, only that line shows beside the remo
   await fakeRejected(page, rejectedBody({ reason: "all_statements_removed", removed: 2, removedMeaning: 2, meaningCheck: { state: "failed" } }))
   await open("/search?q=who%20decided%3F")
   await expect(page.getByText(noneShown)).toBeVisible()
-  await expect(page.getByText("could not be checked this time and were left out")).toBeVisible()
-  await expect(page.getByText("their sources say otherwise or less")).toHaveCount(0)
+  await expect(page.getByText("The answer could not be checked this time, so nothing unchecked is shown")).toBeVisible()
+  await expect(page.getByText("the check did not confirm")).toHaveCount(0)
   await expect(page.getByText("could not be checked against the passages")).toHaveCount(0)
+})
+
+test("a `missing` the check refused is said to be removed, and a half answer does not look whole (SPEC-325 AC-12)", async ({ open, page }) => {
+  const removedLine = "A sentence about what the passages do not say was removed: the check did not confirm it."
+  await fakeRejected(page, { ...writtenBody, answer: { ...writtenBody.answer, missingOutcome: "withheld_verdict", meaningCheck: { state: "done" } } })
+  await open("/search?q=who%20decided%3F")
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  await expect(page.getByText(removedLine)).toBeVisible()
+})
+
+test("a `missing` that was supported or unchecked has no removal line (SPEC-325 AC-12)", async ({ open, page }) => {
+  await fakeRejected(page, { ...writtenBody, answer: { ...writtenBody.answer, missingOutcome: "supported", meaningCheck: { state: "done" } } })
+  await open("/search?q=who%20decided%3F")
+  await expect(page.getByText("The supplier delivers within thirty days.")).toBeVisible()
+  await expect(page.getByText("A sentence about what the passages do not say was removed")).toHaveCount(0)
 })
 
 test("leaving a pressed answer for another question and coming back by Back or Forward asks for no answer of the other question", async ({ open, page }) => {

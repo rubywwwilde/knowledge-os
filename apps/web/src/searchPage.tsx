@@ -22,13 +22,15 @@ import {
   announcementOf,
   askAnswer,
   askStatus,
-  checkFailed,
   checkFailedWords,
   emptyQuestion,
   endsWithQuestion,
   graphOnIn,
   linksOf,
   marksOf,
+  missingWords,
+  moreWords,
+  overflowStatements,
   noAnswerWords,
   passageDomId,
   passageKey,
@@ -36,12 +38,16 @@ import {
   rememberWritten,
   removedByCitations,
   removedMeaningWords,
+  missingRemovedWords,
+  showsMissingRemoved,
   showsRemovedMeaning,
   removedWords,
   retryable,
   indexWords,
   showsBlock,
   sourcesWords,
+  shownStatements,
+  showsCheckFailed,
   stateWordsOf,
   writingWords,
   type Written,
@@ -432,36 +438,47 @@ function WrittenText(props: {
     )
   }
   const words = () => stateWordsOf(props.written)
+  const statementItem = (statement: Written["answer"]["statements"][number]) => (
+    <li>
+      {statement.text}{" "}
+      <For each={statement.cites}>{(n, index) => {
+        const passage = passageOf(n)
+        const target = statement.destinations?.[index()]
+        return <>{cite(n, target?.fileId)}{passage && target?.passage === n &&
+          <OriginalAction operationId={props.written.operationId} statement={statement.id}
+            target={target} passage={passage} search={props.search} />}{" "}</>
+      }}</For>
+      <Show when={marksOf(statement).length > 0}>
+        <span class="kos-answer-marks">{marksOf(statement).join(" · ")}</span>
+      </Show>
+    </li>
+  )
   return (
     <Show when={showsBlock(props.written)} fallback={null}>
       <Show when={props.written.answer.statements.length > 0}>
         <ul class="kos-answer-statements">
-          <For each={props.written.answer.statements}>
-            {(statement) => (
-              <li>
-                {statement.text}{" "}
-                <For each={statement.cites}>{(n, index) => {
-                  const passage = passageOf(n)
-                  const target = statement.destinations?.[index()]
-                  return <>{cite(n, target?.fileId)}{passage && target?.passage === n &&
-                    <OriginalAction operationId={props.written.operationId} statement={statement.id}
-                      target={target} passage={passage} search={props.search} />}{" "}</>
-                }}</For>
-                <Show when={marksOf(statement).length > 0}>
-                  <span class="kos-answer-marks">{marksOf(statement).join(" · ")}</span>
-                </Show>
-              </li>
-            )}
-          </For>
+          <For each={shownStatements(props.written)}>{statementItem}</For>
         </ul>
-        <Show when={props.written.answer.missing}>{(missing) => <p class="kos-hint">{missing()}</p>}</Show>
+        <Show when={overflowStatements(props.written).length > 0}>
+          <details class="kos-answer-more">
+            <summary>{moreWords(overflowStatements(props.written).length)}</summary>
+            <ul class="kos-answer-statements"><For each={overflowStatements(props.written)}>{statementItem}</For></ul>
+          </details>
+        </Show>
+        <Show when={missingWords(props.written)}>{(missing) => <p class="kos-hint">{missing()}</p>}</Show>
       </Show>
       <AnswerEvidence graph={props.written.answer.graph} />
       <Show when={props.written.answer.statements.length === 0 && words()}>{(line) => <p class="kos-hint">{line()}</p>}</Show>
+      <Show when={showsMissingRemoved(props.written)}>
+        <p class="kos-hint">{missingRemovedWords}</p>
+      </Show>
       <Show when={props.written.answer.state === "rejected" &&
-        props.written.answer.reason === "all_statements_removed" && props.written.answer.passages.length > 0}>
+        (props.written.answer.reason === "all_statements_removed" || props.written.answer.reason === "check_unavailable") &&
+        props.written.answer.passages.length > 0}>
         <h3>Retrieved passages</h3>
-        <p class="kos-hint">No statement passed the checks. Inspect these sources separately.</p>
+        <p class="kos-hint">{props.written.answer.reason === "check_unavailable"
+          ? "Nothing could be checked, so no statement is shown. Inspect these sources separately."
+          : "No statement passed the checks. Inspect these sources separately."}</p>
         <ol>
           <For each={props.written.answer.passages}>{p => {
             const fileId = p.fileIds[0]
@@ -486,7 +503,7 @@ function WrittenText(props: {
       <Show when={showsRemovedMeaning(props.written)}>
         <p class="kos-hint">{removedMeaningWords(props.written.answer.removedMeaning)}</p>
       </Show>
-      <Show when={checkFailed(props.written)}>
+      <Show when={showsCheckFailed(props.written)}>
         <p class="kos-hint">{checkFailedWords}</p>
       </Show>
       <Show when={props.written.answer.statements.length > 0}>

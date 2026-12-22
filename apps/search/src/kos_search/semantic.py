@@ -9,6 +9,7 @@ from html import unescape
 import json
 import math
 import re
+import unicodedata
 
 from markdown_it import MarkdownIt
 
@@ -356,9 +357,42 @@ def _table_positions(text: str, offsets: list[int]):
     return tables
 
 
-def split_fragment(text: str, limit: int):
-    """Yield contiguous character ranges, with repeated table headings outside their ranges."""
-    if len(text) <= limit:
+UNIT_BYTES = 2000   # a unit's UTF-8 bytes at most: 8 passages of this size fill the answer's 16,000 bytes, so each is sent whole
+CLOSING = ("Po", "Pe", "Pf")   # Unicode punctuation that may end a thought: other, closing bracket, final quote
+BREAKING = ("Po", "Pe")   # punctuation a piece may end just after when its script writes no spaces
+AMBIGUOUS = {'"', "'"}    # Po, but may open a quotation: never the end of a piece
+
+
+def fit_end(text: str, start: int, stop: int, limit: int) -> int:
+    """The largest end in (start, stop] whose `text[start:end]` takes at most `limit` UTF-8 bytes; one character at least."""
+    width = len(text[start:stop].encode())
+    if width <= limit:
+        return stop
+    kept = len(text[start:stop].encode()[:limit].decode("utf-8", "ignore"))
+    return start + max(1, kept)
+
+
+def soft_end(text: str, start: int, stop: int) -> int:
+    """Where a piece that must end inside a line ends, at or before `stop`, in the piece's latter half: after the last white space
+    that follows punctuation, else after the last white space, else (a script written without spaces) just after the last
+    punctuation of category Po or Pe other than the ASCII quote marks, which may open a quotation, else at `stop`, a character boundary. Unicode categories only, so no language's word list
+    or full stop is assumed."""
+    half = start + (stop - start) // 2
+    space = mark = None
+    for k in range(stop - 1, half, -1):
+        if text[k].isspace():
+            if unicodedata.category(text[k - 1]) in CLOSING:
+                return k + 1
+            space = space or k + 1
+        elif mark is None and unicodedata.category(text[k - 1]) in BREAKING and text[k - 1] not in AMBIGUOUS:
+            mark = k
+    return space or mark or stop
+
+
+def split_fragment(text: str, limit: int, byte_limit: int = UNIT_BYTES):
+    """Yield contiguous character ranges of at most `limit` characters and `byte_limit` UTF-8 bytes, with repeated table headings
+    outside their ranges."""
+    if len(text) <= limit and len(text.encode()) <= byte_limit:
         yield 0, len(text), ""
         return
     offsets = [0, *(match.end() for match in LINE_END.finditer(text))]
@@ -367,7 +401,7 @@ def split_fragment(text: str, limit: int):
                        | {edge for start, stop, _, _, rows in tables for edge in (start, *rows, stop)})
     start = 0
     while start < len(text):
-        stop = min(start + limit, len(text))
+        stop = fit_end(text, start, min(start + limit, len(text)), byte_limit)
         if stop < len(text):
             position = bisect_right(preferred, stop) - 1
             if position >= 0 and preferred[position] > start:
@@ -376,6 +410,8 @@ def split_fragment(text: str, limit: int):
                 position = bisect_right(offsets, stop) - 1
                 if offsets[position] > start:
                     stop = offsets[position]
+                else:
+                    stop = soft_end(text, start, stop)
             if stop > start + 1 and text[stop - 1:stop + 1] == "\r\n":
                 stop -= 1
         header = next((value for beginning, end, header_end, value, _ in tables

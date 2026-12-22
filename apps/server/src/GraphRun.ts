@@ -331,6 +331,7 @@ const providerBlocks: Readonly<Record<string, ReadonlySet<string>>> = {
   PROVIDER_CLOSED: new Set(["dispatch_count", "provider_outcome", "provider_reason", "winner_id"])
 }
 const providerScope = new Set(["provider_stage", "request_id", "attempt", "stage_attempt", "root", "pass"])
+const claimMarks = /^[a-z_]{3,40}(?:,[a-z_]{3,40}){0,11}$/
 const withheldReasons = new Set(["span_missing", "span_ambiguous", "identity_uncertain", "actor_uncertain", "relationship_uncertain", "date_conflict"])
 const providerReasons = new Set([
   "preflight", "budget", "requests", "share", "size", "repeat", "key_refused", "provider_refused", "provider_allowance",
@@ -380,9 +381,14 @@ export function graphFields(models: ReadonlySet<string>): FieldClassifier {
     }
     if (block === "GRAPH_CLAIM_DECISION") {
       if (headerIds.has(key)) return uuid.test(value) ? value : rejected
-      if (key === "action") return value === "offered" || value === "withheld" ? value : rejected
-      if (key === "reason") return withheldReasons.has(value) ? value : rejected
-      return ["claim", "original_claim", "from", "bytes"].includes(key) && integer.test(value) ? Number(value) : rejected
+      if (key === "action") return value === "offered" || value === "withheld" || value === "kept_marked" ? value : rejected
+      if (key === "reason") return value === "-" || withheldReasons.has(value) ? value : rejected
+      // SPEC-326 B4: the marks the reader put on a kept claim (codes only), the model's modality, the registry key and whether the context span was dropped
+      if (key === "marks") return value === "-" || claimMarks.test(value) ? value : rejected
+      if (key === "modality") return value === "-" || /^[a-z]{4,16}$/.test(value) ? value : rejected
+      if (key === "relation") return registryKey.test(value) ? value : rejected
+      if (key === "context_dropped") return value === "true" || value === "false" ? value === "true" : rejected
+      return ["claim", "original_claim", "from", "bytes", "quotes_repeated"].includes(key) && integer.test(value) ? Number(value) : rejected
     }
     if (block === "GRAPH_ASSERTION_RESULT") {
       if (headerIds.has(key)) return uuid.test(value) ? value : rejected

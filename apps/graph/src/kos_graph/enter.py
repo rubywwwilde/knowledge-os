@@ -217,13 +217,13 @@ def resolve_claim(S: Session, b: Batch, bn: int, ci: int, claim: dict, refs: dic
         if not (isinstance(br, list) and len(br) == 2 and all(isinstance(x, int) and not isinstance(x, bool) for x in br)
                 and 0 <= br[0] < br[1]):
             raise ClaimRefused("bad_byte_range")
-    mentions = [(m["as_written"], m["kind"]) for m in claim.get("time", [])]
-    kinds = [k for _, k in mentions]
+    mentions = [(m["as_written"], m["kind"], m.get("reading")) for m in claim.get("time", [])]
+    kinds = [m[1] for m in mentions]
     if len(mentions) > 2 or kinds.count("starts") > 1 or kinds.count("ends") > 1:
         raise ClaimRefused("too_many_mentions")
     if "holds_at" in kinds and len(kinds) > 1:
         raise ClaimRefused("holds_at_not_alone")
-    for written, _ in mentions:                      # SPEC-069 amendment 39 (R5-S1): as written, else in the quote's plain view
+    for written, *_rest in mentions:                 # SPEC-069 amendment 39 (R5-S1): as written, else in the quote's plain view
         if quote is None or not quotes.mention_in(written, quote):
             raise ClaimRefused("as_written_not_in_quote")
     subject_id, subject_types = _resolve_object(S, claim["subject"], refs, used)
@@ -232,20 +232,33 @@ def resolve_claim(S: Session, b: Batch, bn: int, ci: int, claim: dict, refs: dic
         object_id, object_types = _resolve_object(S, obj, refs, used)
         value = object_id
     ref_date, ref_rule = dates.choose_reference(b.document_date, b.meeting_date, b.modified_at)
+    unresolved = bool(claim.get("unresolved")) and vk == "date"           # SPEC-326 A1: a due date that names no single day, kept as written
     try:
         if vk == "date":
             written = val["date"]
             if quote is None or not quotes.mention_in(written, quote):
                 raise ClaimRefused("as_written_not_in_quote")
-            span = dates.resolve(written, dates.value_reference(mentions, ref_date))
+            if unresolved:
+                vk, value = "text", written
+                log.event(4, "dates", "DATE_UNRESOLVED", batch=bn, claim=ci, precision=_unresolved_precision(written, ref_date, claim.get("reading")))
+        if vk == "date":
+            span = dates.resolve(written, dates.value_reference(mentions, ref_date), claim.get("reading"))
             if span.precision != dates.DAY:
                 raise ClaimRefused("value_date_not_a_day")
             value = span.lo.isoformat()
-        iv = dates.interval(mentions, ref_date)
+        if unresolved and ref_date is None and not mentions:     # A1/DEC-432: the doubt reaches the graph with unknown validity, not refused
+            # the precision the value really reached (the registry has no member for none, so that case keeps `day`: a deviation, see the task notes)
+            reached = _unresolved_precision(written, ref_date, claim.get("reading"))
+            iv = dates.Interval(None, None, "holds_at", reached if reached in (dates.MONTH, dates.YEAR) else dates.DAY)
+        else:
+            iv = dates.interval(mentions, ref_date)
     except dates.DateError as e:
         raise ClaimRefused(e.reason) from None
+    resolved = iv.valid_from or iv.valid_to
     log.event(4, "dates", "DATE_RESOLVED", batch=bn, claim=ci, time_kind=iv.time_kind, precision=iv.precision,
-              reference_rule=ref_rule)
+              reference_rule=ref_rule,
+              year_stated=int(bool(resolved) and any(dates.year_stated(w, resolved.year)
+                                                     for w in ([m[0] for m in mentions] or [(val or {}).get("date") or ""]))))
     if rkind != "membership":
         _type_check(S, bn, ci, "subject", subject_types, target.subject_types)
         if obj:
@@ -256,12 +269,20 @@ def resolve_claim(S: Session, b: Batch, bn: int, ci: int, claim: dict, refs: dic
         "key": key, "core": core, "subject_id": subject_id, "relation_key": relation, "relation_kind": rkind,
         "value_kind": vk, "value": value, "valid_from": iv.valid_from.isoformat() if iv.valid_from else None,
         "valid_to": iv.valid_to.isoformat() if iv.valid_to else None, "time_kind": iv.time_kind, "precision": iv.precision,
-        "as_written": " | ".join(w for w, _ in mentions) or None,
+        "as_written": " | ".join(m[0] for m in mentions) or (val["date"] if vk == "date" or unresolved else None), "mentioned": bool(mentions),
         "reference_date": ref_date.isoformat() if ref_date else None, "reference_rule": ref_rule, "origin": origin,
         "rule": rule, "file": b.file, "content_id": b.content_id, "note_epoch": b.note_epoch,
         "note_content_id": b.note_content_id, "unit": claim.get("unit"),
         "byte_range": f"{br[0]}-{br[1]}" if br else None, "quote": quote, "class_name": class_name,
     }
+
+
+def _unresolved_precision(written: str, ref, reading) -> str:
+    """The precision an unresolved due date reached, for the trace: `month`, `year`, or `none` when the grammar raised."""
+    try:
+        return dates.resolve(written, ref, reading).precision
+    except dates.DateError:
+        return "none"
 
 
 # ---- the assertion in the Lake
@@ -433,8 +454,8 @@ def _enter_batch(S: Session, bn: int, b: Batch) -> dict:
             log.event(9, "enter", "CLAIM_REFUSED", batch=bn, claim=ci, reason=e.reason)
             results[ci] = {"claim": ci, "outcome": "refused", "detail": None, "reason": e.reason, "key": None,
                            "assertion": None}
-    transitions = corrections.apply(S, b, plans)
-    log.event(7, "enter", "DATE_TRANSITIONS", batch=bn, count=transitions)
+    moved = corrections.apply(S, b, plans)
+    log.event(7, "enter", "DATE_TRANSITIONS", batch=bn, count=len(moved))
     for (lake_id, type_key), row_id in S.__dict__.pop("_retype_rows", {}).items():    # the ledger row names its membership assertion
         key = next((p["key"] for _, p in plans if p["subject_id"] == lake_id and p["relation_key"] == type_key), None)
         if key is not None:
@@ -497,6 +518,9 @@ def _enter_batch(S: Session, bn: int, b: Batch) -> dict:
         if results[ci]["assertion"] is None:
             r = S.store.get_assertion(p["key"])
             results[ci]["assertion"] = r["lake_id"] if r else None
+    for old_i, new_i in moved:                    # the evidence says "moved" only for claims whose rows were rewritten
+        results[old_i]["moved_to"] = b.claims[new_i]["value"]["date"]
+        results[new_i]["moved_from"] = b.claims[old_i]["value"]["date"]
     withdrawal = "not_complete"
     if not b.complete:
         log.event(9, "enter", "WITHDRAWAL_SKIPPED", batch=bn, reason="incomplete")

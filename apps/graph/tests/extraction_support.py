@@ -84,12 +84,12 @@ def link(ident, type_, a, b, quote, **more):
     return {"id": ident, "kind": "link", "type": type_, "from": a, "to": b, "quote": quote, **more}
 
 
-def value(ident, about, cls, val, quote):
-    return {"id": ident, "kind": "value", "about": about, "class": cls, "value": val, "quote": quote}
+def value(ident, about, cls, val, quote, **more):
+    return {"id": ident, "kind": "value", "about": about, "class": cls, "value": val, "quote": quote, **more}
 
 
-def date(ident, about, written, kind, quote):
-    return {"id": ident, "kind": "date", "about": about, "as_written": written, "date_kind": kind, "quote": quote}
+def date(ident, about, written, kind, quote, **more):
+    return {"id": ident, "kind": "date", "about": about, "as_written": written, "date_kind": kind, "quote": quote, **more}
 
 
 def registry_base():

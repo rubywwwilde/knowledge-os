@@ -221,9 +221,11 @@ def test_a_review_that_keeps_nothing_does_not_replace_the_previous_pass(stand, c
                         obj("o2", "organization", "Brightwater Ltd", "more words that are not there"), changed=True)
     code, out, err = process(lake, data, capsys, tmp, {1: good(), 2: typographic, 3: items(changed=False)})
     ended = [(e["pass"], e["outcome"], e.get("reason")) for e in events(err, "HARNESS_PASS_ENDED")]
-    assert ended[1] == ("2", "no_output", "nothing_kept") and ended[2][1] == "unchanged"
+    # A4: the replacements the checks drop put the earlier items back, so the review is a pass that changed nothing
+    assert ended[1] == ("2", "described", "-") and ended[2][1] == "unchanged"
+    assert sum(e["reason"] == "replacement_refused" and e["kept"] == "1" for e in events(err, "HARNESS_ITEM_REMARK")) == 2
     decided = events(err, "HARNESS_PASSES_DECIDED")[-1]
-    assert decided["published"] == "1" and decided["reason"] == "unchanged"
+    assert decided["reason"] == "unchanged"
     assert {i["id"] for i in draft_of(data)["items"]} >= {"o1", "o2"}
 
 
@@ -232,7 +234,7 @@ def test_a_review_that_keeps_nothing_and_a_third_pass_that_is_empty_too_publish_
     empty = items(obj("o1", "organization", "Kestrel Shelving Ltd", "not in the note"), changed=True)
     code, out, err = process(lake, data, capsys, tmp, {1: good(), 2: empty, 3: empty})
     decided = events(err, "HARNESS_PASSES_DECIDED")[-1]
-    assert decided["published"] == "1" and decided["reason"] == "last_pass_empty"
+    assert decided["reason"] != "last_pass_empty" and {i["id"] for i in draft_of(data)["items"]} >= {"o1", "o2"}      # A4: refused replacements restore the items
 
 
 def test_a_check_failed_pass_keeps_its_earlier_remarks_and_counts(stand, capsys, monkeypatch):

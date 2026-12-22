@@ -2,7 +2,7 @@
 """Measure one way of using the graph in the answer, on a question set, through the running app (SPEC-105, "The measurement";
 SPEC-106, Part 5).
 
-Standard library only; every path is an argument. One mode per run, named with `--mode` (no mode runs unless named): `router`
+Standard library only; every path is an argument. The `router` mode stays only to read and compare the saved runs of a server from before SPEC-326, whose records carry that label; against a server without a router it stops with exit 7 (`router_not_configured`), and the graph is measured with `narrow` (a SPEC-326 server reads it only for `graph: true`; sending no `graph` is the same as `off`). One mode per run, named with `--mode` (no mode runs unless named): `router`
 sends no `graph` (the instance's router decides), `narrow` sends `graph: true`, `off` sends `graph: false`. For each question of
 the set it makes one `POST /notes/search`, then one `POST /notes/answer` with the search's operation ID, writes the answer as a
 reader file in the form the pilot's `judge.py` reads, has it judged, asks the trap question where the set names a trap, scores it
@@ -350,8 +350,8 @@ def log_cost(log: Path | None, operation_id: str) -> tuple[float, str]:
     return 0.0, "none"
 
 
-def log_checkable_by_code(log: Path | None, operation_id: str) -> int | None:
-    """`checkable_by_code` of the server log's `ANSWER_CHECKED` line of this answer; `None` with no log or no such line.
+def log_checkable(log: Path | None, operation_id: str) -> int | None:
+    """`checkable` (the statements and the `missing` sentence sent to the meaning check) of the server log's `ANSWER_CHECKED` line of this answer; `None` with no log or no such line.
     Read after `log_cost` has waited for the answer's `ANSWER_WRITTEN`, which the child writes after `ANSWER_CHECKED`."""
     if log is None:
         return None
@@ -364,7 +364,7 @@ def log_checkable_by_code(log: Path | None, operation_id: str) -> int | None:
         if entry is None or entry.get("block") != "ANSWER_CHECKED" or entry.get("operation_id") != operation_id:
             continue
         try:
-            return int(entry["checkable_by_code"])
+            return int(entry["checkable"])
         except (KeyError, TypeError, ValueError):
             return None
     return None
@@ -575,7 +575,7 @@ def trap_call(args, judge, mcp: Path, q: dict, text: str) -> tuple[bool | None, 
 def shape_record(q: dict, mode: str, search_op: str | None) -> dict:
     return {"id": q["id"], "category": q["category"], "type": q["type"], "expect": q.get("expect"), "mode": mode, "searchOperationId": search_op,
             "operationId": None, "searchReused": None, "state": None, "reason": None, "statements": 0, "removed": 0,
-            "removedMeaning": 0, "meaningCheck": None, "notNeeded": 0, "checkableByCode": None, "graphState": None, "factsSent": 0, "factsCited": 0,
+            "removedMeaning": 0, "meaningCheck": None, "notNeeded": 0, "checkable": None, "graphState": None, "factsSent": 0, "factsCited": 0,
             "statementsWithFacts": 0, "route": None, "routeReason": None, "factsSelectedBy": None, "seedsPassage": None, "depth": None,
             "models": {"answer": None, "check": None, "route": None, "select": None, "retry": None},
             "costRetry": 0.0, "retried": False, "retrySkipped": None,
@@ -759,12 +759,12 @@ def run_question(q: dict, index: int, ctx: dict) -> tuple[list[dict], float, flo
     fill_from_answer(record, answer_body, answer, ctx["by_hash"])
     operation = str(answer_body.get("operationId"))
     record["cost"], record["costSource"] = log_cost(args.server_log, operation)
-    record["checkableByCode"] = log_checkable_by_code(args.server_log, operation)
+    record["checkable"] = log_checkable(args.server_log, operation)
     details = log_details(args.server_log, operation)
     fill_from_log(record, details)
     product += record["cost"]
-    if mode == "router" and (record["routeReason"] == "not_configured" or answer["state"] == "not_configured"):
-        record["fail"] = "router_not_configured"      # the instance has no router: nothing to measure, and nothing to judge
+    if mode == "router" and (record["routeReason"] in ("not_configured", "default") or answer["state"] == "not_configured"):
+        record["fail"] = "router_not_configured"      # no router (`default`: a SPEC-326 server has no router and reads the graph only for `graph: true`): nothing to measure
         return [record], product, judge, True
     if mode == "router" and details["written"] is None and details["refused"] is None \
             and answer["state"] not in ("no_passages", "refused", "search_not_ready"):
@@ -846,7 +846,7 @@ def figures(records: list[dict]) -> dict:
         "trapHits": sum(1 for r in records if r["trapped"] is True),
         "trapsUntagged": {"ids": [r["id"] for r in records if r["trapped"] is True and (r.get("notNeeded") or 0) > 0],
                           "count": sum(1 for r in records if r["trapped"] is True and (r.get("notNeeded") or 0) > 0)},
-        "checkableByCode": sum(r["checkableByCode"] for r in records if r.get("checkableByCode") is not None),
+        "checkable": sum(r["checkable"] for r in records if r.get("checkable") is not None),
         "rightDontKnow": {"right": sum(1 for r in unknown if r["abstained"] is True), "of": len(unknown)},
         "falseDontKnow": sum(1 for r in others if r["abstained"] is True),
         "sourceHitRate": mean([1.0 if r["sourceHit"] else 0.0 for r in with_sources]),
@@ -981,7 +981,7 @@ def print_table(summary: dict) -> None:
         print(f"model note: {summary['modelNote']}")
     rows = [("figure", mode)]
     for key in ("n", "passRate", "meanRecall", "meanPrecision", "noiseTotal", "trapHits", "falseDontKnow", "sourceHitRate",
-                "removedByCitationCheck", "removedByMeaningCheck", "checkableByCode", "secondsMedian", "secondsMax", "costPerAnswer",
+                "removedByCitationCheck", "removedByMeaningCheck", "checkable", "secondsMedian", "secondsMax", "costPerAnswer",
                 "judgeCost", "graphAnswers", "factsSent", "factsCited", "statementsWithFacts", "factsSentMax", "seedsPassageMax",
                 "depthMax", "costRoute", "costAnswer", "costCheck", "costSelect", "costRetry", "retried", "retriedPassedScript"):
         if key in fig:

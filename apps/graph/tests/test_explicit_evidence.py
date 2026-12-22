@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from kos_graph import rules, corrections
+from kos_graph import rules
 from kos_graph.extraction.index import ObjectIndex
 from kos_graph.extraction.nickname import introduced
 from extraction_support import StubReader, answer, make_note, obj, value, date
@@ -35,22 +35,6 @@ def test_negative(phrase):
     assert not introduced("Lina Haver", f"Lina Haver {phrase} Falcon.")
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("verb,old,new", [("rescheduled from {} to {}", "2026-12-21", "2026-12-03"),
-                                         ("перенесли с {} на {}", "2026-12-01", "2026-12-22")])
-def test_move(tmp_path, reverse, verb, old, new):
-    env, reader = Env(tmp_path), StubReader()
-    quote = "Forum " + verb.format(old, new) + "."
-    raw = make_note(reader, "forum", "2026-11-02\n\n" + quote, date="2026-11-02")
-    items = [date("a", "m", old, "holds_at", quote), date("b", "m", new, "holds_at", quote)]
-    result = answer(obj("m", "meeting", "Forum", quote), *(items[::-1] if reverse else items))
-    p, outcome = run_note(env, reader, raw, CID1, 1, [result])
-    hand_off(env, p, outcome)
-    rows = assertion_rows(env, relation_key="date")
-    assert {r["value"]: r["status"] for r in rows} == {old: "superseded", new: "current"}
-    assert lake_values(env, rows[0]["subject_id"], "Date") == [new]
-    assert {(r["time_kind"], r["valid_from"], r["status"]) for r in rows} == {
-        ("starts_and_ends", "2026-11-02", "superseded"), ("starts", "2026-11-02", "current")}
 
 
 def test_work(monkeypatch):
@@ -73,9 +57,6 @@ def test_direct(quote):
     assert introduced("Алина Орлова", quote) == "Чайка"
 
 
-@pytest.mark.parametrize("prefix", ["not moved", "may not have moved", "не перенесли", "if moved", "unchanged"])
-def test_no_direction(prefix):
-    assert not corrections.directed(prefix + " from 2029-03-02 to 2029-03-01", "2029-03-02", "2029-03-01")
 
 
 @pytest.mark.parametrize("prior", [
@@ -95,27 +76,6 @@ def test_competing_or_handle(tmp_path, prior):
     assert item["alias_forms"] == []
 
 
-@pytest.mark.parametrize("prefix", ["Forum deadline moved", "Forum has not moved", "Forum may be moved"])
-def test_negative_move(tmp_path, prefix):
-    env, reader = Env(tmp_path), StubReader()
-    old, new = "2026-12-13", "2026-12-16"
-    quote = f"{prefix} from {old} to {new}."
-    raw = make_note(reader, "forum", "2026-11-02\n\n" + quote, date="2026-11-02")
-    result = answer(obj("m", "meeting", "Forum", quote), date("a", "m", old, "holds_at", quote),
-                    date("b", "m", new, "holds_at", quote))
-    p, outcome = run_note(env, reader, raw, CID1, 1, [result])
-    hand_off(env, p, outcome)
-    if prefix == "Forum deadline moved":
-        # A deadline is not the meeting. No directed replacement.
-        assert [r["status"] for r in assertion_rows(env, relation_key="date")] == ["contradicted"] * 2
-        return
-    assert not assertion_rows(env, relation_key="date")
-    assert not any(c["relation"] == "date" for c in outcome.batch["claims"])
-    review, = outcome.draft["claimEvidence"]["review"]
-    assert review["reason"] == "relationship_uncertain" and review["alternatives"]
-    assert review["evidence"]["quote"] == quote
-    assert review["evidence"]["negated"] is ("not" in prefix)
-    assert (review["evidence"]["basis"] == "hypothetical") is ("may" in prefix)
 
 
 @pytest.mark.parametrize("text", [
@@ -130,31 +90,10 @@ def test_only_direct_introductions(text):
     assert introduced("Lina Haver", text) is None
 
 
-@pytest.mark.parametrize("text,a,b", [
-    ("They may have moved from 4 May to 7 May", "4 May", "7 May"),
-    ("We discussed whether the meeting moved from 4 May to 7 May", "4 May", "7 May"),
-    ("Предположительно встречу перенесли с 12 мая на 13 мая", "12 мая", "13 мая"),
-    ("The event moved from 14 May to 7 May", "4 May", "7 May"),
-    ("The event moved from 4 May to 7 May 2031", "4 May", "7 May"),
-    ("The event moved from 4 May to 7 May or 8 May", "4 May", "7 May"),
-    ("The event might have been moved from 4 May to 7 May", "4 May", "7 May"),
-])
-def test_only_direct_moves(text, a, b):
-    assert not corrections.directed(text, a, b)
 
 
-@pytest.mark.parametrize("text,a,b", [
-    ("The event originally scheduled for 9 July is now rescheduled to 2 July.", "9 July", "2 July"),
-    ("Встречу с Ариной, которая была назначена на 5 мая, переносим на **18 мая**.", "5 мая", "18 мая"),
-])
-def test_explicit_replacement(text, a, b):
-    assert corrections.directed(text, a, b)
-    assert not corrections.directed(text, b, a)
 
 
-@pytest.mark.parametrize("subject", ["Congress was not", "Forum deadline", "Possibly Congress", "They may have", "Deadline", "Не", "Срок", "Not"])
-def test_untrusted_title_cannot_swallow_modality(subject):
-    assert not corrections.directed(f"{subject} moved from 9 May to 3 May.", "9 May", "3 May", subject)
 
 
 @pytest.mark.parametrize("source", ["@Falcon is a writer.", "Possibly Falcon is a writer."])
@@ -169,36 +108,50 @@ def test_nickname_origin_requires_a_complete_use(tmp_path, source):
     assert len(ObjectIndex(env.store).all("person")) == 2
 
 
-def test_shortened_quote_cannot_omit_uncertainty(tmp_path):
-    env, reader = Env(tmp_path), StubReader()
-    old, new = "2026-12-13", "2026-12-16"
-    quote = f"Forum moved from {old} to {new}."
-    raw = make_note(reader, "forum", "2026-11-02\n\nPossibly " + quote, date="2026-11-02")
-    result = answer(obj("m", "meeting", "Forum", quote), date("a", "m", old, "holds_at", quote),
-                    date("b", "m", new, "holds_at", quote))
-    p, outcome = run_note(env, reader, raw, CID1, 1, [result])
-    hand_off(env, p, outcome)
-    assert not assertion_rows(env, relation_key="date")
-    assert not any(c["relation"] == "date" for c in outcome.batch["claims"])
-    review, = outcome.draft["claimEvidence"]["review"]
-    assert review["reason"] == "relationship_uncertain" and review["alternatives"]
-    assert review["evidence"]["quote"] == quote
-    assert review["evidence"]["basis"] == "hypothetical"
 
 
-@pytest.mark.parametrize("ending", ["07.05", "07.05.", "07.05.2031."])
-def test_source_year_cannot_be_clipped_from_replacement(tmp_path, ending):
+
+
+MOVE_FORMS = [("rescheduled from {} to {}", "2026-12-21", "2026-12-03"), ("перенесли с {} на {}", "2026-12-01", "2026-12-22")]
+
+
+def move_run(tmp_path, verb, old, new, *, modality, reverse=False, **more):
     env, reader = Env(tmp_path), StubReader()
-    prefix = "Встречу перенесли с 04.05.2031 на "
-    source = prefix + "07.05.2031."
-    quote = prefix + ending
-    raw = make_note(reader, "year", "2026-11-02\n\n" + source, date="2026-11-02")
-    result = answer(obj("m", "meeting", "Встречу", quote), date("a", "m", "04.05.2031", "holds_at", quote),
-                    date("b", "m", ending.rstrip("."), "holds_at", quote))
+    quote = "Forum " + verb.format(old, new) + "."
+    raw = make_note(reader, "forum", "2026-11-02\n\n" + quote, date="2026-11-02")
+    items = [date("a", "m", old, "holds_at", quote),
+             date("b", "m", new, "holds_at", quote, modality=modality, change="moved", previous_as_written=old, **more)]
+    result = answer(obj("m", "meeting", "Forum", quote), *(items[::-1] if reverse else items))
     p, outcome = run_note(env, reader, raw, CID1, 1, [result])
     hand_off(env, p, outcome)
+    return env, outcome
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("verb,old,new", MOVE_FORMS)
+def test_a_decided_move_supersedes_the_old_value_in_any_language_or_order(tmp_path, reverse, verb, old, new):
+    env, outcome = move_run(tmp_path, verb, old, new, modality="decided", reverse=reverse)
     rows = assertion_rows(env, relation_key="date")
-    if quote == source:
-        assert {r["value"]: r["status"] for r in rows} == {"2031-05-04": "superseded", "2031-05-07": "current"}
-    else:
-        assert [r["status"] for r in rows] == ["contradicted"] * 2
+    assert {r["value"]: r["status"] for r in rows} == {old: "superseded", new: "current"}
+    assert lake_values(env, rows[0]["subject_id"], "Date") == [new]
+    assert {(r["time_kind"], r["valid_from"], r["status"]) for r in rows} == {
+        ("starts_and_ends", "2026-11-02", "superseded"), ("starts", "2026-11-02", "current")}
+
+
+@pytest.mark.parametrize("modality", ["proposed", "hypothesis", "negated", "reported", "conditional"])
+def test_a_move_that_is_not_decided_replaces_nothing(tmp_path, modality):
+    env, outcome = move_run(tmp_path, *MOVE_FORMS[0], modality=modality)
+    facts = outcome.draft["claimEvidence"]["facts"]
+    assert not any("moved_to" in f["evidence"] or "moved_from" in f["evidence"] for f in facts)
+    assert "superseded" not in {r["status"] for r in assertion_rows(env, relation_key="date")}
+
+
+def test_a_move_whose_previous_value_is_not_in_the_quote_replaces_nothing(tmp_path):
+    env, reader = Env(tmp_path), StubReader()
+    quote = "Forum rescheduled from 2026-12-21 to 2026-12-03."
+    raw = make_note(reader, "forum", "2026-11-02\n\n" + quote, date="2026-11-02")
+    result = answer(obj("m", "meeting", "Forum", quote), date("a", "m", "2026-12-21", "holds_at", quote),
+                    date("b", "m", "2026-12-03", "holds_at", quote, modality="decided", change="moved", previous_as_written="2026-12-30"))
+    p, outcome = run_note(env, reader, raw, CID1, 1, [result])
+    hand_off(env, p, outcome)
+    assert "superseded" not in {r["status"] for r in assertion_rows(env, relation_key="date")}

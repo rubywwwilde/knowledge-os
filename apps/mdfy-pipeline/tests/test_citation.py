@@ -34,59 +34,173 @@ def docx(*paragraphs):
     return data.getvalue()
 
 
-def test_word_paragraph_after_move_and_ambiguity():
-    text = "Перенести на 21 мая"
+
+def pdf_lines(*lines, pages=1):
+    """A native-text PDF whose first page holds each line at its own height."""
+    from test_pdf_routes import fixture_pdf, text
+    content = b"\n".join(text(line.encode(), y=140 - 40 * i) for i, line in enumerate(lines))
+    return fixture_pdf([content] + [text(b"Standing order")] * (pages - 1))
+
+
+def test_a_one_line_passage_opens_its_own_paragraph_whatever_the_claim_says():
+    # The claim is another language and shares no word with the line; the passage alone decides.
+    line = "Перенести на 21 мая"
     for index in [0, 2]:
         paragraphs = ["Начало", "Обсуждение", "Конец"]
-        paragraphs.insert(index, text)
-        target = call("docx", docx(*paragraphs), text)
-        assert target["paragraph"] == index+1 and target["text"] == text
+        paragraphs.insert(index, line)
+        for claim in [line, "Move it to the 21st of May", "21 мамырға ауыстыру"]:
+            target = call("docx", docx(*paragraphs), line, claim=claim)
+            assert target["paragraph"] == index + 1 and target["text"] == line
+            assert (target["precision"], target["lineChoice"], target["contentLines"]) == ("line", "single", 1)
+
+
+def test_a_repeated_paragraph_is_a_choice_and_a_choice_opens_one_of_them():
+    text = "Перенести на 21 мая"
     original = docx(text, "Пауза", text)
     answer = call("docx", original, text)
     assert answer["reason"] == "ambiguous" and [c["paragraph"] for c in answer["choices"]] == [1, 3]
     assert "text" not in answer
     assert call("docx", original, text, choice=2)["before"] == "Пауза"
     assert call("docx", original, text, choice=3)["reason"] == "invalid_choice"
-    assert call("docx", original, text, sent="Начало")["reason"] == "no_witness"
 
 
-def test_original_frame_requires_supported_location():
-    data = BytesIO()
-    first = Image.new("RGB", (14, 23), "red")
-    second = Image.new("RGB", (14, 23), "blue")
-    first.save(data, "TIFF", save_all=True, append_images=[second])
-    original = data.getvalue()
-    text = "Октябрь 2031"
-    for n, color in [(1, (255, 0, 0)), (2, (0, 0, 255))]:
-        target = call("image", original, text, frames=[{"number": n, "text": text}])
-        assert target["number"] == n
-        assert Image.open(BytesIO(b64decode(target["data"]))).convert("RGB").getpixel((8, 14)) == color
-    frames = [{"number": n, "text": text} for n in [1, 2]]
-    assert call("image", original, text, frames=frames)["reason"] == "ambiguous"
-    assert call("image", original, text, frames=frames, choice=2)["number"] == 2
-    assert call("image", original, text)["reason"] == "no_witness"
+@pytest.mark.parametrize("claim,expected", [
+    ("Maria checks the water supplies by 15 February.", "passage"),   # another script shares only the number: one token is not enough
+    ("Мария проверяет запасы воды до 15.02.", "line"),
+    ("Сроки работ уточняются.", "passage"),                           # no shared token
+])
+def test_the_claim_only_picks_among_the_passages_own_lines(claim, expected):
+    lines = ["Мария проверяет запасы воды до 15 февраля.", "Склад закрыт на ремонт со вторника.", "Раздел согласован."]
+    target = call("docx", docx("Заголовок", *lines, "После"), "\n".join(lines), claim=claim)
+    assert target["precision"] == expected and target["contentLines"] == 3
+    if expected == "line":
+        assert target["paragraph"] == 2 and target["lineChoice"] == "unique"
+    else:
+        # the union of the passage's own paragraphs, never a neighbour
+        assert (target["paragraph"], target["last"]) == (2, 4) and target["lineChoice"] == "no_overlap"
 
 
-@pytest.mark.parametrize("number", [1, 2])
-def test_scan_uses_only_the_matching_region(number):
+def test_a_date_shared_with_another_script_is_not_evidence_for_the_line_that_holds_it():
+    lines = ["Дата: 4 февраля 2025 г.", "Дастан предложил заменить лифт до июня.", "Раздел согласован."]
+    claim = "Dastan proposed swapping the lift by June on 4 February 2025."
+    target = call("docx", docx("Протокол", *lines, "После"), "\n".join(lines), claim=claim)
+    assert target["precision"] == "passage" and target["lineChoice"] == "no_overlap"
+    same = call("docx", docx("Протокол", *lines, "После"), "\n".join(lines), claim="Дастан предложил заменить лифт 4 февраля 2025.")
+    assert same["precision"] == "line" and same["paragraph"] == 3
+
+
+def test_a_line_that_shares_words_is_chosen_when_a_header_shares_only_the_date():
+    lines = ["Дата: 4 12 15 20 2025", "Дастан предложил заменить лифт осенью.", "Раздел согласован."]
+    claim = "Дастан предложил 4 12 15 20 2025."
+    target = call("docx", docx("Протокол", *lines, "После"), "\n".join(lines), claim=claim)
+    assert target["precision"] == "line" and target["paragraph"] == 3 and target["lineChoice"] == "unique"
+
+
+def test_two_lines_that_fit_the_claim_equally_open_the_whole_passage():
+    lines = ["Склад закрыт со вторника.", "Склад закрыт с четверга."]
+    target = call("docx", docx(*lines), "\n".join(lines), claim="Склад закрыт")
+    assert target["precision"] == "passage" and target["lineChoice"] == "tie"
+    assert (target["paragraph"], target["last"]) == (1, 2)
+
+
+def test_a_short_line_is_never_picked_by_overlap():
+    lines = ["Итого", "Склад закрыт на ремонт со вторника до пятницы."]
+    target = call("docx", docx(*lines), "\n".join(lines), claim="Итого склад закрыт на ремонт со вторника")
+    assert target["lineChoice"] == "unique" and target["paragraph"] == 2
+    short = ["Лазурит 15", "Склад закрыт."]   # a short line with a digit is content
+    assert call("docx", docx(*short), "\n".join(short), claim="Лазурит 15 февраля")["paragraph"] == 1
+    tiny = ["Итого", "Склад закрыт на ремонт."]
+    target = call("docx", docx(*tiny), "\n".join(tiny), claim="Итого итого итого")
+    assert target["precision"] == "passage" and target["lineChoice"] in {"no_overlap", "short_line"}
+
+
+def test_headings_picture_labels_and_a_second_reading_are_not_content_lines():
+    source = ("## Раздел\n![Фото](a.png)\nUncertain alignment (OCR reading)\nVisual transcription\n"
+              "Проверка теплицы назначена на 17 января.")
+    assert [t for _, _, t in citation.content_lines(source)] == ["Проверка теплицы назначена на 17 января."]
+
+
+def test_only_a_scans_second_reading_drops_a_sentence_that_wraps_an_earlier_one():
+    first = "Проверка теплицы назначена на 17 января."
+    scan = f"{first}\n\nUncertain alignment (scan reading)\n\nЖУРНАЛ  Осмотр  {first}"
+    assert [t for _, _, t in citation.content_lines(scan)] == [first]
+    # the same two lines in an ordinary file are both content, and so is a line before the label
+    plain = f"{first}\nЖУРНАЛ  Осмотр  {first}"
+    assert len(citation.content_lines(plain)) == 2
+    before = f"Uncertain alignment (scan reading)\n{first}\n\nЖУРНАЛ  Осмотр  {first}"
+    assert len(citation.content_lines(before)) == 2                    # all after the label: nothing earlier to repeat
+    assert len(citation.content_lines(f"ЖУРНАЛ  Осмотр  {first}\nUncertain alignment (scan reading)\n{first}")) == 2
+
+
+def test_a_longer_content_line_is_never_dropped_in_an_ordinary_file_and_a_partial_word_is_not_a_second_reading():
+    for first, second in (("До переноса встречи Марат готовит отчёт к пятнице.", "Марат готовит отчёт к пятнице."),
+                          ("Please confirm.", "confirm."), ("Please reconfirm.", "confirm.")):
+        source = first + "\n" + second
+        assert [t for _, _, t in citation.content_lines(source)] == [first, second]
+    scan = "Uncertain alignment (scan reading)\nPlease reconfirm.\nconfirm."
+    assert len(citation.content_lines(scan)) == 2                       # a partial word wraps nothing
+
+
+def test_the_token_rule_has_no_language_tables():
+    tokens = citation.claim_tokens("Проверка 15.02 до 15 февраля, пятнадцатого")
+    assert "#15" in tokens and "#2" in tokens and "прове" in tokens
+    # a month or a number word is a word like any other: no folding to a number
+    assert "#m2" not in tokens and "#15" in tokens and "пятна" in tokens
+    source = open(citation.__file__, encoding="utf-8").read()
+    for word in ["январ", "феврал", "january", "один", "восемь"]:
+        assert word not in source.casefold()
+
+
+def test_native_pdf_opens_the_chosen_line_or_the_union_of_the_passage():
+    lines = ["Cobalt stock reorder", "Annual total", "Cobalt stock 91 units"]
+    pdf = pdf_lines(*lines)
+    one = call("pdf", pdf, "\n".join(lines), claim="Cobalt stock 91")
+    assert (one["precision"], one["lineChoice"]) == ("line", "unique") and one["number"] == 1
+    whole = call("pdf", pdf, "\n".join(lines), claim="Nothing in common here")
+    assert (whole["precision"], whole["lineChoice"]) == ("passage", "no_overlap")
+    assert whole["bbox"]["bottom"] - whole["bbox"]["top"] > one["bbox"]["bottom"] - one["bbox"]["top"]
+    assert whole["bbox"]["top"] <= one["bbox"]["top"] and whole["bbox"]["bottom"] >= one["bbox"]["bottom"]
+    assert "data" in one and "data" in whole
+
+
+def test_a_conversion_location_wins_over_the_text_layer_and_a_scan_without_one_opens_its_page():
     data = BytesIO()
     pages = [Image.new("RGB", (180, 240), "white") for _ in range(2)]
-    ImageDraw.Draw(pages[number-1]).rectangle((35, 55, 68, 90), fill="navy")
+    ImageDraw.Draw(pages[1]).rectangle((35, 55, 68, 90), fill="navy")
     pages[0].save(data, "PDF", save_all=True, append_images=pages[1:], resolution=72)
-    text = "Сумма 67 тысяч"
-    extent = {"offset": 180, "bytes": len(text.encode())}
-    box = {"origin": "top_left", "unit": "pt", "pageWidth": 180, "pageHeight": 240,
-           "left": 26, "right": 80, "top": 44, "bottom": 100}
-    location = {"kind": "page", "number": number, "bbox": box, "sourceRange": extent}
-    args = {"sourceRange": extent, "locations": [location]}
-    target = call("pdf", data.getvalue(), text, **args)
-    assert target["number"] == number and target["bbox"] == box
-    crop = Image.open(BytesIO(b64decode(target["data"])))
-    assert crop.size == (135, 140)
-    assert crop.getpixel((65, 70))[2] > crop.getpixel((65, 70))[0] + 60
-    assert call("pdf", data.getvalue(), text, sourceRange=extent)["reason"] == "missing_geometry"
-    assert call("pdf", data.getvalue(), text, sourceRange={**extent, "offset": 179},
-                locations=[location])["reason"] == "missing_geometry"
+    line = "Сумма 67 тысяч"
+    extent = {"offset": 180, "bytes": len(line.encode())}
+    box = {"origin": "top_left", "unit": "pt", "pageWidth": 180, "pageHeight": 240, "left": 26, "right": 80, "top": 44, "bottom": 100}
+    place = {"kind": "page", "number": 2, "bbox": box, "sourceRange": extent}
+    target = call("pdf", data.getvalue(), line, sourceRange=extent, locations=[place], page={"first": 2, "last": 2})
+    assert target["number"] == 2 and target["bbox"] == box and target["precision"] == "line"
+    # no geometry, one page holds the passage: the page opens and the Web says the place is not marked
+    page = call("pdf", data.getvalue(), line, page={"first": 2, "last": 2})
+    assert page["number"] == 2 and page["precision"] == "page" and "data" in page
+    # no geometry and no unique page: the pages are the choices
+    many = call("pdf", data.getvalue(), line, page={"first": 1, "last": 2})
+    assert many["reason"] == "ambiguous" and [c["number"] for c in many["choices"]] == [1, 2]
+    assert call("pdf", data.getvalue(), line, page={"first": 1, "last": 2}, choice=2)["number"] == 2
+
+
+def test_the_same_facts_in_each_language_take_the_same_route():
+    sets = {"ru": ["Мария проверяет запасы воды до 15 февраля.", "Склад закрыт на ремонт.", "Раздел согласован."],
+            "kk": ["Мария суды 15 ақпанға дейін тексереді.", "Қойма жөндеуге жабық.", "Бөлім келісілді."],
+            "en": ["Maria checks the water supplies by 15 February.", "The warehouse is closed for repairs.", "The section is agreed."]}
+    claims = {"ru": "Мария проверяет запасы воды до 15 февраля", "kk": "Мария суды 15 ақпанға дейін тексереді",
+              "en": "Maria checks the water supplies by 15 February"}
+    routes = {}
+    for code, lines in sets.items():
+        target = call("docx", docx(*lines), "\n".join(lines), claim=claims[code])
+        routes[code] = (target["precision"], target["lineChoice"], target["paragraph"])
+    assert routes["ru"] == routes["kk"] == routes["en"] == ("line", "unique", 1)
+
+
+def paged(count, hits, claim):
+    from test_pdf_routes import fixture_pdf, text
+    return fixture_pdf([text(claim.encode() if n in hits else b"Standing order")
+                        for n in range(1, count + 1)])
+
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg required")
@@ -102,42 +216,6 @@ def test_audio_matches_original_samples(start):
     with wave.open(BytesIO(b64decode(target["data"])), "rb") as clip:
         assert clip.readframes(2400) == samples[32*start:32*(start+100)]
 
-
-def paged(count, hits, claim):
-    from test_pdf_routes import fixture_pdf, text
-    return fixture_pdf([text(claim.encode() if n in hits else b"Standing order")
-                        for n in range(1, count + 1)])
-
-
-def test_long_document_finds_all_candidates_before_opening_any():
-    claim = "Shipment postponed"
-    pdf = paged(71, {12, 67}, claim)
-    assert call("pdf", paged(68, {68}, claim), claim)["number"] == 68
-    assert call("pdf", paged(53, {19}, claim), claim)["number"] == 19
-    ambiguous = call("pdf", pdf, claim)
-    assert ambiguous["reason"] == "ambiguous" and "data" not in ambiguous
-    assert [x["number"] for x in ambiguous["choices"]] == [12, 67]
-    assert call("pdf", pdf, claim, choice=2)["number"] == 67
-    assert call("pdf", pdf, claim, choice=3)["reason"] == "invalid_choice"
-    assert call("pdf", pdf, claim, page={"first": 13, "last": 71})["number"] == 67
-    assert call("pdf", pdf, claim, page={"first": 13, "last": 40})["reason"] == "missing_geometry"
-    assert call("pdf", pdf, claim, page={"first": 67, "last": 72})["reason"] == "invalid_location"
-    assert call("pdf", pdf, "Standing order")["reason"] == "limit"
-
-
-def test_matching_page_map_takes_precedence_over_a_duplicate_elsewhere():
-    claim = "Order approved"
-    data = paged(37, {2, 36}, claim)
-    source = "Другая строка\n" + claim
-    extent = {"offset": 270, "bytes": len(source.encode())}
-    here = {"offset": 270 + len("Другая строка\n".encode()), "bytes": len(claim)}
-    mapped = [{"kind": "page", "number": 2, "sourceRange": {"offset": 270, "bytes": 4}},
-              {"kind": "page", "number": 36, "sourceRange": here}]
-    target = call("pdf", data, claim, source=source, sourceRange=extent, locations=mapped)
-    assert target["number"] == 36
-    target = call("pdf", data, claim, source=source, sourceRange=extent,
-                  locations=mapped, page={"first": 1, "last": 4})
-    assert target["reason"] == "invalid_location"
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg required")
@@ -156,6 +234,7 @@ def test_media_with_a_trailing_index_opens_the_exact_selected_samples(tmp_path):
     assert len(reference) == 1190 * 32
 
 
+
 def test_media_input_is_a_private_descriptor_closed_even_on_failure(monkeypatch):
     saved = []
     def abort(args, **kwargs):
@@ -172,62 +251,6 @@ def test_media_input_is_a_private_descriptor_closed_even_on_failure(monkeypatch)
     assert saved[0].closed
 
 
-def test_limit_cannot_promote_a_partial_hit(monkeypatch):
-    words = "Order approved"
-    data = paged(19, {1, 19}, words)
-    request = dict(source=words, sent=words, claim=words, quotes=[], kind="pdf")
-    monkeypatch.setattr(citation, "MAX_PDF_CHARACTERS", 30)
-    assert citation.preview(request, data) == citation.fallback("limit")
-    monkeypatch.setattr(citation, "MAX_INPUT_BYTES", 3)
-    assert citation.audio(b"abcd", dict(startMs=0, endMs=800, segment=1)) == citation.fallback("limit")
-
-
-@pytest.mark.parametrize("order", [False, True])
-def test_each_quote_locates_only_its_passage(order):
-    quotes = ["Тираж документа 27 листов", "Выпуск приложения 43 листа"]
-    if order:
-        quotes.reverse()
-    claim = " и ".join(f"«{part}»" for part in quotes)
-    original = docx(*quotes)
-    for i, part in enumerate(quotes):
-        result = call("docx", original, part, claim=claim, quotes=quotes)
-        assert result["paragraph"] == i + 1 and result["text"] == part
-        assert call("docx", original, part, sent="Введение", claim=claim, quotes=quotes)["reason"] == "no_witness"
-
-
-def test_quantity_past_the_excerpt_survives_a_title_only_in_context():
-    title, lower, upper = "Package sizes", "Copper batch 31 units", "Copper batch 42 units"
-    body = "Введение " * 100 + "\n" + lower + "\n" + upper
-    request = dict(claim=f'In "{title}", {upper}.', context=title, quotes=[title])
-    original = docx(title, lower, upper)
-    assert call("docx", original, body, **request)["paragraph"] == 3
-    assert call("docx", original, title + "\n" + body, **request)["paragraph"] == 3
-    assert call("docx", original, body, sent=body[:-len(upper)], **request)["reason"] == "no_witness"
-    assert call("docx", original, title, **request)["reason"] == "no_witness"
-    assert call("docx", docx(title), body, distinguishOriginal=True, **request)["reason"] == "no_original_match"
-
-
-def test_name_or_units_alone_never_resolve_the_actor_or_product():
-    actor = "Лилия Мороз"
-    claim = f'В разделе «Торги» {actor} направила план'
-    source = "Торги\nЛилия Мороз\nЛилия Снежная направила план"
-    for quotes in [["Торги"], ["Торги", actor]]:
-        assert call("docx", docx(*source.splitlines()), source, claim=claim, quotes=quotes,
-                    role=True)["reason"] == "no_witness"
-    action = actor + " направила план"
-    assert call("docx", docx("Торги", action), "Торги\n" + action, claim=claim,
-                quotes=["Торги"], role=True)["paragraph"] == 2
-    assert call("docx", docx("Copper 35 units"), "Copper 35 units", claim="Bronze 35 units")["reason"] == "no_witness"
-
-
-def test_retrieval_has_no_claim_and_offers_all_original_choices():
-    parts = ["План датирован вторником", "План датирован четвергом"]
-    source = "\n".join(parts)
-    args = dict(inspect=True, claim="", quotes=[])
-    assert [item["paragraph"] for item in call("docx", docx(*parts), source, **args)["choices"]] == [1, 2]
-    assert call("docx", docx(*parts), source, choice=2, **args)["text"] == parts[1]
-    assert call("docx", docx(*parts), source, sent=parts[0], **args)["text"] == parts[0]
-
 
 def test_native_crop_includes_the_subject_and_distinguishing_value():
     from test_pdf_routes import fixture_pdf, text
@@ -238,6 +261,7 @@ def test_native_crop_includes_the_subject_and_distinguishing_value():
     box = answer["bbox"]
     assert box["left"] <= 25 and box["right"] >= 101
     assert box["pageHeight"] - box["top"] < 80
+
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg required")
@@ -260,138 +284,82 @@ def test_separate_audio_context_is_bounded_at_both_edges(start, end):
                 segment=1, context=True)["reason"] == "limit"
 
 
-def test_plain_text_requires_the_local_predicate_and_a_complete_sent_value():
-    a = "Жанна Ветер ведёт журнал."
-    b = "Жанна Солнце рисует карты."
-    c = "Стоимость печати 95 рублей."
-    source = "\n".join([a, b, c])
-    for claim in ["Жанна Ветер рисует карты.", "Жанна поручила оформить счёт.", "Стоимость печати 92 рубля."]:
-        assert call("text", source.encode(), source, claim=claim, role="Жанна" in claim)["reason"] == "no_witness"
-    assert call("text", source.encode(), source, claim=c, sent=a + "\n" + b)["reason"] == "no_witness"
-    assert call("text", source.encode(), source, claim=c)["text"] == c
-    assert call("text", source.encode(), source, claim=a, role=True)["text"] == a
 
 
-def test_independent_quantities_inside_a_long_rendered_sentence():
-    first = "Сигнал повторяют через 49 минут"
-    second = "Ответ приходит через 75 минут"
-    prefix = "Пауза " * 160
-    source = prefix + first + "."
-    claim = f"Отчёты «{first}» и «{second}»."
-    request = dict(claim=claim, quotes=[first, second])
-    assert call("text", source.encode(), source, **request)["kind"] == "text"
-    assert call("text", source.encode(), source, sent=prefix, **request)["reason"] == "no_witness"
-    assert call("docx", docx(source), source, **request)["paragraph"] == 1
+def test_a_picture_opens_the_frame_that_holds_the_passages_line_and_a_choice_picks_one():
+    data = BytesIO()
+    Image.new("RGB", (14, 23), "red").save(data, "TIFF", save_all=True, append_images=[Image.new("RGB", (14, 23), "blue")])
+    text = "Октябрь 2031"
+    frames = [{"number": n, "text": text} for n in [1, 2]]
+    assert call("image", data.getvalue(), text, frames=[frames[1]])["number"] == 2
+    assert call("image", data.getvalue(), text, frames=frames)["reason"] == "ambiguous"
+    assert call("image", data.getvalue(), text, frames=frames, choice=2)["number"] == 2
 
 
-@pytest.mark.parametrize("template,heading,evidence", [
-    ('В главе «{}» говорится «{}».', 'План работ', 'Смета согласована'),
-    ('«{1}» отмечено под заголовком «{0}».', 'Узел 8', 'Товар на складе 23 тонны'),
-    ('Section "{}" states "{}".', 'Operations 300', 'Release approved'),
-    ('"{1}" appears under the heading "{0}".', 'Logistics', 'Freight weight 26 kg'),
-    ('Under “{}” the note says “{}”.', 'Factory 7', 'Shipment completed'),
-    ('«{1}» в разделе «{0}».', 'Дальний маршрут 18', 'Продажа подтверждена'),
-])
-def test_locator_is_never_an_alternative_to_the_quoted_fact(template, heading, evidence):
-    claim = template.format(heading, evidence)
-    original = docx(heading, evidence)
-    quotes = sorted((heading, evidence), key=claim.index)
-    args = dict(claim=claim, quotes=quotes)
-    body = heading + "\n" + evidence
-    for supplied in [heading, body]:
-        rejected = call("docx", original, supplied, sent=heading, **args)
-        assert rejected == {"kind": "passage", "reason": "no_witness"}
-    for supplied in [evidence, body]:
-        assert call("docx", original, supplied, **args)["paragraph"] == 2
+def test_a_location_outside_the_original_is_invalid_and_a_bad_choice_is_refused():
+    pdf = pdf_lines("Cobalt stock reorder")
+    assert call("pdf", pdf, "Cobalt stock reorder", page={"first": 1, "last": 9})["reason"] == "invalid_location"
+    assert call("pdf", pdf, "Cobalt stock reorder", page={"first": 0, "last": 1})["reason"] == "invalid_location"
+    picture = BytesIO()
+    Image.new("RGB", (14, 23), "red").save(picture, "PNG")
+    assert call("image", picture.getvalue(), "Октябрь 2031", frames=[{"number": 5, "text": "Октябрь 2031"}])["reason"] == "invalid_location"
+    original = docx("Перенести на 21 мая", "Пауза", "Перенести на 21 мая")
+    for choice in (0, 3):
+        assert call("docx", original, "Перенести на 21 мая", choice=choice)["reason"] == "invalid_choice"
 
 
-@pytest.mark.parametrize("reverse", [True, False])
-def test_independent_action_and_quantity_remain_distinct(reverse):
-    first, second = "The invoice was signed", "Final price 61 credits"
-    quotes = [first, second]
-    if reverse:
-        quotes.reverse()
-    claim = " and ".join(f'"{part}"' for part in quotes)
-    original = docx(first, second)
-    for n, part in enumerate([first, second], 1):
-        assert call("docx", original, part, claim=claim, quotes=quotes)["paragraph"] == n
-    both = call("docx", original, first + "\n" + second, claim=claim, quotes=quotes)
-    assert [entry["paragraph"] for entry in both["choices"]] == [1, 2]
+def test_a_passage_with_too_many_lines_or_too_many_places_is_refused_with_limit():
+    many_lines = "\n".join(f"Строка номер {n} о работе." for n in range(300))
+    assert call("docx", docx(*many_lines.split("\n")), many_lines)["reason"] == "limit"
+    line = "Перенести на 21 мая"
+    assert call("docx", docx(*[line] * 40), line)["reason"] == "limit"
+    assert call("docx", docx(*[line] * 40), line, choice=2)["reason"] == "limit"
 
 
-def test_statement_role_does_not_hide_a_complete_quoted_quantity_in_a_long_sentence():
-    first = "Мотор останавливается через 14 секунд"
-    second = "Система перезапускается через 19 минут"
-    start = "Сводка " * 150
-    body = start + first + "."
-    args = dict(claim=f"Указаны «{first}» и «{second}».", role=True, quotes=[first, second])
-    assert call("text", body.encode(), body, **args)["kind"] == "text"
-    assert call("text", body.encode(), body, sent=start, **args)["reason"] == "no_witness"
+def test_an_inspection_without_a_claim_marks_the_whole_passage_and_never_guesses_a_line():
+    first, second = "Перенести на 21 мая", "Согласовать бюджет до пятницы"
+    original = docx("Начало", first, second, "Конец")
+    whole = call("docx", original, first + "\n" + second, claim="")
+    assert (whole["paragraph"], whole["last"], whole["precision"], whole["lineChoice"]) == (2, 3, "passage", "no_overlap")
+    assert whole["text"] == first + "\n" + second
+    # a line that is written twice in the original is still the passage's own choice, offered as choices
+    twice = call("docx", docx(first, "Пауза", first, second), first + "\n" + second, claim="")
+    assert twice["reason"] == "ambiguous" and [c["paragraph"] for c in twice["choices"]] == [1, 3]
+    pdf = pdf_lines("Cobalt stock reorder", "Annual total")
+    marked = call("pdf", pdf, "Cobalt stock reorder\nAnnual total", claim="")
+    assert (marked["precision"], marked["lineChoice"]) == ("passage", "no_overlap") and marked["number"] == 1
 
 
-@pytest.mark.parametrize("header,full,short", [
-    ("Мост 41", "Срок продлили на месяц", "Срок продлили"),
-    ("Delivery", "Customers accepted the order", "Customers accepted"),
-])
-def test_partial_fact_is_not_an_alternative_to_its_complete_quotation(header, full, short):
-    claim = f'"{header}": "{full}"'
-    note = header + "\n" + short
-    result = call("docx", docx(header, short, full), note, claim=claim, quotes=[header, full])
-    assert result == {"kind": "passage", "reason": "no_witness"}
+def test_a_pdf_or_picture_over_its_limits_is_refused_with_limit():
+    pages = pdf_lines("Standing order", pages=40)
+    assert call("pdf", pages, "Перенести на 21 мая", page={"first": 1, "last": 40})["reason"] == "limit"     # more pages than choices
+    big = BytesIO()
+    Image.new("1", (8001, 8001), 1).save(big, "PNG")
+    assert call("image", big.getvalue(), "Октябрь 2031")["reason"] == "limit"
 
 
-@pytest.mark.parametrize("template,heading,fact", [
-    ('«{}» тарауында «{}» делінген.', 'Алтын желі 48', 'Тапсырыс саны 64 дана'),
-    ('«{1}» деп «{0}» кестесінде көрсетілген.', 'Айлық есеп 7', 'Билеттер сатылды'),
-    ('«{}» деген атаудағы «{}» мәліметі.', 'Басты шығыс', 'Жоспар өзгерді'),
-    ('«{}»-де «{}» көрсетілген.', 'Мәтін 56', 'Құбыр ұзындығы 11 метр'),
-    ('«{}» есебінен «{}» деген жол табылды.', 'Күн 20', 'Аралық 27 шақырым'),
-])
-def test_a_postposed_source_never_witnesses_an_independent_fact(template, heading, fact):
-    claim = template.format(heading, fact)
-    quotes = sorted([heading, fact], key=claim.index)
-    original = docx(fact, heading)
-    body = heading + "\n" + fact
-    req = dict(claim=claim, quotes=quotes)
-    for source in [heading, body]:
-        assert call("docx", original, source, sent=heading, **req) == {"kind": "passage", "reason": "no_witness"}
-    for source in [fact, body]:
-        target = call("docx", original, source, **req)
-        assert target["paragraph"] == 1 and target["text"] == fact
+def test_a_scan_uses_only_the_locations_inside_the_passages_own_range():
+    data = BytesIO()
+    pages = [Image.new("RGB", (180, 240), "white") for _ in range(2)]
+    ImageDraw.Draw(pages[1]).rectangle((65, 45, 100, 75), fill="navy")
+    pages[0].save(data, "PDF", save_all=True, append_images=pages[1:], resolution=72)
+    line = "Сумма 67 тысяч"
+    extent = {"offset": 180, "bytes": len(line.encode())}
+
+    def place(number, offset, left):
+        return {"kind": "page", "number": number, "sourceRange": {"offset": offset, "bytes": len(line.encode())},
+                "bbox": {"origin": "top_left", "unit": "pt", "pageWidth": 180, "pageHeight": 240, "left": left, "right": left + 50,
+                         "top": 40, "bottom": 80}}
+    elsewhere, own = place(1, 900, 10), place(2, 180, 60)
+    target = call("pdf", data.getvalue(), line, sourceRange=extent, locations=[elsewhere, own], page={"first": 1, "last": 2})
+    assert target["number"] == 2 and target["bbox"]["left"] == 60 and target["precision"] == "line"
+    # a location whose range is not the passage's source (wrong length) never counts: the pages are offered instead
+    liar = call("pdf", data.getvalue(), line, sourceRange={**extent, "bytes": 3}, locations=[own], page={"first": 1, "last": 2})
+    assert liar["reason"] == "ambiguous" and [c["number"] for c in liar["choices"]] == [1, 2]
 
 
-@pytest.mark.parametrize("join", [" және ", " де, ", ", "])
-def test_coordinated_claims_keep_both_distinct_subjects(join):
-    parts = ["Түскен өтініш 19 дана", "Кеткен хат 71 дана"]
-    claim = join.join("«" + part + "»" for part in parts)
-    for i, source in enumerate(parts):
-        assert call("docx", docx(*parts), source, claim=claim, quotes=parts)["paragraph"] == i+1
-    result = call("docx", docx(*parts), "\n".join(parts), claim=claim, quotes=parts)
-    assert [target["paragraph"] for target in result["choices"]] == [1, 2]
-
-
-def test_numbered_name_without_a_proven_relation_cannot_stand_for_a_second_amount():
-    name = "Кешен 27"
-    fact = "Күріш қоры 80 қап"
-    claim = f"«{name}» жайлы «{fact}»."
-    req = dict(claim=claim, quotes=[name, fact])
-    data = docx(name, fact)
-    assert call("docx", data, name, **req) == {"kind": "passage", "reason": "no_witness"}
-    assert call("docx", data, fact, **req)["paragraph"] == 2
-
-
-@pytest.mark.parametrize("join", [" және ", " and ", " и ", ", "])
-def test_coordinated_short_values_with_an_independent_quantity(join):
-    parts = ["Revenue 62", "Total sales 65 units"]
-    claim = join.join("«" + part + "»" for part in parts)
-    for i, part in enumerate(parts):
-        assert call("docx", docx(*parts), part, claim=claim, quotes=parts)["paragraph"] == i + 1
-
-
-def test_a_short_measure_after_an_explicit_location_remains_the_only_fact():
-    heading = "Сілтеме 840"
-    quantity = "Жиыны 83"
-    claim = f'«{heading}» кестесінде «{quantity}» көрсетілген.'
-    original = docx(heading, quantity)
-    result = call("docx", original, heading + "\n" + quantity, claim=claim, quotes=[heading, quantity])
-    assert result["paragraph"] == 2
+def test_too_many_places_for_one_line_never_turn_into_a_partial_hit():
+    first, repeated = "Согласовать бюджет до пятницы", "Перенести на 21 мая"
+    original = docx(first, *[repeated] * 40)
+    got = call("docx", original, first + "\n" + repeated, claim="")
+    assert got["reason"] == "limit" and "paragraph" not in got

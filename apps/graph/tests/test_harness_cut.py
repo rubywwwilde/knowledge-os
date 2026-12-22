@@ -299,7 +299,7 @@ def test_ix_the_prompts_hold_the_parts_rule_and_the_16384_sentence_and_no_6000(r
                  "first delete every answer file you wrote before", "One model reply is at most 16,384 tokens; a file of 40 items fits in one."):
         assert must in text, must
     assert "6,000" not in text and "6000" not in text and not __import__("re").findall(r"\{[A-Z_]+\}", text)
-    assert ("PREVIOUS.json holds 120 items; when it holds more than 40" in text) == review
+    assert ("which holds 120 items, in parts as above" in text) == review and ("Write only the changes" in text) == review
     assert ("answer_cut (the earlier pass was cut" in text and "part_invalid (one of its part files" in text) == review
     assert text.index("answer.part1.json") < text.index("in parts as above") if review else True
 

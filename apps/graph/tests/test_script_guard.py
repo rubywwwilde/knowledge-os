@@ -240,7 +240,8 @@ def test_the_picked_objects_type_decides_so_a_person_subtype_is_guarded(tmp_path
 
 # ---- the note runs ------------------------------------------------------------------------------------------------------------
 
-BODY_B = "Встреча.\n\nКлиент Erlan Satpaev пришёл.\n\nБухгалтер Ерлан Сатбаев и Асель Кенжебаева были тут."
+BODY_B = ("Встреча.\n\nКлиент Erlan Satpaev пришёл.\n\nБухгалтер Ерлан Сатбаев и Асель Кенжебаева были тут.\n\n"
+          "Yerlan Satbaev, Yerlan Satbayev, E. Satbaev, Asel Kenjebaeva, Asel Kenzhebayeva — так их пишут в письмах.")
 Q_SAT, Q_ASEL = "Ерлан Сатбаев", "Асель Кенжебаева"
 B_ITEMS = [obj("a", "person", "Ерлан Сатбаев", Q_SAT, aliases=["Erlan Satpaev", "Yerlan Satbaev", "Yerlan Satbayev", "E. Satbaev"]),
            obj("b", "person", "Асель Кенжебаева", Q_ASEL, aliases=["Asel Kenjebaeva", "Asel Kenzhebayeva"])]
@@ -274,7 +275,7 @@ def test_ac18_i_the_single_run_refuses_the_cross_script_alias_keeps_the_others_a
     assert "aliases_script_refused=0" not in line(err, "MATCHES_DECIDED")
     run_mod.complete_handoff(p, outcome, env.enter([outcome.batch], run=outcome.run))
     assert "aliases_script_refused=1" in line(err + capsys.readouterr().err, "NOTE_RUN_FINISHED")
-    assert outcome.draft["extractor_version"] == "2.12"
+    assert outcome.draft["extractor_version"] == "2.14"
 
 
 def test_ac19_the_staged_run_gives_the_same_decisions(tmp_path, capsys):
@@ -288,7 +289,7 @@ def test_ac19_the_staged_run_gives_the_same_decisions(tmp_path, capsys):
     by = {i["id"]: i for i in outcome.draft["items"] if i["kind"] == "object"}
     assert by["a"]["alias_refused"] == [{"form": "Erlan Satpaev", "reason": "script_mismatch"}]
     assert aliases_of(env.store, "Ерлан Сатбаев") == ["Yerlan Satbaev", "Yerlan Satbayev", "E. Satbaev"]
-    assert "aliases_script_refused=1" in line(err, "MATCHES_DECIDED") and outcome.draft["extractor_version"] == "3.12"
+    assert "aliases_script_refused=1" in line(err, "MATCHES_DECIDED") and outcome.draft["extractor_version"] == "3.14"
     staged_hand_off(env, p, outcome)
 
 

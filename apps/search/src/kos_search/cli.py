@@ -36,7 +36,6 @@ def configure_jobs(index, env, models=None) -> tuple:
     from kos_search.embed import VectorEngine, stay_offline
     from kos_search.jobs import CloudJob, Secret, parse_job
     from kos_search.models import UNLOADABLE, Models
-    from kos_search.answer import parse_route_job
     from kos_search.rerank import Reranker
 
     flags = stay_offline()
@@ -86,14 +85,6 @@ def configure_jobs(index, env, models=None) -> tuple:
             return "not_configured"
         return kind
 
-    def route_word() -> str:
-        """The router's state in the words of `word`: `configured`, `not_configured`, `refused` (any other refusal), `malformed_job`,
-        `model_config_unloadable`."""
-        if not models.loadable:
-            return UNLOADABLE
-        kind, value = parse_route_job(models.route_description())
-        return word(kind, value)
-
     def origin(job, answer) -> str:
         if job is None:
             return "none"
@@ -108,7 +99,7 @@ def configure_jobs(index, env, models=None) -> tuple:
 
     log.event(9, "jobs", "JOBS_CONFIGURED", operation_id=log.new_operation_id(),
               models_config="given" if models.given else "absent", embed=word(embed_kind, embed_job),
-              rerank=word(rerank_kind, rerank_job), router=route_word(), embed_origin=origin(embed, answers["embed"]),
+              rerank=word(rerank_kind, rerank_job), embed_origin=origin(embed, answers["embed"]),
               rerank_origin=origin(rerank, answers["rerank"]),
               embed_provider=embed.provider if embed else "-", embed_model=embed.model or "-" if embed else "-",
               embed_locality=embed.locality if embed else "-",

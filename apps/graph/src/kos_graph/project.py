@@ -8,6 +8,11 @@ from kos_graph import log, rules
 from kos_graph.session import Session, lake_key, payload, property_values, to_date
 
 
+def _date_class(S: Session, relation: str) -> bool:
+    c = S.reg.classes.get(relation)
+    return bool(c and c.value_kind == "dates")
+
+
 def load_group(S: Session, subject: str, relation: str, include_pending: bool = False, remade=frozenset()):
     """(active assertions, withdrawn rows) of one (subject, class)."""
     rows = S.store.q("SELECT * FROM asrt_assertions WHERE lake_marker=? AND subject_id=? AND relation_key=?"
@@ -18,7 +23,8 @@ def load_group(S: Session, subject: str, relation: str, include_pending: bool = 
             withdrawn.append(r)
             continue
         active.append(rules.A(r["key"], (r["value_kind"], r["value"]), to_date(r["valid_from"]), to_date(r["valid_to"]),
-                              r["time_kind"], to_date(r["reference_date"]), r["entry_order"], r["status"], {"row": r}))
+                              r["time_kind"], to_date(r["reference_date"]), r["entry_order"], r["status"], {"row": r},
+                              date_class=_date_class(S, relation)))
     return active, withdrawn
 
 

@@ -107,6 +107,64 @@ def spelling_variant(a: str, b: str) -> bool:
     return False
 
 
+# ---- word keys (SPEC-326 B1): a language-independent key for a word, and the prefix match of two keys
+
+WORD_PREFIX_MIN = 4          # letters two keys must share at their start
+PREFIX_SHORT_TAIL = 1        # letters the shorter key may have after the shared start
+PREFIX_LONG_TAIL_AT_MIN = 1  # letters the longer key may have after it when the shared start is exactly WORD_PREFIX_MIN
+PREFIX_LONG_TAIL = 3         # ... when the shared start is longer
+
+
+def word_key(word: str) -> str:
+    """NFC, case folding, then every combining mark (category `Mn`) removed (NFD, drop, NFC). No word list, no language rule."""
+    folded = unicodedata.normalize("NFC", word).casefold()
+    bare = "".join(ch for ch in unicodedata.normalize("NFD", folded) if unicodedata.category(ch) != "Mn")
+    return unicodedata.normalize("NFC", bare)
+
+
+def shared_start(a: str, b: str) -> int:
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def prefix_match(a: str, b: str, *, minimum: int = WORD_PREFIX_MIN, short_tail: int = PREFIX_SHORT_TAIL,
+                 long_tail_at_min: int = PREFIX_LONG_TAIL_AT_MIN, long_tail: int = PREFIX_LONG_TAIL) -> bool:
+    """Whether two word keys, not equal, match by prefix: they share a start of `c >= minimum` letters, the shorter has at most
+    `short_tail` letters after it, the longer at most `long_tail_at_min` when `c == minimum` and `long_tail` when `c > minimum`."""
+    if a == b:
+        return False
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    c = shared_start(short, long_)
+    if c < minimum or not (short[:c].isalpha()):
+        return False
+    return (len(short) - c <= short_tail
+            and len(long_) - c <= (long_tail_at_min if c == minimum else long_tail))
+
+
+def word_keys(text: str) -> list:
+    """The word keys of the words of a text, in order."""
+    return [word_key(w) for w in normalise(text).split(" ") if w]
+
+
+def names_form(text: str, form: str) -> bool:
+    """SPEC-326 B1: whether a text names a form (a name or an alias): the matched words `s` of the form's `k` words satisfy
+    `s >= min(k, 2)` and `s / k >= 0.6`, a form word being matched by an equal word key of the text or by a prefix match."""
+    mine = list(dict.fromkeys(word_keys(form)))
+    theirs = set(word_keys(text))
+    if not mine or not theirs:
+        return False
+    s = sum(1 for word in mine if word in theirs or any(prefix_match(word, other) for other in theirs))
+    return s >= min(len(mine), 2) and s / len(mine) >= 0.6
+
+
+def names_any(text: str, forms) -> bool:
+    return any(names_form(text, form) for form in forms if form)
+
+
 # ---- stems (SPEC-069, amendment 21)
 
 _RU_SUFFIXES = ("ться тся ать ять ить еть ала али ало ила или ыла ыли ами ями ого его ому ему ыми ими ая яя ое ее ую юю ой ей "
@@ -147,3 +205,19 @@ _SENTENCE = re.compile(r"[^.!?\n]+")
 def sentences(text: str) -> list:
     """The sentences of the eligible text: split at `.`, `!`, `?` and line ends."""
     return [m.group(0).strip() for m in _SENTENCE.finditer(text) if m.group(0).strip()]
+
+
+def alias_in_note(form: str, folded_text: str) -> bool:
+    """Whether `form` occurs in the note as a whole word (folded text, SPEC-326 B1): letters or digits on neither side."""
+    needle = unicodedata.normalize("NFC", form).casefold().strip()
+    if not needle:
+        return False
+    start = folded_text.find(needle)
+    while start >= 0:
+        end = start + len(needle)
+        before = folded_text[start - 1] if start else " "
+        after = folded_text[end] if end < len(folded_text) else " "
+        if not before.isalnum() and not after.isalnum():
+            return True
+        start = folded_text.find(needle, start + 1)
+    return False

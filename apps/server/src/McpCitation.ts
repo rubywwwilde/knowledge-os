@@ -15,7 +15,9 @@ export const ReadCitationTool = Layer.effectDiscard(Effect.gen(function*() {
         "Use answer.passages[].sourceReference to inspect retrieved material after rejection, without a claim. " +
         "Use preview.contextReference for up to one second of surrounding audio on each side of the same segment. " +
         "transcriptStartMs and transcriptEndMs describe the transcript, startMs and endMs the playback. Speech may extend beyond it. " +
-        "A JSON text item gives the location or fallback. An image frame, PDF crop or speech clip follows as image or audio. " +
+        "A JSON text item gives the location or fallback. preview.precision says how exactly the place is marked: line (the cited line), " +
+        "passage (the lines of the passage together, because the statement did not single one out) or page (the page opens, nothing is marked). " +
+        "An image frame, PDF crop or speech clip follows as image or audio. " +
         "Only when choices are offered, repeat with the one-based choice. Request a fresh answer if unavailable.",
       inputSchema: Schema.toJsonSchemaDocument(CitationInput, { onExcessProperty: "error" }).schema as McpSchema.ToolJson,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }

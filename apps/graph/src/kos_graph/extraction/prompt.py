@@ -23,7 +23,8 @@ TASKS_WHAT = (
 TASKS_LINK = (
     "Every Task item has an assigned_to link to its doer, K-0000 for the owner's own to-do or promise, and the quote of that link shows "
     "who is tasked: it names the doer, or it is the doer's own words in a chat or words said to him there, or, for K-0000, the owner's "
-    "own words or his to-do list.")
+    "own words or his to-do list. A Task also has a part_of link to the project the note places it in, and an about link to a product it "
+    "concerns, each with the quote that shows it; give `context_quote` when the heading or an earlier line names the project.")
 TASKS = TASKS_WHAT + " " + TASKS_LINK
 
 # SPEC-103 part D(d): what deserves a new type; inserted after the paragraph that offers a type proposal in the single, roots and Harness prompts.
@@ -51,6 +52,32 @@ def _before(text: str, start: str, add: str) -> str:
     blocks, at = _paragraph_at(text, start)
     return "\n\n".join([*blocks[:at], add, *blocks[at:]])
 
+
+# SPEC-326 B3 to B5: what the model reads and says of a link, a value or a date in the same call; code checks only what holds in any language.
+MODALITY_SENTENCE = (
+    "Give an optional field only when it applies; never write one as null or empty, leave it out. `modality`, only when it is not "
+    "asserted, is the stance: asserted (the note states it as fact in its own voice), reported (an account or the words of a person other "
+    "than the note's author, attributed to that person), proposed (offered or suggested, not yet agreed), decided (agreed, approved or "
+    "decided by those who can decide it), hypothesis (an assumption, estimate, forecast or opinion that someone offers as such), uncertain "
+    "(the note itself says it is unsure or unconfirmed), conditional (holds only if a condition the quote states is met), negated (the "
+    "note says it does not hold, or that it was refused or cancelled). `aspect`, only when it holds: planned (the act lies ahead of the "
+    "note: it was promised, assigned, asked, scheduled or intended, or it is a deadline) or completed (the note says the act took place, "
+    "attendance at a meeting held included); leave it out for a lasting state, a role, a membership, or an item with no place in time. "
+    "`speaker`, only when the item has one, is the person or body that says it when it is a report, a quotation, a proposal or a decision: "
+    "give the `id` of its object item (or the label of a known object), or its name as the note writes it.")
+LINK_EXTRA = (
+    "For assigned_to, participant_of and member_of, and only for these links, also give `doer_text`: the exact words of the quote that "
+    "name the doer. A link gives `context_quote` only when an exact earlier passage of the note, such as a heading, names an end the quote "
+    "leaves out.")
+DATE_EXTRA = (
+    "Give `reading` only when `as_written` holds a word or holds no digit: {\"year\": number or null, \"month\": number or null, "
+    "\"day\": number or null}, what the date as written stands for, with a year only when the text writes it; every number of "
+    "`as_written` must be one of the numbers of `reading`. Only when the note moves a value to another date, give the new value with "
+    "`change`: \"moved\" and `previous_as_written`, the old date exactly as written; when it gives two values with no stated move, give "
+    "both and order neither.")
+ALIAS_SENTENCE = (
+    "`aliases` also holds every inflected or spelled-out form of the name that the note itself writes (a form with a case ending, a "
+    "short form), each exactly as the note writes it.")
 
 # The slot, filled by product decision 333 (variant t1; product decision 333): the measurement's t1 prompt verbatim, its block of
 # known objects replaced by the candidate block, with one paragraph for `value` items and the recorded meeting `M-REC`.
@@ -83,12 +110,12 @@ A script read these without a model; they may be incomplete or wrong. Check them
 {"items": [ ... ]} where each item has a unique `id` within this answer and one `kind`:
 
 - `object`: {"id","kind":"object","type","name","aliases":[...],"match","quote"}. `name` and `aliases` as below. For a person, give "given": the word of the name that is the given (first) name, whatever the word order.
-- `link`: {"id","kind":"link","type","from","to","quote"}. `from` and `to` are the `id` of an object item of this answer or a known ID such as K-0000.
-- `date`: {"id","kind":"date","about","as_written","date_kind","quote"}. `about` is the `id` of an object item. `as_written` is the date or time exactly as the text writes it, for example "26 ноября" or "до 14-го"; never convert it to another form. `date_kind` is one of "starts", "ends", "holds at". A deadline, the date by which a task is to be done ("до 14-го", "tomorrow" in a to-do), is never a date item: give it as a value item of class Due date.
+- `link`: {"id","kind":"link","type","from","to","quote"}, with the optional fields below. `from` and `to` are the `id` of an object item of this answer or a known ID such as K-0000. {{LINK_EXTRA}} {{MODALITY}}
+- `date`: {"id","kind":"date","about","as_written","date_kind","quote"}, with the optional fields below. `about` is the `id` of an object item. `as_written` is the date or time exactly as the text writes it, for example "26 ноября" or "до 14-го"; never convert it to another form. {{DATE_EXTRA}} {{MODALITY}} `date_kind` is one of "starts", "ends", "holds at". A deadline, the date by which a task is to be done ("до 14-го", "tomorrow" in a to-do), is never a date item: give it as a value item of class Due date.
 - `type_proposal`: {"id","kind":"type_proposal","parent","name","definition","quote"}.
-- `value`: {"id","kind":"value","about","class","value","quote"}. `about` is the `id` of an object item, a known label such as K-0000, or M-REC. `class` is one of the value classes listed above. `value` is, for a class with members (State), the name of one of its members exactly as listed; for Due date the date exactly as the text writes it; for Role the words as written.
+- `value`: {"id","kind":"value","about","class","value","quote"}, with the optional fields below. `about` is the `id` of an object item, a known label such as K-0000, or M-REC. `class` is one of the value classes listed above. `value` is, for a class with members (State), the name of one of its members exactly as listed; for Due date the date exactly as the text writes it; for Role the words as written. For a Due date, `reading`, `change` and `previous_as_written` as for a date (only when they apply). {{MODALITY}}
 
-Names. `name` is the name the note gives the object, in the note's own words, the fullest one when it gives several. A task is named by its action, in the note's own language and words, as an infinitive or a verbal noun ("показать архитектуру Hermes", "send the venue contract to Mira"), without its doer and without the words of the promise or request; the doer is given only as an assigned_to link. When the passage names the object only by a common word that would fit any object of its kind, build the name from the words of the note that tell which one, its title and headings included: a note titled "Acme — memo" that speaks of "the deal" gives the name "Acme deal". A word may be put in its dictionary form; add no word the note does not hold. `aliases` are other names of this same object that the note writes: never the name of another object, and never a common word alone.
+Names. `name` is the name the note gives the object, in the note's own words, the fullest one when it gives several. A task is named by its action, in the note's own language and words, as an infinitive or a verbal noun ("показать архитектуру Hermes", "send the venue contract to Mira"), without its doer and without the words of the promise or request; the doer is given only as an assigned_to link. When the passage names the object only by a common word that would fit any object of its kind, build the name from the words of the note that tell which one, its title and headings included: a note titled "Acme — memo" that speaks of "the deal" gives the name "Acme deal". A word may be put in its dictionary form; add no word the note does not hold. `aliases` are other names of this same object that the note writes: never the name of another object, and never a common word alone. {{ALIAS}}
 
 The note's subject. When the note's title (the `Title` hint above, usually also the note's first heading) names a thing the note is about, that thing is an object of this note: give it once, named as the title names it without the words that only say what kind of note this is, and quote the heading or another passage of the note text that names it. When that thing is the meeting this note records (M-REC below), its item is that meeting's, with `"match": "M-REC"`, not a second object. A note titled "Acme website — journal" gives the object "Acme website". A title that names only the kind of note or a date gives no object.
 
@@ -194,7 +221,7 @@ A script read these without a model; they may be incomplete or wrong. Check them
 - `object`: {"id","kind":"object","type","name","aliases":[...],"match","quote"}. `name` and `aliases` as below. For a person, give "given": the word of the name that is the given (first) name, whatever the word order.
 - `type_proposal`: {"id","kind":"type_proposal","level":"root","name","definition","quote"}.
 
-Names. `name` is the name the note gives the object, in the note's own words, the fullest one when it gives several. A task is named by its action, in the note's own language and words, as an infinitive or a verbal noun ("показать архитектуру Hermes", "send the venue contract to Mira"), without its doer and without the words of the promise or request; the doer is given only as an assigned_to link. When the passage names the object only by a common word that would fit any object of its kind, build the name from the words of the note that tell which one, its title and headings included: a note titled "Acme — memo" that speaks of "the deal" gives the name "Acme deal". A word may be put in its dictionary form; add no word the note does not hold. `aliases` are other names of this same object that the note writes: never the name of another object, and never a common word alone.
+Names. `name` is the name the note gives the object, in the note's own words, the fullest one when it gives several. A task is named by its action, in the note's own language and words, as an infinitive or a verbal noun ("показать архитектуру Hermes", "send the venue contract to Mira"), without its doer and without the words of the promise or request; the doer is given only as an assigned_to link. When the passage names the object only by a common word that would fit any object of its kind, build the name from the words of the note that tell which one, its title and headings included: a note titled "Acme — memo" that speaks of "the deal" gives the name "Acme deal". A word may be put in its dictionary form; add no word the note does not hold. `aliases` are other names of this same object that the note writes: never the name of another object, and never a common word alone. {{ALIAS}}
 
 The note's subject. When the note's title (the `Title` hint above, usually also the note's first heading) names a thing the note is about, that thing is an object of this note: give it once, named as the title names it without the words that only say what kind of note this is, and quote the heading or another passage of the note text that names it. When that thing is the meeting this note records (M-REC below), its item is that meeting's, with `"match": "M-REC"`, not a second object. A note titled "Acme website — journal" gives the object "Acme website". A title that names only the kind of note or a date gives no object.
 
@@ -275,9 +302,9 @@ A link goes from an object of a type left of the arrow to an object of a type ri
 
 {"items": [ ... ]} where each item has a unique `id` within this answer, different from every label above, and one `kind`:
 
-- `link`: {"id","kind":"link","type","from","to","quote"}. `from` and `to` are labels from the list above. `type` is the name of a link type above, a link type proposed earlier written exactly, or the `id` of a `type_proposal` item of this answer.
-- `value`: {"id","kind":"value","about","class","value","quote"}. `about` is a label from the list above. `class` is one of the value classes above. `value` is, for a class with members (State), the name of one of its members exactly as listed; for Due date the date exactly as the text writes it; for Role the words as written.
-- `date`: {"id","kind":"date","about","as_written","date_kind","quote"}. `about` is the `id` of a `link` or `value` item of this answer, or a label from the list above. `as_written` is the date or time exactly as the text writes it, for example "26 ноября" or "до 14-го"; never convert it to another form. `date_kind` is one of "starts", "ends", "holds at". A deadline, the date by which a task is to be done ("до 14-го", "tomorrow" in a to-do), is never a date item: give it as a value item of class Due date.
+- `link`: {"id","kind":"link","type","from","to","quote","modality","speaker","doer_text","context_quote"}. {{LINK_EXTRA}} {{MODALITY}} `from` and `to` are labels from the list above. `type` is the name of a link type above, a link type proposed earlier written exactly, or the `id` of a `type_proposal` item of this answer.
+- `value`: {"id","kind":"value","about","class","value","quote","modality","speaker","change","previous_as_written"}. {{MODALITY}} For a Due date, `reading`, `change` and `previous_as_written` as for a date. `about` is a label from the list above. `class` is one of the value classes above. `value` is, for a class with members (State), the name of one of its members exactly as listed; for Due date the date exactly as the text writes it; for Role the words as written.
+- `date`: {"id","kind":"date","about","as_written","reading","date_kind","modality","speaker","quote"}. {{DATE_EXTRA}} {{MODALITY}} `about` is the `id` of a `link` or `value` item of this answer, or a label from the list above. `as_written` is the date or time exactly as the text writes it, for example "26 ноября" or "до 14-го"; never convert it to another form. `date_kind` is one of "starts", "ends", "holds at". A deadline, the date by which a task is to be done ("до 14-го", "tomorrow" in a to-do), is never a date item: give it as a value item of class Due date.
 - `type_proposal`: {"id","kind":"type_proposal","level":"link","name","definition","quote"}, for a way two objects are linked that neither the link types above nor the link types proposed earlier name. `name` is a short phrase and `definition` is one sentence. Never propose a link type listed under "Do not propose".
 
 Every item has a `quote`: one short passage copied letter for letter from the note text below that supports the item (no more than 25 words, no changes, no "…"). Extract only what the text states. Do not use the front matter.
@@ -308,8 +335,8 @@ For each object of a new type that you find, give `"match"` the label of a known
 {"items": [ ... ]} where each item has a unique `id` within this answer, different from every label above, and one `kind`:
 
 - `object`: {"id","kind":"object","type","name","aliases":[...],"match","quote"}. `type` is one of the new object types above; `name` as written in the note.
-- `link`: {"id","kind":"link","type","from","to","quote"}. `type` is one of the link types above; `from` and `to` are the `id` of an object item of this answer or a label from the list above.
-- `date`: {"id","kind":"date","about","as_written","date_kind","quote"}. `about` is the `id` of a `link` item of this answer. `as_written` is the date or time exactly as the text writes it; never convert it to another form. `date_kind` is one of "starts", "ends", "holds at". A deadline, the date by which a task is to be done, is never a date item: leave it out.
+- `link`: {"id","kind":"link","type","from","to","quote","modality","speaker","doer_text","context_quote"}. {{LINK_EXTRA}} {{MODALITY}} `type` is one of the link types above; `from` and `to` are the `id` of an object item of this answer or a label from the list above.
+- `date`: {"id","kind":"date","about","as_written","reading","date_kind","modality","speaker","quote"}. {{DATE_EXTRA}} {{MODALITY}} `about` is the `id` of a `link` item of this answer. `as_written` is the date or time exactly as the text writes it; never convert it to another form. `date_kind` is one of "starts", "ends", "holds at". A deadline, the date by which a task is to be done, is never a date item: leave it out.
 
 Every item has a `quote`: one short passage copied letter for letter from the note text below that supports the item (no more than 25 words, no changes, no "…"). Extract only what the text states. Do not use the front matter.
 
@@ -358,6 +385,15 @@ Three invented examples. A known product "notebook", named before in "students b
 PROMPT = _after(_after(PROMPT, "Names. ", TASKS), "If nothing fits", TYPE_WORTH)
 ROOTS_PROMPT = _after(_after(ROOTS_PROMPT, "Names. ", TASKS_WHAT), "If the note names a thing that matters", TYPE_WORTH)
 LINKS_PROMPT = _before(LINKS_PROMPT, "Every item has a `quote`", TASKS)
+
+
+def _fill_shared(text: str) -> str:
+    """The SPEC-326 sentences, written once, into the prompts that name them (not slot placeholders: they are filled here)."""
+    return (text.replace("{{LINK_EXTRA}}", LINK_EXTRA).replace("{{MODALITY}}", MODALITY_SENTENCE)
+            .replace("{{DATE_EXTRA}}", DATE_EXTRA).replace("{{ALIAS}}", ALIAS_SENTENCE))
+
+
+PROMPT, ROOTS_PROMPT, LINKS_PROMPT, BACKFILL_PROMPT = (_fill_shared(t) for t in (PROMPT, ROOTS_PROMPT, LINKS_PROMPT, BACKFILL_PROMPT))
 
 SYSTEM_LINES = {
     "roots": "You extract objects from one note. Reply with JSON only.",

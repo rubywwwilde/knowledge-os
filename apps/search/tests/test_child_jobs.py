@@ -255,9 +255,10 @@ def test_the_real_serve_with_an_unloadable_module_answers_by_words_with_both_job
             "m.module_path = lambda: pathlib.Path(sys.argv[1]) / 'absent.py'\n"
             "from kos_search.cli import main\nsys.exit(main(['serve', '--index', sys.argv[2], '--port', '0']))")
     env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), "KOS_SEARCH_TOKEN": TOKEN, "PYTHONDONTWRITEBYTECODE": "1",
-           "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "SEARCH_EMBEDDING_MODEL": "/invented/weights"}
-    process = subprocess.Popen([sys.executable, "-c", code, str(tmp_path), str(tmp_path / "idx")], stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, env=env, text=True)
+           "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "SEARCH_EMBEDDING_MODEL": "/invented/weights",
+           "KOS_SEARCH_EXIT_WITH_HOST": "1"}
+    process = subprocess.Popen([sys.executable, "-c", code, str(tmp_path), str(tmp_path / "idx")], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, text=True)
     try:
         url = json.loads(process.stdout.readline())["url"]
         request = urllib.request.Request(url + "/v1/status", headers={"Authorization": f"Bearer {TOKEN}"})

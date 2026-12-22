@@ -20,7 +20,7 @@ from kos_search.models import Models
 from kos_search.normal import check_form, n
 from kos_search.rank import Malformed
 from kos_search.spend import Ledger, today
-from stub import Stub
+from stub import Stub, default_check as stub_check
 from support import content_id, plain_note, stub_models
 from test_child_jobs import key_file, wait_state
 from test_providers import FAST, KEY_NAME
@@ -57,7 +57,7 @@ def statement(text, *cites):
 # -- the check ---------------------------------------------------------------------------------------------------------------
 
 
-def test_the_check_removes_every_unsupported_statement_by_its_reason_and_keeps_the_supported_ones():
+def test_the_check_removes_only_structural_faults_and_marks_the_rest_for_the_meaning_check():
     long_text = "The pool is open. " * 30
     parsed = {"answerable": True, "missing": "", "statements": [
         statement("No citation at all.", ),
@@ -69,10 +69,15 @@ def test_the_check_removes_every_unsupported_statement_by_its_reason_and_keeps_t
         statement('The pool opens at "10:30" on Wednesday.', 1),
         statement('The children bring a towel - the notes say "bring a towel".', 1)]}
     got = check(parsed, PASSAGES, "When is the pool open on Wednesday?")
-    assert [s["text"] for s in got["kept"]] == ['The pool opens at "10:30" on Wednesday.',
+    assert [s["text"] for s in got["kept"]] == ['The pool opens at "11:45" on Wednesday.', long_text,
+                                                'The pool opens at "10:30" on Wednesday.',
                                                 'The children bring a towel - the notes say "bring a towel".']
-    assert got["removed"] == {"uncited": 1, "passage": 2, "quote": 1, "fact": 0, "markup": 1, "long": 1, "meaning": 0}
-    assert got["removedTotal"] == 6
+    # a quotation that is not in the passage, or a number that is not, is a mark, never a removal
+    marks = [s["marks"] for s in got["kept"]]
+    assert "quote_not_verbatim" in marks[0] and "number_not_in_cited" in marks[0]
+    assert marks[2] == [] and marks[3] == []
+    assert got["removed"] == {"uncited": 1, "passage": 2, "fact": 0, "markup": 1, "meaning": 0}
+    assert got["removedTotal"] == 4
     assert (got["state"], got["quotes"], got["quotesFound"]) == ("answered", 3, 2)
 
 
@@ -95,25 +100,33 @@ def test_not_answerable_is_not_found_and_keeps_a_clean_missing_sentence_only():
     parsed = {"answerable": False, "statements": [], "missing": "The notes give no budget."}
     got = check(parsed, PASSAGES, "What is the budget?")
     assert (got["state"], got["missing"], got["kept"]) == ("not_found", "The notes give no budget.", [])
-    for bad in ('It says "x1" here.', "x" * 301, "see [a](b)"):
-        assert check({**parsed, "missing": bad}, PASSAGES, "What is the budget?")["missing"] is None
+    # quotation marks and length are no reason to drop `missing`; only markup is, and the meaning check judges the rest
+    for fine in ('It says "x1" here.', "x" * 301, "Es steht «x1» dort."):
+        assert check({**parsed, "missing": fine}, PASSAGES, "What is the budget?")["missing"] == fine
+    assert check({**parsed, "missing": "see [a](b)"}, PASSAGES, "What is the budget?")["missing"] is None
 
 
-def test_the_size_limits_count_statements_and_characters_and_entities_are_decoded():
+def test_nothing_is_removed_for_count_or_length_and_the_overflow_is_marked_for_the_web():
     many = {"answerable": True, "missing": "", "statements": [statement(f"Statement number {k} stands.", 1) for k in range(10)]}
     got = check(many, PASSAGES, "How many statements?")
-    assert len(got["kept"]) == 8 and got["removed"]["long"] == 2
+    assert len(got["kept"]) == 10
+    assert answer_module.shown_limit(got["kept"]) == 2 and [s.get("overflow", False) for s in got["kept"]] == [False] * 8 + [True] * 2
     wide = {"answerable": True, "missing": "", "statements": [statement("w" * 390, 1) for _ in range(4)]}
     got = check(wide, PASSAGES, "How wide?")
-    assert len(got["kept"]) == 3 and got["removed"]["long"] == 1                       # 1,170 characters fit, the fourth does not
+    assert len(got["kept"]) == 4 and answer_module.shown_limit(got["kept"]) == 1       # 1,170 characters show, the fourth is in the sources
     coded = {"answerable": True, "missing": "", "statements": [statement("Tea &amp; towels &#39;ready&#39;.", 1)]}
     assert check(coded, PASSAGES, "What is ready?")["kept"][0]["text"] == "Tea & towels 'ready'."
+
+
+def test_a_first_statement_longer_than_the_shown_text_is_still_shown():
+    items = [{"text": "x" * 1500}, {"text": "short"}]
+    assert answer_module.shown_limit(items) == 1 and [s["overflow"] for s in items] == [False, True]
 
 
 def test_markup_forms_are_found():
     for text in ('see <a id="x">', "a </a> b", "[t](#u)", "mdfy-v3-1-f2 here", "speech-s12", "x &lt;a href&gt; y".replace("&lt;", "&#60;")):
         got = check({"answerable": True, "missing": "", "statements": [statement(text, 1)]}, PASSAGES, "What is it?")
-        assert got["removed"]["markup"] == 1 or got["removed"]["quote"] == 1, text
+        assert got["removed"]["markup"] == 1, text
     assert check({"answerable": True, "missing": "", "statements": [statement("The mdfy-pipeline is fine.", 1)]}, PASSAGES,
                  "What is it?")["state"] == "answered"
 
@@ -319,11 +332,12 @@ def test_a_cited_answer_is_written_from_the_passages_and_the_call_is_exactly_wha
     got = made.ask()
     assert got["answer"]["state"] == "answered" and got["searchReused"] is False and got["searchOperationId"] == OP
     assert got["answer"]["statements"] == [{"id": "s1", "text": "The pool opens on Wednesday at 10:30.", "cites": [1], "facts": [],
-                                            "kinds": [], "check": "not_needed", "links": None}] and got["answer"]["removed"] == 0
+                                            "kinds": [], "marks": [], "overflow": False, "check": "supported", "links": None}] and got["answer"]["removed"] == 0
     assert [(p["n"], p["cited"]) for p in got["answer"]["passages"]] == [(1, True), (2, False)]
     assert got["answer"]["model"] == {"provider": "openrouter", "model": FLASH, "locality": "cloud"}
     assert got["engines"]["vectors"] == "used" and got["index"]["notes"] == 1
-    (sent,) = stub.of("/chat/completions")
+    sent, checking = stub.of("/chat/completions")                    # the writer, then the one check of every statement
+    assert "Lunch is served at 12:00" in checking["body"]["messages"][1]["content"]
     body = sent["body"]
     assert sent["auth_ok"] and body["model"] == FLASH and body["stream"] is False and body["max_tokens"] == 1200
     assert body["temperature"] == 0 and body["reasoning"] == {"enabled": False}                       # the job's extras
@@ -334,7 +348,7 @@ def test_a_cited_answer_is_written_from_the_passages_and_the_call_is_exactly_wha
     for event in ("ANSWER_JOB_CONFIGURED", "ANSWER_JOB_READY", "PROVIDER_CALL", "ANSWER_WRITTEN"):
         assert event in err, event
     written = next(line for line in err.splitlines() if "ANSWER_WRITTEN" in line)
-    for part in ("state=answered", "kept=1", "passages_sent=2", "search_reused=false", "prompt_version=a9", "cost=0.0008", "reason=-"):
+    for part in ("state=answered", "kept=1", "passages_sent=2", "search_reused=false", "prompt_version=a11", "cost=0.0016", "reason=-"):
         assert part in written, part
     assert "job=answer" in next(line for line in err.splitlines() if "PROVIDER_CALL" in line) and "out_tokens=40" in err
     for secret in ("swimming", "Wednesday", "pool opens", stub.key, "Lunch", "Camp week", "Schedule"):
@@ -369,16 +383,18 @@ def test_not_answerable_gives_not_found_and_invents_nothing(rig):
     assert all(not p["cited"] for p in got["answer"]["passages"])
 
 
-def test_unsupported_statements_are_counted_in_the_log_and_removed(rig, capfd):
+def test_structural_faults_are_counted_in_the_log_and_removed_and_a_quote_miss_is_only_marked(rig, capfd):
     bad = {"answerable": True, "missing": "", "statements": [
         {"text": "Uncited.", "cites": []}, {"text": "Far away.", "cites": [9]}, {"text": 'It says "midnight" here.', "cites": [1]},
         {"text": "See [a](b).", "cites": [1]}, {"text": "The pool opens at 10:30.", "cites": [1]}]}
     made, _ = rig(lambda body: bad)
     got = made.ask()
-    assert [s["text"] for s in got["answer"]["statements"]] == ["The pool opens at 10:30."] and got["answer"]["removed"] == 4
+    shown = got["answer"]["statements"]
+    assert [s["text"] for s in shown] == ['It says "midnight" here.', "The pool opens at 10:30."] and got["answer"]["removed"] == 3
+    assert shown[0]["marks"][0] == "quote_not_verbatim" and shown[1]["marks"] == []
     line = next(line for line in capfd.readouterr().err.splitlines() if "ANSWER_WRITTEN" in line)
-    for part in ("statements=5", "kept=1", "removed_uncited=1", "removed_passage=1", "removed_quote=1", "removed_markup=1",
-                 "removed_long=0", "quotes=1", "quotes_found=0"):
+    for part in ("statements=5", "kept=2", "removed_uncited=1", "removed_passage=1", "removed_markup=1",
+                 "quotes=1", "quotes_found=0"):
         assert part in line, part
 
 
@@ -408,8 +424,8 @@ def test_a_hedge_is_sent_only_with_two_providers_in_order_and_its_answer_is_take
                      timing=Timing(**FAST, answer_hedge=0.2, answer_deadline=3.0))
     stub.script = [{"delay": 1.5}]                                          # only the first request is slow
     got = made.ask()
-    assert got["answer"]["state"] == "answered" and len(stub.of("/chat/completions")) == 2
-    first, second = stub.of("/chat/completions")
+    assert got["answer"]["state"] == "answered" and len(stub.writes()) == 2
+    first, second = stub.writes()
     assert first["body"]["provider"] == {"order": ["A", "B"]} and second["body"]["provider"] == {"order": ["B", "A"]}
     err = capfd.readouterr().err
     assert "attempt=2" in err and "status=abandoned" in err
@@ -419,16 +435,16 @@ def test_a_hedge_is_sent_only_with_two_providers_in_order_and_its_answer_is_take
 def test_without_an_order_of_two_there_is_no_hedge(rig):
     made, stub = rig(lambda body: GOOD, timing=Timing(**FAST, answer_hedge=0.1, answer_deadline=1.0))
     stub.mode = {"delay": 0.4}
-    assert made.ask()["answer"]["state"] == "answered" and len(stub.of("/chat/completions")) == 1
+    assert made.ask()["answer"]["state"] == "answered" and len(stub.writes()) == 1
 
 
 def test_the_days_cap_stops_answers_before_any_call_and_survives_a_restart(tmp_path, rig, capfd):
-    made, stub = rig(lambda body: GOOD, caps={"spend_cap_per_day": 0.001})
+    made, stub = rig(lambda body: GOOD, caps={"spend_cap_per_day": 0.003})                # a writer call and its one check call cost 0.0016
     stub.chat_cost = 0.0008
     assert made.ask()["answer"]["state"] == "answered" and made.ask()["answer"]["state"] == "answered"
     third = made.ask()
     assert (third["answer"]["state"], third["answer"]["reason"]) == ("refused", "daily_cap_reached")
-    assert len(stub.of("/chat/completions")) == 2 and third["answer"]["passages"] == []
+    assert len(stub.writes()) == 2 and len(stub.checks()) == 2 and third["answer"]["passages"] == []
     made.close()
     restarted = Answerer.configure(Models(made.env), tmp_path / "index", timing=made.timing)
     restarted.start()
@@ -436,9 +452,9 @@ def test_the_days_cap_stops_answers_before_any_call_and_survives_a_restart(tmp_p
         assert restarted.answer({"query": "When?"}, OP, made.search)["answer"]["reason"] == "daily_cap_reached"
     finally:
         restarted.stop()
-    assert len(stub.of("/chat/completions")) == 2
+    assert len(stub.writes()) == 2
     with sqlite3.connect(tmp_path / "index" / "answer_spend.sqlite3") as db:
-        assert [row[0] for row in db.execute("SELECT amount FROM spend ORDER BY id")] == [pytest.approx(0.0008)] * 2
+        assert [row[0] for row in db.execute("SELECT amount FROM spend ORDER BY id")] == [pytest.approx(0.0008)] * 4
     err = capfd.readouterr().err
     assert err.count("ANSWER_DAY_CAP_REACHED") == 2 and "ANSWER_REFUSED" in err
 
@@ -484,7 +500,7 @@ def test_a_local_provider_without_a_consent_rule_gets_no_speech_passage(tmp_path
         answerer.stop()
         stub.close()
     assert got["answer"]["state"] == "answered" and got["answer"]["passagesWithheld"] == 1
-    (sent,) = stub.of("/chat/completions")
+    (sent,) = stub.writes()
     assert "speech window" not in json.dumps(sent["body"]) and "Lunch" in json.dumps(sent["body"])
     assert "authorization" not in [h.lower() for h in sent["headers"]]                              # no key, no header
     assert got["answer"]["model"]["locality"] == "local" and [p["n"] for p in got["answer"]["passages"]] == [1]
@@ -583,7 +599,7 @@ def test_a_child_with_no_answer_job_says_so_in_its_status_and_route(child, tmp_p
 from pathlib import Path                                                                  # noqa: E402
 
 from kos_search.answer import PASSAGE_BYTES, PASSAGES_BYTES                                # noqa: E402
-from kos_search.cut import cut_note                                                       # noqa: E402
+from kos_search.cut import Cut, Meta, Unit, cut_note                                      # noqa: E402
 from kos_search.rank import TEXT_CHARS, unit_answer                                       # noqa: E402
 from kos_search.store import Index                                                        # noqa: E402
 from support import note_id                                                               # noqa: E402
@@ -599,9 +615,21 @@ def lines_note(*lines: str) -> bytes:
     return ("---\nkind: markdown\n---\n\n" + "\n\n".join(lines) + "\n").encode()
 
 
-def put(index, seed: str, raw: bytes, epoch: int = 1) -> str:
+def line_cut(raw: bytes) -> Cut:
+    """One unit a body line, made here and not by the cutter: the budget is checked on units larger than the cutter makes
+    (`semantic.UNIT_BYTES`), which it still bounds."""
+    at = raw.index(b"\n---\n\n") + 6
+    units = []
+    for line in raw[at:].split(b"\n"):
+        if line:
+            units.append(Unit(f"l{len(units) + 1}", "lead", at, at + len(line), text=line.decode(), ordinal=len(units) + 1))
+        at += len(line) + 1
+    return Cut("fallback", None, Meta(), units, [])
+
+
+def put(index, seed: str, raw: bytes, epoch: int = 1, cutter=cut_note) -> str:
     cid = content_id(seed)
-    index.replace_note(cid, note_id(raw), epoch, len(raw), cut_note(raw))
+    index.replace_note(cid, note_id(raw), epoch, len(raw), cutter(raw))
     return cid
 
 
@@ -634,12 +662,12 @@ def written_of(err: str) -> dict:
 
 def sent_texts(stub) -> list[str]:
     """The model text of each passage of the last call, read from the message the stub received (each text is one line here)."""
-    lines = stub.of("/chat/completions")[-1]["body"]["messages"][1]["content"].split("\n")
+    lines = stub.writes()[-1]["body"]["messages"][1]["content"].split("\n")
     return [lines[k + 1] for k, line in enumerate(lines) if re.match(r"\[\d+\] topic:", line)]
 
 
 def sent_headers(stub) -> list[str]:
-    return [line for line in stub.of("/chat/completions")[-1]["body"]["messages"][1]["content"].split("\n")
+    return [line for line in stub.writes()[-1]["body"]["messages"][1]["content"].split("\n")
             if re.match(r"\[\d+\] topic:", line)]
 
 
@@ -667,7 +695,7 @@ def test_the_model_gets_the_unit_beyond_800_characters_and_the_check_uses_it(rig
     first = got["answer"]["passages"][0]
     assert first["truncated"] is True and len(first["text"]) == TEXT_CHARS == 800 and "22 minutes" not in first["text"]
     assert first["sentWhole"] is True and first["sentBytes"] == len(full.encode()) and "_model" not in first
-    message = stub.of("/chat/completions")[0]["body"]["messages"][1]["content"]
+    message = stub.writes()[0]["body"]["messages"][1]["content"]
     assert "22 minutes" in message and "15 minutes" in message and "| part" not in message
     assert got["answer"]["state"] == "answered" and len(got["answer"]["statements"]) == 1 and got["answer"]["removed"] == 0
     line = written_of(capfd.readouterr().err)
@@ -675,12 +703,15 @@ def test_the_model_gets_the_unit_beyond_800_characters_and_the_check_uses_it(rig
         "answered", "0", "0", "2", "2")
     assert int(line["passage_bytes"]) == first["sentBytes"] and int(line["passage_chars"]) == len(full)
     second = made.ask(RUSSIAN_Q, op="00000000-0000-0000-0000-0000000000a2")
-    assert second["answer"]["state"] == "rejected" and second["answer"]["removed"] == 1
-    assert written_of(capfd.readouterr().err)["removed_quote"] == "1"
+    # a quotation the passage lacks is marked, not removed, and the meaning check was handed the unit beyond 800 characters
+    assert second["answer"]["state"] == "answered" and second["answer"]["removed"] == 0
+    assert second["answer"]["statements"][0]["marks"][0] == "quote_not_verbatim"
+    assert "22 minutes" in stub.checks()[-1]["body"]["messages"][1]["content"]
+    assert "removed_quote" not in written_of(capfd.readouterr().err)
 
 
 def run_budget(rig, index, lines, tmp_path, capfd, query="Что в заметке?"):
-    cid = put(index, "budget", lines_note(*lines))
+    cid = put(index, "budget", lines_note(*lines), cutter=line_cut)
     made, stub = asking(rig, index, [cid], [reply([("Заметка есть.", [1])])])
     got = made.ask(query)
     return got["answer"], stub, written_of(capfd.readouterr().err)
@@ -737,9 +768,9 @@ def test_a_cut_unit_ends_at_the_last_line_end_after_its_text_else_at_a_whole_cha
 
 def test_a_note_indexed_again_after_the_search_gives_only_the_passage_text(rig, index, tmp_path, capfd):
     old = lines_note("я" * 1500)
-    cid = put(index, "again", old)
+    cid = put(index, "again", old, cutter=line_cut)
     result = search_of(index, cid)
-    put(index, "again", lines_note("ю" * 1500), epoch=2)                        # re-indexed with another text before the answer
+    put(index, "again", lines_note("ю" * 1500), epoch=2, cutter=line_cut)                        # re-indexed with another text before the answer
     made, stub = rig(lambda body: reply([("Заметка есть.", [1])]), result=result)
     made.reader = index
     answer = made.ask("Что в заметке?")["answer"]
@@ -750,9 +781,9 @@ def test_a_note_indexed_again_after_the_search_gives_only_the_passage_text(rig, 
 
 
 def test_a_note_made_again_with_the_same_range_and_first_characters_but_another_tail_is_stale(rig, index, tmp_path, capfd):
-    cid = put(index, "tail", lines_note("я" * 800 + "а" * 700))
+    cid = put(index, "tail", lines_note("я" * 800 + "а" * 700), cutter=line_cut)
     result = search_of(index, cid)
-    put(index, "tail", lines_note("я" * 800 + "б" * 700), epoch=2)             # same range, same first 800 characters, new epoch
+    put(index, "tail", lines_note("я" * 800 + "б" * 700), epoch=2, cutter=line_cut)             # same range, same first 800 characters, new epoch
     made, stub = rig(lambda body: reply([("Заметка есть.", [1])]), result=result)
     made.reader = index
     made.ask("Что в заметке?")
@@ -770,7 +801,7 @@ def test_six_cjk_and_two_cyrillic_units_fit_the_budget_exactly_up_to_the_seventh
 
 
 def test_a_failed_call_returns_the_same_passages_as_an_answered_one_and_logs_no_check(rig, index, tmp_path, capfd):
-    cid = put(index, "same", lines_note(*[chr(0x430 + k) * 1990 for k in range(8)]))
+    cid = put(index, "same", lines_note(*[chr(0x430 + k) * 1990 for k in range(8)]), cutter=line_cut)
     seen = []
     for behaviour in ({}, {"delay": 1.5}, {"status": 500}):
         made, stub = rig(lambda body: reply([("Заметка есть.", [1])]), result=search_of(index, cid),
@@ -809,50 +840,56 @@ BUDGET = ('The budget for the third loading bay is "41 000 EUR".', [1])
 DATE = ("The third loading bay is planned for the autumn of 2027.", [1])
 
 
-def test_missing_never_names_what_a_kept_statement_gives(rig, index, capfd):
+def missing_verdict(verdict, reason="missing_given"):
+    """A check that supports every statement and gives `missing` the verdict named."""
+    def check(body):
+        out = stub_check(body)
+        for item in out["verdicts"]:
+            if item["item"] == "M":
+                item.update(verdict=verdict, reason=reason)
+        return out
+    return check
+
+
+def test_missing_is_shown_only_when_the_meaning_check_supports_it_and_nothing_else_decides(rig, index, capfd):
     cases = missing_cases(rig, index, BAY_Q, [
         reply([BUDGET], ["what is the budget"], "The passages do not state the budget."),                          # a
         reply([BUDGET, DATE], [], ""),                                                                             # b
-        reply([('The budget for the third loading bay is "41 500 EUR".', [1]), DATE], ["what is the budget"],
-              "The passages do not state the budget."),                                                            # c
-        reply([BUDGET, DATE], ["the contractor"], "The passages do not name the contractor."),                     # d
-        reply([], [], "The passages do not say.", answerable=False),                                               # e
+        reply([DATE], ["the contractor"], "The passages do not name the contractor."),                             # c
+        reply([], [], "The passages do not say.", answerable=False),                                               # d
         ], capfd)
-    (a, la), (b, lb), (c, lc), (d, ld), (e, le) = cases
-    assert (a["state"], a["missing"], la["missing_outcome"], la["parts_covered"]) == ("answered", None, "covered", "1")
+    (a, la), (b, lb), (c, lc), (d, ld) = cases
+    assert (a["state"], a["missing"], la["missing_outcome"], la["parts_covered"]) == ("answered", "The passages do not state the budget.", "supported", "0")
     assert (b["missing"], lb["missing_outcome"]) == (None, "none")
-    assert c["state"] == "answered" and [s["text"] for s in c["statements"]] == [DATE[0]] and c["removed"] == 1
-    assert c["missing"] == "The passages do not state the budget." and lc["missing_outcome"] == "kept"
-    assert (d["missing"], ld["missing_outcome"], ld["parts_foreign"], ld["missing_parts"]) == (None, "unparted", "1", "1")
-    assert (e["state"], e["missing"], le["missing_outcome"]) == ("not_found", "The passages do not say.", "kept")
+    assert (c["missing"], lc["missing_outcome"], lc["parts_foreign"], lc["missing_parts"]) == (
+        "The passages do not name the contractor.", "supported", "1", "1")              # a foreign part is recorded, never a reason to drop
+    assert (d["state"], d["missing"], ld["missing_outcome"]) == ("not_found", "The passages do not say.", "supported")
 
 
-def test_a_question_word_part_is_kept_the_russian_part_is_covered_and_a_rejected_answer_shows_no_missing(rig, index, capfd):
+def test_a_missing_sentence_the_check_does_not_support_is_withheld_and_one_it_could_not_check_is_marked(rig, index, capfd):
     cid = put(index, "warehouse", WAREHOUSE)
-    made, _ = asking(rig, index, [cid], [reply([("Anders Roe must check the pallet labels.", [1])], ["by when"], "The passages give no date.")])
-    got = made.ask(LABEL_Q)["answer"]
-    line = written_of(capfd.readouterr().err)
-    assert got["missing"] == "The passages give no date." and line["missing_outcome"] == "kept"
-    made, _ = asking(rig, index, [cid], [reply([('Цель на первый квартал 2027 года — "15 minutes".', [1])], ["цель на первый квартал 2027"],
-                                               "В заметках нет цели.")])
-    got = made.ask(RUSSIAN_Q)["answer"]
-    assert got["missing"] is None and written_of(capfd.readouterr().err)["missing_outcome"] == "covered"
-    made, _ = asking(rig, index, [cid], [reply([("No citation.", [])], ["what is the budget"], "The passages do not state the budget.")])
+    made, stub = asking(rig, index, [cid], [reply([BUDGET], ["what is the budget"], "The passages do not state the budget.")])
+    stub.check_fn = missing_verdict("unsupported", "missing_given")
     got = made.ask(BAY_Q)["answer"]
     line = written_of(capfd.readouterr().err)
-    assert (got["state"], got["missing"], line["missing_outcome"]) == ("rejected", None, "not_shown")
+    assert got["missing"] is None and got["missingOutcome"] == "withheld_verdict" and line["missing_outcome"] == "withheld_verdict"
+    assert [s["text"] for s in got["statements"]] == [BUDGET[0]]
+    made, stub = asking(rig, index, [cid], [reply([], [], "The passages do not say.", answerable=False)])
+    stub.check_fn = lambda body: (_ for _ in ()).throw(RuntimeError("check down"))
+    got = made.ask(BAY_Q)["answer"]
+    assert (got["state"], got["missingOutcome"]) == ("not_found", "unchecked") and got["missing"] is None
 
 
-def test_a_missing_sentence_with_a_form_fault_is_emptied_and_a_part_over_120_characters_is_foreign(rig, index, capfd):
+def test_a_missing_sentence_is_dropped_only_for_markup_and_not_for_quotation_marks_or_length(rig, index, capfd):
     cases = missing_cases(rig, index, BAY_Q, [
         reply([DATE], ["what is the budget"], 'It says "x1" here.'),
-        reply([DATE], ["what is the budget " + "x" * 120], "The budget is not given."),
-        reply([DATE], ["what is the budget", "zzz", "yyy", "xxx", "www"], "The budget is not given."),
+        reply([DATE], ["what is the budget"], "See [a](b)."),
+        reply([DATE], ["what is the budget " + "x" * 120], "The budget is not given. " + "x" * 400),
         ], capfd)
     (a, la), (b, lb), (c, lc) = cases
-    assert (a["missing"], la["missing_outcome"]) == (None, "form")
-    assert (b["missing"], lb["missing_outcome"], lb["parts_foreign"]) == (None, "unparted", "1")
-    assert c["missing"] == "The budget is not given." and (lc["missing_parts"], lc["parts_foreign"]) == ("5", "3")
+    assert (a["missing"], la["missing_outcome"]) == ('It says "x1" here.', "supported")
+    assert (b["missing"], lb["missing_outcome"]) == (None, "form")
+    assert c["missing"].startswith("The budget is not given.") and lc["parts_foreign"] == "1"
 
 
 # -- the passages named in the log (SPEC-068 Amendment 2, AC-23) -------------------------------------------------------------------
@@ -896,20 +933,18 @@ def test_locations_reach_the_reader_without_entering_the_writer_prompt():
 
 @pytest.mark.parametrize("category,text,cites", [
     ("uncited", "Missing source.", []), ("passage", "Beyond.", [99]),
-    ("quote", 'It says "Wednesday" and "unlisted day".', [1]),
-    ("markup", "See [here](inside).", [1]), ("long", "A" * 401, [1])])
+    ("markup", "See [here](inside).", [1])])
 def test_rejection_traces_one_candidate_without_a_new_request(rig, capfd, category, text, cites):
     made, stub = rig(lambda body: {"answerable": True, "missing": "", "statements": [{"text": text, "cites": cites}]})
     answer = made.ask()["answer"]
     assert answer["reason"] == "all_statements_removed" and answer["removed"] == 1
     assert answer["meaningCheck"]["state"] == "not_run" and not answer["statements"]
     assert all(not p["cited"] for p in answer["passages"])
-    writer, = stub.of("/chat/completions")
-    assert "one continuous span" in writer["body"]["messages"][0]["content"]
+    writer, = stub.writes()
+    assert answer_module.EXACT_RULE in writer["body"]["messages"][0]["content"]
     log = capfd.readouterr().err
     assert text not in log
     event, = [line for line in log.splitlines() if "ANSWER_REMOVAL" in line]
     assert "candidate=1" in event and "stage=citation" in event and f"category={category}" in event
     assert f"removed_{category}=1" in log
-    if category == "quote":
-        assert "quotes=2" in log and "quotes_found=1" in log
+

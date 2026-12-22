@@ -96,6 +96,7 @@ def test_with_no_owner_nothing_is_guarded_or_removed(index):
 # ---- in every note run ------------------------------------------------------------------------------------------------------
 
 Q = "Асхат сказал, что он пришлёт файл."
+NOTE = Q + " Ас кивнул."          # the note writes the alias "Ас" (SPEC-326: an alias the note does not hold is dropped)
 
 
 def test_the_single_run_applies_the_guard_and_the_alias_rule_too(tmp_path, capsys):
@@ -115,7 +116,7 @@ def test_the_single_run_applies_the_guard_and_the_alias_rule_too(tmp_path, capsy
     assert item["pairs"] == [owner_id] and index_has_pair(env.store, item["object_id"], owner_id)
     line = err.split("MATCHES_DECIDED")[1].split("\n")[0]
     assert "owner_guard=1" in line and "owner_aliases_dropped=0" in line
-    assert outcome.draft["extractor_version"] == "2.12"
+    assert outcome.draft["extractor_version"] == "2.14"
 
 
 def test_the_single_run_removes_the_owners_forms_from_another_objects_aliases(tmp_path, capsys):
@@ -124,7 +125,7 @@ def test_the_single_run_removes_the_owners_forms_from_another_objects_aliases(tm
     with env.store.tx():
         ObjectIndex(env.store).add_object("person", "Берик Нурланов", OWNER_ALIASES, run=None, owner=True)
     reader = StubReader()
-    raw = make_note(reader, "g1b", Q, doc_type="note", people=["Асхат"])
+    raw = make_note(reader, "g1b", NOTE, doc_type="note", people=["Асхат"])
     capsys.readouterr()
     p = params(env.store, model_mod.InjectedSource([answer(obj("a", "person", "Асхат", Q, aliases=["я", "Ас", "Берик"]))]), reader)
     outcome = run_mod.process_note(p, content_id="sha256:" + "1" * 64, note=raw, epoch=0, file="F", modified_at="2026-11-03T12:00:00.000Z")
@@ -147,7 +148,7 @@ def test_a_staged_run_applies_the_guard_and_the_alias_rule(tmp_path, capsys):
     with env.store.tx():
         ObjectIndex(env.store).add_object("person", "Берик Нурланов", OWNER_ALIASES, run=None, owner=True)
     reader = StubReader()
-    raw = make_note(reader, "g2", Q, doc_type="note", people=["Асхат"])
+    raw = make_note(reader, "g2", NOTE, doc_type="note", people=["Асхат"])
     capsys.readouterr()
     answers = {"roots": roots(obj("a", "person", "Асхат", Q, match="K-0000", aliases=["Ас"]),
                               obj("b", "person", "я", Q, match="K-0000"), obj("c", "person", "Тимур", Q, aliases=["я", "Тим"])),
@@ -160,7 +161,7 @@ def test_a_staged_run_applies_the_guard_and_the_alias_rule(tmp_path, capsys):
     assert (by["b"]["decision"], by["b"]["layer"]) == ("enriched", "model")                    # a first-person word is the owner
     assert "owner_guard=1" in err.split("MATCHES_DECIDED")[1].split("\n")[0]
     assert "owner_aliases_dropped=1" in err.split("MATCHES_DECIDED")[1].split("\n")[0]
-    assert outcome.counts["owner_aliases_dropped"] == 1 and outcome.draft["extractor_version"] == "3.12"
+    assert outcome.counts["owner_aliases_dropped"] == 1 and outcome.draft["extractor_version"] == "3.14"
     staged_hand_off(env, p, outcome)
     # nothing the Lake holds gives another person the owner's forms
     assert env.store.q("SELECT form FROM idx_keys WHERE object_id=? AND form_kind='alias'", (by["a"]["object_id"],)) == [{"form": "Ас"}]

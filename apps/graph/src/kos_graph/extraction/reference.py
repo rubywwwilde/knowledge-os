@@ -88,3 +88,37 @@ def resolve_references(identity_date: str | None, records_meeting: bool, modifie
     meeting_as_written = identity_date if records_meeting else None
     meeting = resolve_day(meeting_as_written, modified) if records_meeting else None
     return References(modified, identity_date, document, meeting_as_written, meeting)
+
+
+def complete(refs: References, items: list) -> References:
+    """SPEC-326 B5: when the header date is missing or does not resolve (the closed tables may not read it), the extraction's own dated
+    header item stands in: a `holds_at` date item about the recorded meeting or the note whose model reading fits and whose year is
+    stated by its digits. The item whose date as written equals the header's comes first. Its reading is the model's; a year the text
+    does not write is never taken from it."""
+    if refs.document_date:
+        return refs
+    modified = dt.date.fromisoformat(refs.modified_at[:10]) if refs.modified_at else None
+    by_id = {i.get("id"): i for i in items if i.get("kind") == "object"}
+    header = strip_trailing(refs.document_as_written or "")
+    found = []
+    for item in items:
+        if item.get("kind") != "date" or item.get("dropped") or item.get("date_kind") != "holds_at":
+            continue
+        about = item.get("about_key", item.get("about"))
+        target = by_id.get(about)
+        if about not in ("M-REC", "C-NOTE") and not (target is not None and target.get("type") == "meeting"):
+            continue
+        text = strip_trailing(item.get("as_written") or "")
+        reading = item.get("reading")
+        try:
+            span = dates.resolve(text, modified, reading if dates.reading_fits(text, reading) else None)
+        except dates.DateError:
+            continue
+        if span.precision != dates.DAY or span.lo != span.hi or not dates.year_stated(text, span.lo.year):
+            continue
+        found.append((text != header, span.lo.isoformat()))
+    if not found:
+        return refs
+    day = min(found)[1]
+    return References(refs.modified_at, refs.document_as_written, day, refs.meeting_as_written,
+                      refs.meeting_date or (day if refs.meeting_as_written else None))

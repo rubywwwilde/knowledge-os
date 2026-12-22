@@ -14,7 +14,7 @@ from test_answer_graph import written
 
 SHORT = "Write every statement and missing in {} script, the script of the question."
 LONG = ("Write every statement and missing in {} script, the script of the question, even when the passages are in another "
-        "script; a name written in another script may stay as written, inside double quotation marks.")
+        "script; a name written in another script may stay as written, inside quotation marks.")
 CYR = "Опционный пул составляет десять процентов."
 ANSWER = {"answerable": True, "missing": "", "statements": [{"text": "Опционный пул составляет десять процентов.", "cites": [1]}]}
 
@@ -42,9 +42,10 @@ def test_a_cyrillic_question_over_cyrillic_passages_gets_the_short_shape_twice(r
     made, stub = rig(lambda body: ANSWER, result=fake_search(passages, topic=topic))
     made.ask(query="Какой опционный пул?")
     assert both_end_with(stub, SHORT.format("Cyrillic"))
-    assert all("quotation marks" not in m["content"] for m in messages_of(stub)) and "Script:" not in messages_of(stub)[1]["content"]
+    assert all(answer_module.QUOTE_RULE not in m["content"] and "double" not in m["content"] for m in messages_of(stub))
+    assert "Script:" not in messages_of(stub)[1]["content"]
     line = written(capfd.readouterr().err)
-    assert line["other_script"] == "false" and line["prompt_version"] == "a9"
+    assert line["other_script"] == "false" and line["prompt_version"] == "a11"
 
 
 def test_an_english_question_over_cyrillic_passages_gets_the_long_shape_and_the_quoting_rule(rig, capfd):
@@ -95,24 +96,24 @@ def test_a_half_answer_with_answerable_true_is_answered_with_its_missing(rig, ca
     got = made.ask(query=TWO)["answer"]
     assert got["state"] == "answered" and len(got["statements"]) == 1 and got["missing"] == HALF["missing"]
     line = written(capfd.readouterr().err)
-    assert line["missing_outcome"] == "kept" and line["answerable_overruled"] == "false" and not check_calls(stub)
+    assert line["missing_outcome"] == "supported" and line["answerable_overruled"] == "false" and len(check_calls(stub)) == 1
 
 
 def test_answerable_false_with_a_surviving_statement_is_overruled_and_every_statement_is_checked(rig, capfd):
     made, stub = rig(lambda body: {**HALF, "answerable": False}, result=POOL)
     got = made.ask(query=TWO)["answer"]
     assert got["state"] == "answered" and len(got["statements"]) == 1 and got["statements"][0]["check"] == "supported"
-    assert got["missing"] == HALF["missing"] and len(check_calls(stub)) == 1                  # it holds no checkable kind
+    assert got["missing"] == HALF["missing"] and len(check_calls(stub)) == 1                  # one call holds the statement and `missing`
     err = capfd.readouterr().err
     line = written(err)
     assert line["answerable_overruled"] == "true" and line["state"] == "answered"
-    assert "set `answerable` to true" in messages_of(stub)[0]["content"] and "check_version=c2" in err
+    assert "set `answerable` to true" in messages_of(stub)[0]["content"] and "check_version=c3" in err
 
 
 def test_answerable_false_with_no_statement_is_not_found(rig, capfd):
     made, stub = rig(lambda body: {"answerable": False, "missing_parts": [], "missing": "Ничего не найдено.", "statements": []}, result=POOL)
     got = made.ask(query=TWO)["answer"]
-    assert got["state"] == "not_found" and not check_calls(stub)
+    assert got["state"] == "not_found" and got["missing"] == "Ничего не найдено." and len(check_calls(stub)) == 1     # `missing` is checked too
     assert written(capfd.readouterr().err)["answerable_overruled"] == "false"
 
 
@@ -120,18 +121,20 @@ def test_an_overruled_statement_that_only_says_the_notes_lack_it_falls_and_the_a
     lacking = {"answerable": False, "missing_parts": [], "missing": "Не найдена ликвидационная привилегия.",
                "statements": [{"text": "В заметках не указана ликвидационная привилегия.", "cites": [1], "facts": [], "kinds": []}]}
     made, stub = rig(lambda body: lacking, result=POOL)
-    stub.check_fn = lambda body: {"verdicts": [{"statement": 1, "verdict": "unsupported"}]}
+    stub.check_fn = lambda body: {"verdicts": [
+        {"item": "S1", "verdict": "unsupported", "reason": "not_in_passages", "absence": True, "support": []},
+        {"item": "M", "verdict": "supported", "reason": "matches", "absence": True, "support": []}]}
     got = made.ask(query=TWO)["answer"]
     assert got["state"] == "not_found" and got.get("reason") is None and got["statements"] == [] and got["missing"] == lacking["missing"]
     assert got["removedMeaning"] == 1 and len(check_calls(stub)) == 1
     assert written(capfd.readouterr().err)["answerable_overruled"] == "true"
 
 
-def test_a_failing_meaning_check_leaves_not_found_with_its_missing(rig):
+def test_a_failing_meaning_check_fails_closed_and_shows_nothing_unchecked(rig):
     made, stub = rig(lambda body: {**HALF, "answerable": False}, result=POOL)
     stub.script = [{}] + [{"status": 500}] * 6
     got = made.ask(query=TWO)["answer"]
-    assert got["state"] == "not_found" and got["statements"] == [] and got["missing"] == HALF["missing"]
+    assert (got["state"], got["reason"]) == ("rejected", "check_unavailable") and got["statements"] == [] and got["missing"] is None
 
 
 def test_without_a_meaning_check_answerable_false_stays_not_found():
@@ -141,11 +144,10 @@ def test_without_a_meaning_check_answerable_false_stays_not_found():
     assert got["state"] == "not_found" and got["kept"] == [] and got["overruled"] is False
 
 
-def test_the_meaning_check_prompt_is_c2_and_carries_the_rule_with_its_contrast(rig, capfd):
-    assert answer_module.CHECK_VERSION == "c2"
-    assert "A statement that only says the passages or the notes do not give something" in CHECK_PROMPT and "is unsupported" in CHECK_PROMPT
-    assert "is judged like any other statement, against what its cited passages say." in CHECK_PROMPT
+def test_the_meaning_check_prompt_is_c3_and_judges_absence_against_all_passages(rig, capfd):
+    assert answer_module.CHECK_VERSION == "c3"
+    assert "absence" in CHECK_PROMPT and "all passages" in CHECK_PROMPT
     made, stub = rig(lambda body: {**HALF, "answerable": False}, result=POOL)
     made.ask(query=TWO)
-    assert "check_version=c2" in capfd.readouterr().err
+    assert "check_version=c3" in capfd.readouterr().err
     assert CHECK_PROMPT == check_calls(stub)[0]["body"]["messages"][0]["content"]

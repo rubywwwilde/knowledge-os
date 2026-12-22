@@ -97,5 +97,5 @@ def test_38_when_the_review_would_replace_items_with_nothing_the_nothing_kept_re
     empty = items(changed=True)
     script = Steps(reviewed(ONE_OBJECT), stopped_review(empty), reviewed(items(changed=False)))
     code, out, err = process(lake, data, capsys, monkeypatch, script, CIDS[0], cap="1.0")
-    assert ended(err)[:2] == [("1", "described", "-"), ("2", "no_output", "nothing_kept")]
+    assert ended(err)[:2] == [("1", "described", "-"), ("2", "unchanged", "-")]      # A4: an empty change set is a review that changed nothing
     assert "refused" not in events(err, "HARNESS_PASS_CHECKED")[1]

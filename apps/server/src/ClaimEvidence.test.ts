@@ -27,7 +27,7 @@ it("decodes a published span separately from a review candidate and keeps earlie
 })
 
 it("preserves an unresolved date and its alternatives beside the cited action", () => {
-  const statement = { id: "s1", text: "Send it by 15 May.", cites: [1], facts: [1], kinds: ["date"],
+  const statement = { id: "s1", text: "Send it by 15 May.", cites: [1], facts: [1], kinds: ["date"], marks: [], overflow: false,
     check: "unresolved", qualifier: { reason: "date_conflict", alternatives: ["15 May", "17 May"], passages: [1] }, links: null } as const
   assert.deepStrictEqual(Schema.decodeUnknownSync(AnswerStatement)(statement), statement)
 })

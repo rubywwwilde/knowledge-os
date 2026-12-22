@@ -9,6 +9,14 @@ import {
   askStatus,
   checkFailed,
   checkFailedWords,
+  missingWords,
+  moreWords,
+  overflowStatements,
+  rejectedWordsOf,
+  numberWords,
+  scopeWords,
+  shownStatements,
+  showsCheckFailed,
   endsWithQuestion,
   graphOnIn,
   jobHeldWords,
@@ -22,6 +30,8 @@ import {
   readWritten,
   removedByCitations,
   removedMeaningWords,
+  missingRemovedWords,
+  showsMissingRemoved,
   removedWords,
   sourcesWords,
   recallWritten,
@@ -395,7 +405,7 @@ describe("the written answer", () => {
     assert.strictEqual(outcome.kind, "written")
     assert.strictEqual(seen[0].input, "/notes/answer")
     assert.strictEqual(seen[0].body.searchOperationId, "search-op")
-    // No `graph` unless the address asked for it: the server's default stands (SPEC-106).
+    // No `graph` unless the address asked for it: without it the server does not read the graph (SPEC-326 Amendment 2).
     assert.notProperty(seen[0].body, "graph")
     await askAnswer("q?", "search-op", new AbortController().signal, fetcher, undefined, false)
     await askAnswer("q?", "search-op", new AbortController().signal, fetcher, undefined, true)
@@ -537,6 +547,18 @@ describe("the written answer", () => {
     assert.isFalse(showsRemovedMeaning(written("answered", { removedMeaning: 0, meaningCheck: { state: "done" } })))
   })
 
+  it("shows the line for a dropped `missing` only for a refusal or no verdict, in answered and not_found, never when the check could not run (SPEC-325 AC-12)", () => {
+    const dropped = { missingOutcome: "withheld_verdict", meaningCheck: { state: "done" } }
+    assert.isTrue(showsMissingRemoved(written("answered", dropped)))
+    assert.isTrue(showsMissingRemoved(written("not_found", dropped)))
+    assert.strictEqual(missingRemovedWords, "A sentence about what the passages do not say was removed: the check did not confirm it.")
+    for (const outcome of ["supported", "none", "form", "not_shown", "unchecked"]) {
+      assert.isFalse(showsMissingRemoved(written("answered", { missingOutcome: outcome, meaningCheck: { state: "done" } })), outcome)
+    }
+    assert.isFalse(showsMissingRemoved(written("answered", { ...dropped, meaningCheck: { state: "failed" } })))
+    assert.isFalse(showsMissingRemoved(written("answered", { meaningCheck: { state: "done" } })))
+  })
+
   it("keeps an answer for Back but not a timeout", () => {
     rememberWritten("kept?", written("answered"))
     rememberWritten("slow?", written("timed_out"))
@@ -590,16 +612,50 @@ describe("the written answer", () => {
     assert.strictEqual(removedByCitations(both), 1)
     assert.strictEqual(removedByCitations(written("answered", { removed: 2, removedMeaning: 2 })), 0)
     assert.strictEqual(removedWords(removedByCitations(both)), "1 statement removed: not supported by the passages")
-    assert.strictEqual(removedMeaningWords(2), "2 statements removed: their sources say otherwise or less (a decision, a date, a sum or a person)")
+    assert.strictEqual(removedMeaningWords(1), "1 statement removed: the check did not confirm it in the sources. The passages found are below.")
+    assert.strictEqual(removedMeaningWords(2), "2 statements removed: the check did not confirm them in the sources. The passages found are below.")
+    assert.notInclude(removedMeaningWords(2), "say otherwise")
   })
 
-  it("says that decisions, dates, sums and people could not be checked, for each state in which the check could not run", () => {
+  it("says that the answer could not be checked, for each state in which the check could not run", () => {
     for (const state of ["timed_out", "unavailable", "failed", "bad_answer", "daily_cap_reached", "no_time"]) {
       assert.isTrue(checkFailed(written("answered", { meaningCheck: { state } })), state)
     }
     for (const state of ["done", "not_needed", "not_run"]) assert.isFalse(checkFailed(written("answered", { meaningCheck: { state } })), state)
     assert.include(checkFailedWords, "could not be checked")
-    assert.include(checkFailedWords, "left out")
+    assert.include(checkFailedWords, "nothing unchecked is shown")
+    assert.strictEqual(rejectedWordsOf("check_unavailable"), checkFailedWords)
+    // a rejected answer whose check could not run says so once, as its reason; an answered one says so beside the answer
+    assert.isFalse(showsCheckFailed(written("rejected", { reason: "check_unavailable", meaningCheck: { state: "timed_out" } })))
+    assert.isTrue(showsCheckFailed(written("answered", { meaningCheck: { state: "timed_out" } })))
+  })
+
+  it("collapses the statements past the limit under 'more in the sources' and removes none (SPEC-325)", () => {
+    const answer = written("answered", { statements: [statement({ id: "s1" }), statement({ id: "s2", overflow: true }), statement({ id: "s3", overflow: true })] })
+    assert.deepStrictEqual(shownStatements(answer).map((s) => s.id), ["s1"])
+    assert.deepStrictEqual(overflowStatements(answer).map((s) => s.id), ["s2", "s3"])
+    assert.strictEqual(moreWords(2), "more in the sources (2)")
+  })
+
+  it("words number_not_in_cited plainly, never as an error, and stays silent when the statement also has recited (SPEC-326 Amendment 2)", () => {
+    const words = marksOf(statement({ marks: ["number_not_in_cited"] }) as never)
+    assert.include(words, numberWords)
+    assert.strictEqual(numberWords, "a number here was not matched in the cited passages; check it")
+    assert.notMatch(numberWords, /wrong|error|incorrect|false|absent|not written/i)
+    assert.notInclude(marksOf(statement({ marks: ["number_not_in_cited", "recited"] }) as never), numberWords)
+    assert.notInclude(marksOf(statement({ marks: ["scope_passages_found"] }) as never), numberWords)
+    assert.notInclude(marksOf(statement({}) as never), numberWords)
+  })
+
+  it("marks a statement judged against the passages found, an inferred year and `missing` with its scope", () => {
+    const marked = statement({ marks: ["scope_passages_found"], yearQualifier: { written: "15 February", year: 2027, basis: "modified_time_weak" } })
+    assert.include(marksOf(marked as never), scopeWords)
+    assert.include(marksOf(marked as never), "15 February · year 2027 inferred from the file's last-change date, which is a weak guide")
+    const two = statement({ yearQualifiers: [{ written: "15 February", year: 2027, basis: "modified_time_weak" }, { written: "3 March", year: 2027, basis: "document_date" }] })
+    assert.lengthOf(marksOf(two as never).filter((m) => m.includes("inferred")), 2)
+    assert.strictEqual(missingWords(written("not_found", { missing: "No date is given.", missingScope: true })), `No date is given. (${scopeWords})`)
+    assert.strictEqual(missingWords(written("not_found", { missing: "No date is given." })), "No date is given.")
+    assert.isUndefined(missingWords(written("not_found", { missing: null })))
   })
 
   it("asks for the graph only when the address holds graph=1, reads graph=0 as the default, and keeps the two answers apart (SPEC-106 AC-7)", () => {

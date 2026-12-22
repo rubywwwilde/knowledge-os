@@ -399,6 +399,12 @@ const WrittenStatement = Schema.Struct({
   })),
   evidenceStatus: EvidenceStatus,
   check: Schema.Literals(["supported", "not_needed", "unresolved", "unavailable"]),
+  // SPEC-325: the marks code put on the statement (`scope_passages_found` is the one the page words), whether it is past the shown
+  // limit, and the year the evidence inferred (the written date, the year and the rule that gave it).
+  marks: Schema.optionalKey(Schema.Array(Schema.String)),
+  overflow: Schema.optionalKey(Schema.Boolean),
+  yearQualifier: Schema.optionalKey(Schema.Struct({ written: Schema.String, year: Count, basis: Schema.String })),
+  yearQualifiers: Schema.optionalKey(Schema.Array(Schema.Struct({ written: Schema.String, year: Count, basis: Schema.String }))),
   links: Schema.NullOr(Schema.Unknown)
 })
 
@@ -419,6 +425,9 @@ const WrittenAnswerBody = Schema.Struct({
     reason: Schema.optionalKey(Schema.String),
     statements: Schema.Array(WrittenStatement),
     missing: Schema.NullOr(Schema.String),
+    // SPEC-325: what became of `missing` (`supported`, `withheld_verdict`, `unchecked`, ...) and whether it says "in the passages found".
+    missingOutcome: Schema.optionalKey(Schema.String),
+    missingScope: Schema.optionalKey(Schema.Boolean),
     // Every statement a check removed (both checks); `removedMeaning` is the part the meaning check removed.
     removed: Count,
     removedMeaning: Count,
@@ -430,7 +439,20 @@ const WrittenAnswerBody = Schema.Struct({
       facts: Schema.Array(Schema.Struct({
         ...ClaimDetails,
         n: Count, passage: Schema.optionalKey(Count), current: Schema.optionalKey(Schema.Boolean),
-        relation: Schema.optionalKey(Schema.String)
+        relation: Schema.optionalKey(Schema.String),
+        // SPEC-326 B7: what a fact shows beside its text.
+        modality: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        marks: Schema.optionalKey(Schema.Array(Schema.String)),
+        asWritten: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        reading: Schema.optionalKey(Schema.NullOr(Schema.Struct({
+          year: Schema.optionalKey(Schema.NullOr(Schema.Int)), month: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+          day: Schema.optionalKey(Schema.NullOr(Schema.Int))
+        }))),
+        yearQualifier: Schema.optionalKey(Schema.NullOr(Schema.Struct({
+          written: Schema.String, year: Schema.NullOr(Schema.Int), basis: Schema.String
+        }))),
+        alternatives: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+        candidates: Schema.optionalKey(Schema.Array(Schema.String))
       }))
     }),
     passages: Schema.Array(WrittenPassage)
@@ -449,7 +471,7 @@ export const readWritten = (body: unknown): Option.Option<Written> =>
 export const writtenLimit = 75_000
 
 // The address asks for the graph's links with `graph=1` (SPEC-106); any other address, `graph=0` included (retired), asks for the
-// default: no `graph` is sent, and the server decides (the passages alone, unless the instance has a router).
+// default: no `graph` is sent, and the server does not read the graph without it (SPEC-326 Amendment 2).
 export const graphOnIn = (search: string): boolean => new URLSearchParams(search).get("graph") === "1"
 
 export type WrittenOutcome =
@@ -533,8 +555,10 @@ export const noStatementsWords = "The model wrote no statement from the passages
 export const noStatementShownWords = "No statement of the answer could be shown."
 // Amendment 4: the model failed on an answer a moment ago, so the job is held and this one was not asked.
 export const jobHeldWords = "The model failed on an answer a moment ago, so this one was not asked. Try again shortly."
+export const checkFailedWords = "The answer could not be checked this time, so nothing unchecked is shown."
 export const rejectedWordsOf = (reason: string | undefined): string =>
-  reason === "wrong_language" ? wrongLanguageWords : reason === "no_statements" ? noStatementsWords : noStatementShownWords
+  reason === "wrong_language" ? wrongLanguageWords : reason === "no_statements" ? noStatementsWords
+    : reason === "check_unavailable" ? checkFailedWords : noStatementShownWords
 export const refusedWords = (reason: string | undefined): string =>
   reason === "daily_cap_reached"
     ? "Today's limit on written answers is used up."
@@ -542,11 +566,37 @@ export const refusedWords = (reason: string | undefined): string =>
 export const removedWords = (removed: number): string =>
   `${counted(removed, "statement", "statements")} removed: not supported by the passages`
 // SPEC-105: what the meaning check removed, and what it could not do.
+// SPEC-325 B1: the check can also drop a true statement, so the words say only that it did not confirm it, never that the sources disagree.
 export const removedMeaningWords = (removed: number): string =>
-  `${counted(removed, "statement", "statements")} removed: their sources say otherwise or less (a decision, a date, a sum or a person)`
-export const checkFailedWords = "Decisions, dates, sums and people could not be checked this time and were left out."
+  `${counted(removed, "statement", "statements")} removed: the check did not confirm ${removed === 1 ? "it" : "them"} in the sources. The passages found are below.`
+// A `missing` the check refused or gave no verdict for (`withheld_verdict`) would otherwise leave a half answer looking whole.
+export const missingRemovedWords = "A sentence about what the passages do not say was removed: the check did not confirm it."
 export const meaningCheckFailures: ReadonlyArray<string> = ["timed_out", "unavailable", "failed", "bad_answer", "daily_cap_reached", "no_time"]
 export const checkFailed = (written: Written): boolean => meaningCheckFailures.includes(written.answer.meaningCheck.state)
+// The could-not-check line under an answer whose words already say it (a rejected `check_unavailable`) is not said twice.
+export const showsCheckFailed = (written: Written): boolean =>
+  checkFailed(written) && !(written.answer.state === "rejected" && written.answer.reason === "check_unavailable")
+export const scopeWords = "in the passages found"
+export const moreWords = (count: number): string => `more in the sources (${count})`
+export const yearWords = (q: { readonly written: string; readonly year: number; readonly basis: string }): string =>
+  `${q.written} · year ${q.year} inferred ${basisWords(q.basis)}`
+// The code of what a year was inferred from, as a phrase a reader can follow; a code Web does not know is shown as its words.
+export const basisWords = (basis: string): string => {
+  const known: Record<string, string> = {
+    modified_time_weak: "from the file's last-change date, which is a weak guide",
+    modified_time: "from the file's last-change date",
+    document_date: "from a date written in the document",
+    explicit: "from the text"
+  }
+  return known[basis] ?? `from ${basis.replaceAll("_", " ")}`
+}
+// The statements shown at once, and those Web collapses under "more in the sources" (the child marks them `overflow`; none is removed).
+export const shownStatements = (written: Written) => written.answer.statements.filter((s) => s.overflow !== true)
+export const overflowStatements = (written: Written) => written.answer.statements.filter((s) => s.overflow === true)
+// `missing` is shown whole, with its scope when the check judged it an absence over all the passages.
+export const missingWords = (written: Written): string | undefined =>
+  written.answer.missing === null ? undefined
+    : written.answer.missingScope === true ? `${written.answer.missing} (${scopeWords})` : written.answer.missing
 // Statements removed by the citation check alone: `removed` counts both checks, and the meaning check has its own line.
 export const removedByCitations = (written: Written): number => Math.max(0, written.answer.removed - written.answer.removedMeaning)
 // "and M links of the graph" only when the graph gave links to this answer.
@@ -557,11 +607,17 @@ export const linksOf = (written: Written): number | undefined =>
 // The marks of one statement, plain text: through the graph, and checked against its source.
 export const joinedWords = "joined through the graph"
 export const checkedWords = "checked against the source"
+// SPEC-326 Amendment 2: the mark `number_not_in_cited` says only that a number was not matched in the cited passages (SPEC-325 B1.4
+// decides the mark, also for "3" against "03"); it never says that the number is absent or wrong.
+export const numberWords = "a number here was not matched in the cited passages; check it"
 export const proofWords = (status?: "changed" | "unavailable") =>
   status === "changed" ? "Source changed · request a fresh answer" : "Source could not be verified"
 
 export const marksOf = (statement: Written["answer"]["statements"][number]): ReadonlyArray<string> => [
   ...(statement.facts.length > 0 ? [joinedWords] : []),
+  ...(statement.marks?.includes("scope_passages_found") ? [scopeWords] : []),
+  ...(statement.marks?.includes("number_not_in_cited") && !statement.marks.includes("recited") ? [numberWords] : []),
+  ...(statement.yearQualifiers ?? (statement.yearQualifier ? [statement.yearQualifier] : [])).map(yearWords),
   ...(statement.check === "unavailable" ? [proofWords(statement.evidenceStatus)] : []),
   ...(statement.check === "unresolved" || statement.qualifier
     ? [statement.qualifier ? "Unresolved date · " + statement.qualifier.alternatives.join(" / ") : "Unresolved date"]
@@ -570,8 +626,8 @@ export const marksOf = (statement: Written["answer"]["statements"][number]): Rea
 
 // What a state of the answer says in the block, or undefined when it says nothing (and the Try again button, when it shows).
 export const stateWordsOf = (written: Written): string | undefined => {
-  const { state, reason, missing } = written.answer
-  if (state === "not_found") return missing ?? notFoundWords
+  const { state, reason } = written.answer
+  if (state === "not_found") return missingWords(written) ?? notFoundWords
   if (state === "rejected") return rejectedWordsOf(reason)
   if (state === "refused") return refusedWords(reason)
   if ((state === "unavailable" || state === "failed") && reason === "job_held") return jobHeldWords
@@ -580,7 +636,11 @@ export const stateWordsOf = (written: Written): string | undefined => {
 }
 export const retryable = (written: Written): boolean =>
   ["timed_out", "unavailable", "failed"].includes(written.answer.state) ||
-  (written.answer.state === "rejected" && (written.answer.reason === "wrong_language" || written.answer.reason === "no_statements"))
+  (written.answer.state === "rejected" && ["wrong_language", "no_statements", "check_unavailable"].includes(written.answer.reason ?? ""))
+// The line for a dropped `missing` (SPEC-325 B1): only when the check refused it or gave no verdict, in `answered` and `not_found`, and not
+// when the check could not run (the could-not-check line covers it).
+export const showsMissingRemoved = (written: Written): boolean =>
+  written.answer.missingOutcome === "withheld_verdict" && ["answered", "not_found"].includes(written.answer.state) && !checkFailed(written)
 // The meaning check's removal line shows only when the check ran: when it could not, its removals are the check's failure, said once.
 export const showsRemovedMeaning = (written: Written): boolean => written.answer.removedMeaning > 0 && !checkFailed(written)
 // The line under a written answer when the index was still being built (SPEC-068 Amendment 1, Part B), or undefined: the index is

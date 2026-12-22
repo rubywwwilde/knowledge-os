@@ -23,7 +23,7 @@ from test_hint_forms import seed_alias
 
 
 def test_the_versions_rise_and_the_second_looks_floor_stays():
-    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == (("2.12", "3.12"))
+    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == (("2.14", "3.14"))
     assert secondlook.VERSION_FLOOR == {2: (2, 5), 3: (3, 5)}
 
 
@@ -473,7 +473,7 @@ def test_x_a3_end_to_end_the_pick_goes_to_the_second_look_as_form_weak(tmp_path,
     ask = err.split("SECOND_LOOK_ASKED")[1].split("\n")[0]
     assert "pairs=1" in ask and "weak_pairs=1" in ask and "hint_pairs=0" in ask
     assert "form_weak=1" in err.split("MATCHES_DECIDED")[1].split("\n")[0] and "form_weak=1" in err.split("NOTE_RUN_FINISHED")[1].split("\n")[0]
-    assert out.draft["extractor_version"] == (("3.12" if staged else "2.12"))
+    assert out.draft["extractor_version"] == (("3.14" if staged else "2.14"))
     for text in ("агент остатков", "агента", "Под агента", "агент для сверки"):
         assert text not in err
 

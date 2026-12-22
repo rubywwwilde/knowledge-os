@@ -1,4 +1,7 @@
-"""Read one verified original from stdin. No paths, plug-ins, model calls or persisted previews."""
+"""Read one verified original from stdin. No paths, plug-ins, model calls or persisted previews.
+
+A citation lands where its own passage says (SPEC-325, B5): from the cited passage's source span, never from another passage or file,
+and never by a word list of any language."""
 
 from base64 import b64encode
 from html import unescape
@@ -28,6 +31,10 @@ def fallback(reason):
     return {"kind": "passage", "reason": reason}
 
 
+def norm(text):
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFC", unescape(text))).strip()
+
+
 def tokens(text):
     return re.findall(r"[^\W_]+", unicodedata.normalize("NFC", text).casefold())
 
@@ -40,183 +47,85 @@ def positions(haystack, needle):
             yield i
 
 
-def contains(words, fragment):
-    return next(positions(words, fragment), None) is not None
+# -- the content lines of a passage and the choice among them (B5, steps 1 and 2) --------------------------------------------
+
+# A line the converter generated or that only structures the note is not content: a heading, a picture, a comment, an alignment
+# label and a picture label (the converter's own markers), an empty emphasis line.
+STRUCTURE = re.compile(r"^\s*(?:#{1,6}\s|!\[|<!--|Uncertain alignment|Visual (?:transcription|description)|_\s*$)")
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[^\W\d_])")
+SHORT_WORDS = 3
 
 
-def matches_any(words, needles):
-    return any(contains(words, needle) for needle in needles)
+# The converter's own label of a scan's second reading: what follows it is the raw alignment of the same page, not new content.
+SECOND_READING = re.compile(r"^\s*Uncertain alignment")
 
 
-def numbers(words):
-    return {w for w in words if any(c.isdigit() for c in w)}
+def content_lines(source):
+    """The sentences of the passage's source span as (byte start, byte end, text), without structure lines.
+
+    A scan's second reading is the one case where a sentence is dropped: after the converter's `Uncertain alignment` label, a
+    sentence that only wraps an earlier one (it ends with that sentence, at a word boundary) is the same text read again. Nothing
+    is dropped from an ordinary file, and never a sentence that comes before the label."""
+    out, at, after = [], 0, False
+    for line in source.split("\n"):
+        length = len(line.encode())
+        if SECOND_READING.match(line):
+            after = True
+        elif line.strip() and not STRUCTURE.match(line):
+            pos = 0
+            for piece in SENTENCE_END.split(line):
+                offset = line.find(piece, pos)
+                pos = offset + len(piece)
+                start = at + len(line[:offset].encode())
+                text = piece.strip()
+                if text:
+                    out.append((start, start + len(piece.encode()), text, after))
+        at += length + 1
+    forms = [(norm(text), later) for _, _, text, later in out]
+
+    def repeats(form, later):
+        return later and any(not earlier and other != form and form.endswith(other) and not form[-len(other) - 1].isalnum()
+                             for other, earlier in forms)
+
+    return [row[:3] for row, (form, later) in zip(out, forms) if not repeats(form, later)]
 
 
-# An explicit source locator describes where the assertion was read.
-# Interpret the relation in the statement, never the label's wording,
-# position among citations, length or presence of a number.
-LOCATOR = re.compile(
-    r"\b(?:under|in|heading|title|section|chapter|appendix|subsection|document|file|"
-    r"в|из|под|раздел(?:а|е|ом)?|подраздел(?:а|е|ом)?|глав[аеы]|"
-    r"заголов(?:ок|ка|ком|ке)|названи[ея]|приложени[иея]|документ(?:а|е)?|файл(?:а|е)?)"
-    r"(?:\s+(?:entitled|titled|named|под названием))?\s*[:—-]?\s*$", re.I)
-INTRODUCES_QUOTE = re.compile(
-    r"\s*(?:says|states|reads|reports|lists|сообщает|гласит|указывает|содержит)?"
-    r"\s*:\s*[«“„\"‘]", re.I)
-QUOTATION = re.compile(r'"([^"]+)"|“([^”]+)”|«([^»]+)»|„([^“”]+)[“”]|‘([^’]+)’')
+def claim_tokens(text):
+    """The digit runs (`15.02` is 15 and 2) and the first five code points of every letter run of three or more letters: no month,
+    no number word, no stem table of any language."""
+    form = unicodedata.normalize("NFC", text).casefold()
+    return ({"#" + str(int(run)) for run in re.findall(r"\d+", form)}
+            | {run[:5] for run in re.findall(r"[^\W\d_]{3,}", form)})
 
 
-# Kazakh may mark the location *after* the quoted name. Match the
-# locative/ablative case of a following noun (including its possessive
-# forms), or a suffix attached to the closing mark. A free particle
-# such as да or де between coordinated clauses is not a case suffix.
-CASE_ENDING = r"(?:[дт][ае](?:ғы|гі)?|[дтн][ае]н)"
-POSTPOSED_LOCATION = re.compile(
-    rf"^\s*(?:[-‐‑]{CASE_ENDING}|"
-    rf"(?:(?:атты|деген|деп аталатын)\s+)?[а-яёәғқңөұүһі]{{2,}}{CASE_ENDING}|"
-    r"бойынша)\b", re.I)
+def is_short(text):
+    return len(re.findall(r"[^\W_]+", text)) <= SHORT_WORDS and not re.search(r"\d", text)
 
 
-COORDINATED = re.compile(
-    r"\s*(?:[,;]+|[,;]?\s*(?:and|or|but|и|или|а|және|әрі|немесе|да|де|та|те)\s*[,;]?)\s*", re.I)
-
-
-def ambiguous_identifier(phrase, neighbor, gap):
-    """A bare name and number may be an identifier. Do not infer that
-    it is another measurement from an unrelated quoted amount.
-    Coordinated assertions must remain independently resolvable.
-    """
-    if len(phrase) != 2 or not phrase[-1].isdecimal() or COORDINATED.fullmatch(gap):
-        return False
-    return bool(numbers(neighbor) - numbers(phrase))
-
-
-def locator_phrases(request):
-    claim = request["claim"]
-    spans = list(QUOTATION.finditer(claim))
-    phrases = [tokens(next(group for group in match.groups() if group)) for match in spans]
-    labels = set()
-    for index, match in enumerate(spans):
-        # Check only the unquoted gaps on either side. A case marker
-        # belongs to its own name even when the fact comes first or the
-        # source and fact land in separate retrieved passages.
-        left = spans[index - 1].end() if index else 0
-        right = spans[index + 1].start() if index + 1 < len(spans) else len(claim)
-        before = claim[left:match.start()]
-        after = claim[match.end():right]
-        if (LOCATOR.search(before) or INTRODUCES_QUOTE.match(claim[match.end():])
-                or POSTPOSED_LOCATION.match(after)):
-            labels.add(index)
-    # Resolve explicit locations first. A section number is never an
-    # amount competing with the value asserted in its own section.
-    ambiguous = set()
-    for i in range(len(spans) - 1):
-        if i in labels or i + 1 in labels:
-            continue
-        gap = claim[spans[i].end():spans[i + 1].start()]
-        for a, b in ((i, i + 1), (i + 1, i)):
-            if ambiguous_identifier(phrases[a], phrases[b], gap):
-                ambiguous.add(a)
-    return [phrases[i] for i in labels | ambiguous]
-
-
-def witnesses(request):
-    """Use complete local lines, never a character offset into the rendered text.
-
-    A quotation on a different page of the answer has no veto here. A
-    quoted label alone doesn't locate a predicate. In particular we need
-    the subject on the same line as its number, or the actor along with
-    the action. Never break a tie on length or order.
-    """
-    sent = tokens(request["sent"])
-    claim = tokens(request["claim"])
-    quoted = [tokens(q) for q in request["quotes"]]
-    unquoted = request["claim"]
-    for q in request["quotes"]:
-        unquoted = unquoted.replace(q, "", 1)
-    outside = tokens(unquoted)
-    required = numbers(outside)
-    labels = locator_phrases(request)
-    phrases = [q for q in quoted if q and q not in labels and contains(sent, q)]
-    source = unescape(request["source"])
-    # A generated picture label is not a witness. Compare
-    # complete words on both sides of the rendered/raw boundary.
-    lines = []
-    for line in source.splitlines():
-        if len(lines) > 32:
-            return lines
-        if re.match(r"^\s*(?:#{1,6}\s|<!--|Visual (?:transcription|description) \(picture \d+\))", line):
-            continue
-        line = re.sub(r"^\s*\d+[.)]\s+", "", line)
-        for piece in re.split(r"(?<=[.!?])\s+(?=[^\W\d_])", line):
-            row = tokens(piece)
-            if not row or not contains(sent, row) or row in lines:
-                continue
-            if request.get("inspect"):
-                lines.append(row)
-                continue
-            if not required.issubset(row):
-                continue
-            # A separate quoted label (including a name in a role
-            # claim) cannot establish the rest of the assertion.
-            local = [q for q in phrases if contains(row, q)]
-            # A partial quoted sentence is not evidence for the missing
-            # ending. A complete separate fact remains eligible.
-            if row not in local and any(contains(q, row) for q in quoted):
-                continue
-            if row in quoted and outside and (
-                    contains(tokens(request.get("context", "")), row) or
-                    request.get("role") and len(quoted) == 1 or
-                    len(quoted) == 1 and not numbers(row)):
-                continue
-            # A statement-level role flag need not describe both
-            # citations. A verbatim subject + quantity with a complete
-            # local predicate remains independently locatable. A name or
-            # bare number can never use this path.
-            embedded = [q for q in local if numbers(q) and required.issubset(q)
-                        and len(q) >= 3 and not numbers(q[:1])]
-            if request.get("role"):
-                embedded = [q for q in embedded if len(quoted) > 1 and not numbers(q[:2])]
-            if embedded:
-                lines.extend(q for q in embedded if q not in lines)
-                continue
-            if request.get("role"):
-                words = re.findall(r"[^\W\d_]+", piece)
-                if len(words) < 2 or all(word[0].isupper() for word in words):
-                    continue
-                # Require the whole actor/action pair, not a prefix
-                # (name alone) or suffix (action alone) of a claim.
-                if not contains(row, claim) and not (contains(claim, row) and len(row) >= 3):
-                    continue
-            if contains(row, claim) and (numbers(claim) or not numbers(row) or not quoted):
-                lines.append(row)
-                continue
-            # Another quotation may contain an unrelated quantity.
-            # Only the numbers in this clause constrain its evidence.
-            if row in local and len(row) >= 2 and not numbers(row) and len(quoted) > 1:
-                lines.append(row)
-                continue
-            if numbers(claim):
-                if not required and not any(numbers(q) for q in local):
-                    continue
-                # The unit following an amount cannot identify its
-                # subject. Require an anchored subject before the value.
-                first = next(i for i, word in enumerate(row) if numbers([word]))
-                start = max(0, first - 3)
-                if not first or not contains(claim, row[start:first+1]):
-                    continue
-                # A smaller value inside a larger one cannot witness it.
-                if not numbers(row).issubset(numbers(claim)):
-                    continue
-            elif len(row) < 2 or not contains(claim, row):
-                continue
-            lines.append(row)
-    return lines
+def choose(lines, claim):
+    """(the chosen line or None, why): `single`, `unique` (at least two shared tokens, ahead of the next line by at least one, and not a
+    short line), else `tie`, `short_line` or `no_overlap`, which land at passage precision."""
+    if len(lines) == 1:
+        return lines[0], "single"
+    want = claim_tokens(claim)
+    words = {token for token in want if not token.startswith("#")}
+    # digits alone (a shared date) are not evidence that a line says the claim: a claim with letters is matched only among the lines
+    # that share a letter token with it
+    scores = sorted(((len(want & tokens), index) for index, (_, _, text) in enumerate(lines)
+                     for tokens in [claim_tokens(text)] if not words or words & tokens), reverse=True)
+    if not scores or scores[0][0] < 2:
+        return None, "no_overlap"
+    best, index = scores[0]
+    if len(scores) > 1 and best - scores[1][0] < 1:
+        return None, "tie"
+    if is_short(lines[index][2]):
+        return None, "short_line"
+    return lines[index], "unique"
 
 
 def selected(candidates, choice):
     if not candidates:
-        return fallback("no_witness")
+        return fallback("no_location")
     if len(candidates) > 32:
         return fallback("limit")
     if choice is None:
@@ -228,18 +137,26 @@ def selected(candidates, choice):
     return candidates[choice - 1]
 
 
-def document(data, needles, choice):
+def stamped(target, precision, why, count):
+    if "kind" in target and target["kind"] != "passage":
+        target.update(precision=precision, lineChoice=why, contentLines=count)
+    elif target.get("choices"):
+        target.update(lineChoice=why, contentLines=count)
+    return target
+
+
+def paragraphs_of(data):
     with ZipFile(BytesIO(data)) as package:
         part = package.getinfo("word/document.xml")
         if part.file_size > 8_000_000 or sum(x.filename == part.filename for x in package.infolist()) != 1:
-            return fallback("limit")
+            return None
         xml = package.read(part).decode("utf-8-sig")
         if "<!DOCTYPE" in xml or "<!ENTITY" in xml:
-            return fallback("invalid_location")
+            return None
     word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     body = ElementTree.fromstring(xml).find(word + "body")
     if body is None:
-        return fallback("invalid_location")
+        return None
     paragraphs = []
     for node in body.iter(word + "p"):
         runs = []
@@ -249,16 +166,49 @@ def document(data, needles, choice):
             elif run.tag in {word + "tab", word + "br", word + "cr"}:
                 runs.append("\t" if run.tag == word + "tab" else "\n")
         paragraphs.append("".join(runs))
-    options = [{"kind": "paragraph", "paragraph": n} for n, text in enumerate(paragraphs, 1)
-               if matches_any(tokens(text), needles)]
-    target = selected(options, choice)
-    if target["kind"] == "paragraph":
-        i = target["paragraph"] - 1
-        if len(paragraphs[i]) > 32_000:
-            return fallback("limit")
-        target.update(text=paragraphs[i], before=paragraphs[i-1][-800:] if i else "",
-                      after=paragraphs[i+1][:800] if i+1 < len(paragraphs) else "")
+    return paragraphs
+
+
+def paragraph_target(paragraphs, first, last, precision):
+    i = first - 1
+    text = "\n".join(paragraphs[i:last])
+    if len(text) > 32_000:
+        return fallback("limit")
+    target = {"kind": "paragraph", "paragraph": first, "text": text, "before": paragraphs[i - 1][-800:] if i else "",
+              "after": paragraphs[last][:800] if last < len(paragraphs) else ""}
+    if last > first:
+        target["last"] = last
     return target
+
+
+def document(data, request, lines, chosen, choice):
+    paragraphs = paragraphs_of(data)
+    if paragraphs is None:
+        return fallback("invalid_location")
+    forms = [norm(t) for t in paragraphs]
+
+    def hits(text):
+        want = norm(text)
+        exact = [n for n, form in enumerate(forms, 1) if form == want]
+        return exact or [n for n, form in enumerate(forms, 1) if want and want in form]
+
+    if chosen is not None:
+        found = hits(chosen[2])
+        options = [{"kind": "paragraph", "paragraph": n} for n in found]
+        target = selected(options, choice)
+        if target["kind"] == "paragraph":
+            target = paragraph_target(paragraphs, target["paragraph"], target["paragraph"], "line")
+        return target, "line"
+    per_line = [hits(text) for _, _, text in lines]
+    if not per_line or any(not found for found in per_line):
+        return fallback("no_location"), "passage"
+    for found in per_line:
+        if len(found) > 1:
+            return selected([{"kind": "paragraph", "paragraph": n} for n in found], choice), "passage"
+    first, last = min(f[0] for f in per_line), max(f[0] for f in per_line)
+    if last - first > 64:
+        return fallback("limit"), "passage"
+    return paragraph_target(paragraphs, first, last, "passage"), "passage"
 
 
 def valid_box(b, width, height):
@@ -268,160 +218,137 @@ def valid_box(b, width, height):
             and (b["right"] - b["left"]) * (b["bottom"] - b["top"]) < width * height * 0.9)
 
 
-def regions(page, number, mapped, needles):
+def native_boxes(page, needle):
+    """The boxes of the word run `needle` on the page's native text layer (PDFium's glyphs, in top-left points)."""
     width, height = page.get_size()
-    if not (isfinite(width) and isfinite(height) and 0 < width <= 14400 and 0 < height <= 14400):
+    if not (isfinite(width) and isfinite(height) and 0 < width <= 14400 and 0 < height <= 14400) or not needle:
         return []
     boxes = []
-    # For native text, use the original glyphs and PDFium's bottom-left page coordinates.
     layer = page.get_textpage()
     try:
         count = layer.count_chars()
-        if count > MAX_PAGE_CHARACTERS:
+        if not count or count > MAX_PAGE_CHARACTERS:
             return []
-        text = layer.get_text_range(0, count, errors="replace") if count else ""
-        if text.strip() and len(text) == count and page.get_rotation() == 0:
-            words = list(re.finditer(r"[^\W_]+", text))
-            values = [unicodedata.normalize("NFC", w.group()).casefold() for w in words]
-            x, _, _, y = page.get_bbox()
-            for at, needle in ((i, span) for span in needles for i in positions(values, span)):
-                first, stop = words[at].start(), words[at + len(needle) - 1].end()
-                # Matching uses words. The crop also needs the adjacent printed
-                # delimiters and sentence ending, measured in the original font.
-                while first and (unicodedata.category(text[first-1]) in {"Ps", "Pi"}
-                                 or text[first-1] in {"'", '"'}):
-                    first -= 1
-                while stop < count and unicodedata.category(text[stop]) in {"Pe", "Pf", "Po", "Pd", "Pc"}:
-                    stop += 1
-                glyphs = [layer.get_charbox(i) for i in range(first, stop) if not text[i].isspace()]
-                bounds = {"origin": "top_left", "unit": "pt", "pageWidth": width, "pageHeight": height,
-                          "left": max(0, min(a[0] for a in glyphs) - x - 2),
-                          "right": min(width, max(a[2] for a in glyphs) - x + 2),
-                          "top": max(0, y - max(a[3] for a in glyphs) - 2),
-                          "bottom": min(height, y - min(a[1] for a in glyphs) + 2)}
-                if valid_box(bounds, width, height):
-                    boxes.append(bounds)
-                if len(boxes) > 32:
-                    break
+        text = layer.get_text_range(0, count, errors="replace")
+        if not text.strip() or len(text) != count or page.get_rotation() != 0:
+            return []
+        words = list(re.finditer(r"[^\W_]+", text))
+        values = [unicodedata.normalize("NFC", w.group()).casefold() for w in words]
+        x, _, _, y = page.get_bbox()
+        for at in positions(values, needle):
+            first, stop = words[at].start(), words[at + len(needle) - 1].end()
+            glyphs = [layer.get_charbox(i) for i in range(first, stop) if not text[i].isspace()]
+            bounds = {"origin": "top_left", "unit": "pt", "pageWidth": width, "pageHeight": height,
+                      "left": max(0, min(a[0] for a in glyphs) - x - 2), "right": min(width, max(a[2] for a in glyphs) - x + 2),
+                      "top": max(0, y - max(a[3] for a in glyphs) - 2), "bottom": min(height, y - min(a[1] for a in glyphs) + 2)}
+            if valid_box(bounds, width, height):
+                boxes.append(bounds)
+            if len(boxes) > 32:
+                break
     finally:
         layer.close()
-    if boxes:
-        return boxes
-    for item in mapped:
-        b = item.get("bbox")
-        if item["number"] == number and not valid_box(b, width, height):
-            return []
-        if item["number"] == number and valid_box(b, width, height) and b not in boxes:
-            boxes.append(b)
     return boxes
 
 
-def page_locations(request, needles):
-    # The range in the original note body and the rendered excerpt need not
-    # be equal. Only a range that slices the actual source can select a page.
-    source = request["source"].encode()
+def located(request, start, end):
+    """The conversion's own locations (page and box) that hold bytes `start..end` of the passage's source span; only a range that
+    slices the actual source counts."""
     extent = request.get("sourceRange")
-    if not extent or extent["offset"] < 0 or extent["bytes"] != len(source):
+    if not extent or extent["offset"] < 0 or extent["bytes"] != len(request["source"].encode()):
         return []
-    matched = []
+    out = []
     for item in request.get("locations", []):
-        if item["kind"] != "page":
+        if item.get("kind") != "page" or not item.get("bbox"):
             continue
-        location = item["sourceRange"]
-        start = location["offset"] - extent["offset"]
-        end = start + location["bytes"]
-        if 0 <= start < end <= len(source) and matches_any(tokens(unescape(source[start:end].decode())), needles):
-            matched.append(item)
-    return matched
+        at = item["sourceRange"]["offset"] - extent["offset"]
+        if 0 <= at <= start and end <= at + item["sourceRange"]["bytes"]:
+            b = item["bbox"]
+            if valid_box(b, b["pageWidth"], b["pageHeight"]):
+                out.append({"kind": "page", "number": item["number"], "bbox": b})
+    return out
 
 
-def matching_pages(doc, numbers, needles):
-    # A plain PDFium note may have no page map. Read only the native text
-    # layer here. Complete the bounded pass before trusting any one hit.
-    if len(numbers) > MAX_PDF_PAGES:
-        return None
-    remaining = MAX_PDF_CHARACTERS
-    matches = []
-    for number in numbers:
-        page = doc[number - 1]
+def union(boxes):
+    first = boxes[0]
+    return {**first, "left": min(b["left"] for b in boxes), "top": min(b["top"] for b in boxes),
+            "right": max(b["right"] for b in boxes), "bottom": max(b["bottom"] for b in boxes)}
+
+
+def whole_page(doc, number):
+    page = doc[number - 1]
+    try:
+        width, height = page.get_size()
+        return {"kind": "page", "number": number, "bbox": {"origin": "top_left", "unit": "pt", "left": 0, "top": 0, "right": width,
+                                                          "bottom": height, "pageWidth": width, "pageHeight": height}}
+    finally:
+        page.close()
+
+
+def line_options(doc, request, line, numbers):
+    """Where one content line is: the conversion's location inside the passage's range, else the native text layer of the pages."""
+    start, end, text = line
+    mapped = located(request, start, end)
+    if mapped:
+        return mapped
+    needle = tokens(text)
+    options = []
+    for n in numbers:
+        page = doc[n - 1]
         try:
-            layer = page.get_textpage()
-            try:
-                count = layer.count_chars()
-                if not 0 <= count <= min(remaining, MAX_PAGE_CHARACTERS):
-                    return None
-                remaining -= count
-                if not count:
-                    continue
-                text = layer.get_text_range(0, count, errors="replace")
-                if matches_any(tokens(text), needles):
-                    matches.append(number)
-                    if len(matches) > MAX_REGION_PAGES:
-                        return None
-            finally:
-                layer.close()
+            options.extend({"kind": "page", "number": n, "bbox": b} for b in native_boxes(page, needle))
         finally:
             page.close()
-    return matches
+        if len(options) > 32:
+            break
+    return options
 
 
-def pdf(data, request, needles, choice):
+def pdf(data, request, lines, chosen, choice):
     import pypdfium2 as pdfium
     with pdfium.PdfDocument(data) as doc:
         span = request.get("page") or {"first": 1, "last": len(doc)}
         first, last = span["first"], span["last"]
         if not 1 <= first <= last <= len(doc):
-            return fallback("invalid_location")
-        mapped = page_locations(request, needles)
-        if mapped:
-            numbers = sorted({item["number"] for item in mapped})
-            if numbers[0] < first or numbers[-1] > last:
-                return fallback("invalid_location")
+            return fallback("invalid_location"), "page"
+        numbers = list(range(first, last + 1))
+        if len(numbers) > MAX_PDF_PAGES:
+            return fallback("limit"), "page"
+        if chosen is not None:
+            options, precision = line_options(doc, request, chosen, numbers), "line"
         else:
-            numbers = range(first, last + 1)
-        narrowed = bool(mapped) or len(numbers) > MAX_REGION_PAGES
-        if len(numbers) > MAX_REGION_PAGES:
-            if mapped:
-                return fallback("limit")
-            numbers = matching_pages(doc, numbers, needles)
-            if numbers is None:
-                return fallback("limit")
-        options = []
-        for n in numbers:
-            page = doc[n - 1]
-            try:
-                boxes = regions(page, n, mapped, needles)
-                if narrowed and not boxes:
-                    # A second candidate with no drawable region cannot
-                    # silently turn another candidate into a unique hit.
-                    return fallback("missing_geometry")
-                options.extend({"kind": "page", "number": n, "bbox": b} for b in boxes)
-            finally:
-                page.close()
+            rows = [line_options(doc, request, line, numbers) for line in lines]
+            found = [o for row in rows for o in row[:1] if len(row) == 1]
+            ambiguous = [row for row in rows if len(row) > 1]
+            if ambiguous:
+                options = ambiguous[0]
+            else:
+                by_page = {}
+                for o in found:
+                    by_page.setdefault(o["number"], []).append(o["bbox"])
+                options = [{"kind": "page", "number": n, "bbox": union(boxes)} for n, boxes in sorted(by_page.items())]
+            precision = "passage"
         if not options:
-            if not mapped and request.get("distinguishOriginal"):
-                # Keep the absence of a matching native text run separate
-                # from a matching scan block without verified geometry.
-                if not request.get("locations") and matching_pages(doc, range(first, last+1), needles) == []:
-                    return fallback("no_original_match")
-            return fallback("missing_geometry")
+            # No geometry at all: open the page, unmarked, when one page holds the passage; offer the pages when several do.
+            options, precision = [whole_page(doc, n) for n in numbers[:33]], "page"
+            if len(numbers) > 32:
+                return fallback("limit"), precision
         target = selected(options, choice)
         if target["kind"] != "page":
-            return target
+            return target, precision
         page = doc[target["number"] - 1]
         b = target["bbox"]
         scale = min(2.5, 2800 / max(page.get_size()))
         bitmap = page.render(scale=scale)
         try:
             image = bitmap.to_pil()
-            crop = image.crop((floor(scale*b["left"]), floor(scale*b["top"]),
-                               ceil(scale*b["right"]), ceil(scale*b["bottom"])))
+            crop = image.crop((floor(scale*b["left"]), floor(scale*b["top"]), ceil(scale*b["right"]), ceil(scale*b["bottom"])))
             png = BytesIO()
             crop.save(png, "PNG")
-            if png.tell() > 3_750_000 or crop.convert("L").getextrema()[0] == crop.convert("L").getextrema()[1]:
-                return fallback("render_failed")
+            flat = crop.convert("L").getextrema()
+            if png.tell() > 3_750_000 or (precision != "page" and flat[0] == flat[1]):
+                return fallback("render_failed"), precision
             target.update(data=b64encode(png.getvalue()).decode())
-            return target
+            return target, precision
         finally:
             bitmap.close()
             page.close()
@@ -481,7 +408,7 @@ def audio(data, request):
             "data": b64encode(stream.getvalue()).decode()}
 
 
-def frame(data, request, needles, choice):
+def frame(data, request, lines, chosen, choice):
     from PIL import Image, ImageOps
     with Image.open(BytesIO(data), formats=("PNG", "JPEG", "TIFF", "GIF", "WEBP", "BMP")) as image:
         count = getattr(image, "n_frames", 1)
@@ -490,8 +417,9 @@ def frame(data, request, needles, choice):
         sources = request.get("frames") or []
         if any(not 1 <= part["number"] <= count for part in sources):
             return fallback("invalid_location")
+        wanted = [chosen] if chosen is not None else lines
         options = [{"kind": "frame", "number": part["number"]} for part in sources
-                   if matches_any(tokens(unescape(part["text"])), needles)]
+                   if any(norm(text) in norm(part["text"]) for _, _, text in wanted)]
         if not sources and count == 1:
             options = [{"kind": "frame", "number": 1}]
         target = selected(options, choice)
@@ -514,30 +442,24 @@ def frame(data, request, needles, choice):
 def preview(request, data):
     if request["kind"] == "media":
         return audio(data, request)
-    needles = witnesses(request)
-    if len(needles) > 32:
+    lines = content_lines(request["source"])
+    if not lines:
+        return fallback("no_location")
+    if len(lines) > 256:
         return fallback("limit")
-    if not needles:
-        return fallback("no_witness")
+    chosen, why = choose(lines, request["claim"])
+    count = len(lines)
     if request["kind"] == "text":
-        # Server verified the entire source against the original. Return
-        # only complete, locally witnessed sent sentences. A second match
-        # is a reason to stay at the passage, never to choose the first.
-        sentences = [part for line in request["sent"].splitlines()
-                     for part in re.split(r"(?<=[.!?])\s+(?=[^\W\d_])", line)
-                     if matches_any(tokens(part), needles)]
-        if len(sentences) != 1:
-            return fallback("ambiguous" if sentences else "no_witness")
-        return {"kind": "text", "text": sentences[0]}
+        # The server verified the whole source against the original: return the chosen sentence, or the passage's span.
+        return stamped({"kind": "text", "text": chosen[2] if chosen else request["source"]}, "line" if chosen else "passage", why, count)
     if request["kind"] == "image":
-        result = frame(data, request, needles, request.get("choice"))
-    elif request["kind"] == "docx":
-        result = document(data, needles, request.get("choice"))
+        result = frame(data, request, lines, chosen, request.get("choice"))
+        return stamped(result, "page", why, count)
+    if request["kind"] == "docx":
+        result, precision = document(data, request, lines, chosen, request.get("choice"))
     else:
-        result = pdf(data, request, needles, request.get("choice"))
-    if result.get("reason") == "no_witness" and request.get("distinguishOriginal"):
-        return fallback("no_original_match")
-    return result
+        result, precision = pdf(data, request, lines, chosen, request.get("choice"))
+    return stamped(result, precision, why, count)
 
 
 if __name__ == "__main__":

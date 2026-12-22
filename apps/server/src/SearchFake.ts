@@ -221,8 +221,10 @@ export const idleSearch: SearchApi = {
     answer: {
       state: "not_configured", reason: "answer_not_configured", statements: [], missing: null, removed: 0, removedMeaning: 0,
       meaningCheck: {
-        state: "not_run", version: "c1", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0
+        state: "not_run", version: "c3", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0,
+        missingVerdict: null, recited: 0, citesDropped: 0
       },
+      missingOutcome: "none", missingScope: false,
       graph: { state: "not_read", seeds: { named: 0, owner: false, passages: 0 }, objectsVisited: 0, facts: [] },
       passages: [], passagesWithheld: 0, model: null
     }

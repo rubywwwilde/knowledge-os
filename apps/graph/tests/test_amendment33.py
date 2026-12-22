@@ -39,7 +39,7 @@ def test_anchored():
 
 
 def test_the_versions_rise():
-    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == (("2.12", "3.12"))
+    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == (("2.14", "3.14"))
     assert prompt_mod.stage_digest("second_look").startswith("18d728285bdd5d8f")
     assert secondlook.VERSION_FLOOR == {2: (2, 5), 3: (3, 5)}
 
@@ -282,7 +282,7 @@ def test_ii_a_the_first_of_a_kind_goes_to_the_second_look(stand, capsys):
     assert_weak_pair(out, known, err)
     assert out.counts["form_weak"] == 1 and out.counts["merges_unquoted"] == 1
     assert "form_weak=1" in events(err, "MATCHES_DECIDED")[0] and "merges_unquoted=1" in events(err, "MATCHES_DECIDED")[0]
-    assert len(stand.objects("product")) == 2 and out.draft["extractor_version"] == "2.12"
+    assert len(stand.objects("product")) == 2 and out.draft["extractor_version"] == "2.14"
     for text in ("агент остатков", "агента", "Под агента"):
         assert text not in err
 

@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -66,11 +67,14 @@ def started(tmp_path, script, *extra):
     path = tmp_path / "script.json"
     path.write_text(json.dumps(script))
     port = free_port()
+    # stdin is a pipe this process alone holds: its close, by exit or by SIGKILL, is the stub's request to stop (no teardown runs then).
     process = subprocess.Popen([sys.executable, "-B", str(STUB), "--port", str(port), "--script", str(path), *extra],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               env={**os.environ, "KOS_SEARCH_EXIT_WITH_HOST": "1"})
     try:
         yield Stand(process, port)
     finally:
+        process.stdin.close()
         if process.poll() is None:
             process.send_signal(signal.SIGTERM)
         try:
@@ -94,21 +98,21 @@ def test_it_prints_its_ready_line_and_answers_on_loopback_only(tmp_path):
 
 def test_an_answer_call_gets_the_scripts_content_and_cost_and_a_check_call_its_own_lists_step(tmp_path):
     script = {"answer": [{"content": {"answerable": True, "statements": [], "missing": "x"}, "cost": 0.005}],
-              "check": [{"content": {"verdicts": [{"statement": 1, "verdict": "overstated"}]}, "cost": None}]}
+              "check": [{"content": {"verdicts": [{"item": "S1", "verdict": "overstated", "reason": "stronger_than_source", "absence": False, "support": []}]}, "cost": None}]}
     with started(tmp_path, script) as stand:
         status, _h, payload = stand.chat()
         assert status == 200 and json.loads(message_of(payload)) == {"answerable": True, "statements": [], "missing": "x"}
         assert json.loads(payload)["usage"]["cost"] == 0.005 and json.loads(payload)["provider"] == "Stub_Up"
         status, _h, payload = stand.chat(CHECK_FORMAT)
-        assert json.loads(message_of(payload)) == {"verdicts": [{"statement": 1, "verdict": "overstated"}]}
+        assert json.loads(message_of(payload)) == {"verdicts": [{"item": "S1", "verdict": "overstated", "reason": "stronger_than_source", "absence": False, "support": []}]}
         assert "cost" not in json.loads(payload)["usage"]
 
 
 def test_the_defaults_answer_a_check_with_every_statement_supported_and_cost_what_the_spec_says(tmp_path):
     with started(tmp_path, {}) as stand:
         _s, _h, payload = stand.chat(CHECK_FORMAT)
-        assert json.loads(message_of(payload)) == {"verdicts": [{"statement": 1, "verdict": "supported"},
-                                                                {"statement": 2, "verdict": "supported"}]}
+        assert json.loads(message_of(payload)) == {"verdicts": [
+            {"item": f"S{n}", "verdict": "supported", "reason": "matches", "absence": False, "support": [1]} for n in (1, 2)]}
         assert json.loads(payload)["usage"]["cost"] == 0.0004
         assert json.loads(stand.chat()[2])["usage"]["cost"] == 0.0008
         _s, _h, payload = stand.post("/embeddings", {"input": ["a", "b"], "dimensions": 4})
@@ -315,3 +319,33 @@ def test_a_router_call_and_a_selection_call_have_their_own_lists(tmp_path):
         plain = stand.post("/rerank", {"model": "m", "query": "q", "documents": ["a", "b"]})[2]
         assert json.loads(plain)["usage"]["cost"] == 4.8e-07
         assert [r["kind"] for r in stand.requests()["requests"]] == ["route", "select", "rerank"]
+
+
+def test_a_killed_starter_does_not_leave_the_stub_running(tmp_path):
+    code = ("import sys, time\nsys.path.insert(0, sys.argv[1])\nfrom pathlib import Path\nfrom test_answer_stub import started\n"
+            "with started(Path(sys.argv[2]), {}) as stand:\n    print(stand.process.pid, flush=True)\n    time.sleep(300)\n")
+    holder = subprocess.Popen([sys.executable, "-B", "-c", code, str(Path(__file__).parent), str(tmp_path)], stdout=subprocess.PIPE, text=True)
+    stub = 0
+    try:
+        stub = int(holder.stdout.readline())
+        os.kill(stub, 0)
+        os.kill(holder.pid, signal.SIGKILL)       # no teardown runs, as when a run is killed
+        holder.wait()
+        end = time.monotonic() + 20
+        gone = False
+        while time.monotonic() < end and not gone:
+            try:
+                os.kill(stub, 0)
+                time.sleep(0.2)
+            except ProcessLookupError:
+                gone = True
+        assert gone, "the stub outlived its killed starter"
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait()
+        if stub:
+            try:
+                os.kill(stub, signal.SIGTERM)
+            except ProcessLookupError:
+                pass

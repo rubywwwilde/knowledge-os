@@ -198,6 +198,14 @@ def test_the_leak_case_a_narrowed_file_keeps_what_came_from_another_note_out_of_
     use_file(monkeypatch, tmp, HEAD + OPENAI + JOB + rule("all"))
     scripted.replies = [priced(LEAK)]
     assert process(lake, data, capsys, "--content-id", CIDS[1], "--today", "2027-02-01")[0] == 0          # N2 under `all`
+    # SPEC-326: a model alias the note does not hold is dropped, so N2's form is put in the store as an earlier run of N2 left it
+    store = Store.open(data)
+    index = ObjectIndex(store)
+    kestrel = next(k for k in index.all("organization") if k.name == "Kestrel Shelving Ltd")
+    run_n2 = store.one("SELECT run FROM run_runs WHERE source_content_id=? ORDER BY started_at DESC, rowid DESC", (CIDS[1],))["run"]
+    with store.tx():
+        index.add_alias(kestrel.object_id, "Zorblax Holdings", run_n2)
+    store.close()
     scripted.replies, scripted.bodies = [priced(AGAIN)], []
     assert process(lake, data, capsys, "--content-id", CIDS[0], "--again", "--today", "2027-02-01")[0] == 0   # control: still `all`
     assert "Zorblax Holdings" in scripted.bodies[0].decode()                  # the form of N2 does reach the request when all is allowed

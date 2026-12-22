@@ -7,6 +7,8 @@ reading of the note over MCP (`read_note`, `processing`, `get_object`) and the h
 
 from __future__ import annotations
 
+import unicodedata
+
 import hashlib
 import json
 import time
@@ -20,8 +22,9 @@ from kos_graph.errors import LakeError
 from kos_graph.extraction import EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, extractor_version as route_version, batch as batch_mod, draft as draft_mod, matching, conceptbar, nickname
 from kos_graph.extraction import egress as egress_mod, model as model_mod, repeats as repeats_mod, secondlook, stage_blocks, stages as stages_mod
 from kos_graph.inbox import place as inbox_place
-from kos_graph.extraction import note as note_mod, evidence, persist, prompt as prompt_mod, quotes, reference as reference_mod, taskcheck, tasknames, givenname
+from kos_graph.extraction import linklook, note as note_mod, evidence, persist, prompt as prompt_mod, quotes, reference as reference_mod, taskcheck, tasknames, givenname
 from kos_graph.extraction.index import ObjectIndex
+from kos_graph.extraction import normalize
 from kos_graph.extraction.normalize import normalise, sentences
 from kos_graph.extraction.registry_view import ModelView
 from kos_graph.harness import inputs as inputs_mod
@@ -376,7 +379,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
         quotes.record(item, result)                   # amendment 39: `quote_match`, `quote_matches`
         if result.found:
             found += 1
-            if not result.complete_clause and item["kind"] in ("date", "object"):
+            if not result.complete_clause and item["kind"] in ("date", "object", "value"):
                 item["partial_clause"] = True
             if result.text != item["quote"]:
                 item["quote_at_range"] = result.text
@@ -461,19 +464,28 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
         if d.decision in ("new", "unsure"):
             new_ids[d.object_id] = item
     repeats_mod.resolve(items)
-    kept_total, script_refused, taken = 0, 0, {}
+    kept_total, script_refused, taken, unseen = 0, 0, {}, 0
+    note_text = unicodedata.normalize("NFC", read.eligible.text).casefold()
     for item in items:
         d = decisions.get(draft_mod.ikey(item))
         if d is not None and item["kind"] == "object":
             refused = []
             allowed, kept = matching.alias_plan(index, item, d, taken, params.registry, refused)
             item["alias_forms"] = allowed
+            if item["kind"] == "object" and allowed:       # SPEC-326 B1: an alias is kept only when the note itself writes it
+                held = [form for form in allowed if form == item["name"] or normalize.alias_in_note(form, note_text)]
+                if len(held) != len(allowed):
+                    item["aliases_unseen"] = [form for form in allowed if form not in held]
+                    unseen += len(item["aliases_unseen"])
+                    item["alias_forms"] = held
             if kept:
                 item["aliases_kept"] = kept
                 kept_total += len(kept)
             if refused:                                  # amendment 25: kept in the draft item, counted apart from `aliases_kept`
                 item["alias_refused"] = refused
                 script_refused += len(refused)
+    if unseen:
+        log.event(6, "extract", "ALIASES_CHECKED", run=run, unseen=unseen)
     sl_counts = {"second_look_asked": 0, "second_look_same": 0, "second_look_refused": 0, **sl_counts}
     log.event(9, "match", "MATCHES_DECIDED", run=run, **matching.counts(decisions, items, by_stem=block.by_stem, aliases_kept=kept_total,
                                                                            owner_aliases_dropped=owner_dropped,
@@ -513,6 +525,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
 
     # step 12: the draft and the index rows of the new objects, in one transaction
     placing = (lambda: inbox_place.place(store, run, items, proposals)) if staged else None
+    refs = reference_mod.complete(refs, items)
     meeting_id, draft, draft_id, placed = _store_step(params, run, read, refs, seeds, items, decisions, new_ids, content_id, note_content_id,
                              epoch, view, block, lambda its, fails: make_draft(its, fails, proposals), got, placing,
                              file_name=file_name)
@@ -526,7 +539,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
     facts = batch_mod.NoteFacts(file or f"content:{content_id}", content_id, epoch, note_content_id, refs, seeds,
                                 read.records_meeting, meeting_id, file_name=file_name, file_mentions=file_mentions)
     built = batch_mod.build(facts, draft, index, view)
-    evidence.prepare(built, facts, draft, read, index)
+    evidence.prepare(built, facts, draft, read, index, looker=linklook.looker_for(params))
     s = built.stats
     log.event(7, "handoff", "BATCH_BUILT", run=run, objects=s["objects"], claims=s["claims"], by_model=s["by_model"],
               by_code=s["by_code"], dates_kept=s["dates_kept"], parties_unresolved=s["parties_unresolved"], complete=True,

@@ -123,7 +123,8 @@ def read_history(S, object_id: str, as_of: dt.date, include_all: bool = False) -
     decoded = [_decode(S, _read_assertion(S, a)) for a in listed]
     by_class = defaultdict(list)
     for d in decoded:
-        a = rules.A(d["assertion"], d["value"], d["vf"], d["vt"], d["time_kind"], d["ref"], 0, d["status"], {"d": d})
+        a = rules.A(d["assertion"], d["value"], d["vf"], d["vt"], d["time_kind"], d["ref"], 0, d["status"], {"d": d},
+                    date_class=bool(S.reg.classes.get(d["relation"]) and S.reg.classes[d["relation"]].value_kind == "dates"))
         by_class[d["relation"]].append(a)
     classes = []
     for relation, items in sorted(by_class.items(), key=lambda kv: str(kv[0])):

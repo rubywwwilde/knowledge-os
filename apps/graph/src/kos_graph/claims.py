@@ -19,7 +19,7 @@ TIME_KINDS = ("starts", "ends", "holds_at")
 _SOURCE_FIELDS = {"file", "content_id", "note_epoch", "note_content_id", "reference", "complete"}
 _REFERENCE_FIELDS = {"document_date", "meeting_date", "modified_at"}
 _BATCH_FIELDS = {"format", "source", "objects", "claims"}
-_CLAIM_FIELDS = {"origin", "subject", "relation", "object", "value", "time", "unit", "byte_range", "quote", "rule"}
+_CLAIM_FIELDS = {"origin", "subject", "relation", "object", "value", "time", "unit", "byte_range", "quote", "rule", "reading", "change", "unresolved"}
 _DECLARATION_FIELDS = {"ref", "type", "name", "aliases", "lake_id", "rename_from", "retype_from"}
 _VALUE_KINDS = {"number", "date", "text"}
 
@@ -132,10 +132,18 @@ def _check_claim(c, line: int) -> None:
     if not isinstance(t, list):
         _refuse("bad_shape", line)
     for m in t:
-        if not isinstance(m, dict) or set(m) - {"as_written", "kind"}:
+        if not isinstance(m, dict) or set(m) - {"as_written", "kind", "reading"}:
             _refuse("bad_shape" if isinstance(m, dict) is False else "unknown_field", line)
-        if not _is_str(m.get("as_written")) or m.get("kind") not in TIME_KINDS:
+        if not _is_str(m.get("as_written")) or m.get("kind") not in TIME_KINDS or not _is_reading(m.get("reading")):
             _refuse("bad_shape", line)
+    if not _is_reading(c.get("reading")):
+        _refuse("bad_shape", line)
+    if "unresolved" in c and (c["unresolved"] is not True or not isinstance(v, dict) or next(iter(v), None) != "date"):
+        _refuse("bad_shape", line)          # A1: only a date value that names no single day carries it
+    move = c.get("change")
+    if move is not None and (not isinstance(move, dict) or set(move) != {"previous_as_written", "modality"}
+                             or not all(isinstance(v, str) for v in move.values())):
+        _refuse("bad_shape", line)
     for name in ("unit", "quote", "rule"):
         if c.get(name) is not None and not isinstance(c[name], str):
             _refuse("bad_shape", line)
@@ -143,6 +151,12 @@ def _check_claim(c, line: int) -> None:
         _refuse("bad_shape", line)
     if c.get("unit") is not None and not _is_str(c["unit"], 1, 128):
         _refuse("bad_shape", line)
+
+
+def _is_reading(value) -> bool:
+    """SPEC-326 B5: a date's reading `{year, month, day}` (each a whole number or null), or absent."""
+    return value is None or (isinstance(value, dict) and set(value) <= {"year", "month", "day"}
+                             and all(v is None or (isinstance(v, int) and not isinstance(v, bool)) for v in value.values()))
 
 
 def parse_batch(obj, line: int) -> Batch:

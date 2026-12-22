@@ -23,9 +23,9 @@ logger = logging.getLogger("memory_os.model_config")
 
 HARNESS_JOBS = ("harness_generate", "harness_review")
 JOBS = ("read_pages", "recognize_speech", "embed", "rerank", "extract_graph", "extract_graph_harness",
-        *HARNESS_JOBS, "answer", "route_question")
+        *HARNESS_JOBS, "answer")
 # Jobs of the earlier Enrich, retired by SPEC-099: a file may still declare them; their tables are skipped and named.
-RETIRED_JOBS = ("enrich_text", "summarize_speech", "direct_summary")
+RETIRED_JOBS = ("enrich_text", "summarize_speech", "direct_summary", "route_question")   # `route_question`: the answer's router, retired by SPEC-326
 # The variables of the retired jobs, by job: ignored and named at start (SPEC-099, B4). `MEMORY_OS_TEXT_*` is ignored
 # with or without a file; the others are refused with a file (`VARIABLES_REPLACED_BY_FILE`) and ignored without one.
 RETIRED_TEXT_VARIABLES = ("MEMORY_OS_TEXT_MODEL", "MEMORY_OS_TEXT_ENDPOINT")
@@ -38,20 +38,19 @@ SEARCH_MATERIAL = ("text", "transcripts", "queries")   # what a search job sends
 MATERIAL_OF = {"read_pages": "pages",
                "embed": SEARCH_MATERIAL, "rerank": SEARCH_MATERIAL, "extract_graph": "text",
                "extract_graph_harness": "text", "harness_generate": "text", "harness_review": "text",
-               "answer": SEARCH_MATERIAL, "route_question": "queries"}   # the router sends only the question (SPEC-106, Part 4)
+               "answer": SEARCH_MATERIAL}
 SEARCH_JOBS = ("embed", "rerank")
 GRAPH_JOBS = ("extract_graph", "extract_graph_harness")   # the graph module's jobs: the pipeline neither runs them nor resolves their keys (SPEC-069, SPEC-089)
 ANSWER_JOB = "answer"   # the search child's short answer written from the found passages (SPEC-091): a chat job that module runs
 ANSWER_CAPS = {"spend_cap_per_answer": (0.02, 0.10), "spend_cap_per_day": (1.00, 10)}   # key: (default, highest) in USD
-ROUTER_JOB = "route_question"   # the search child's per-question choice between the notes alone and the graph (SPEC-106, Part 4): a chat job that module runs; no caps of its own (booked under the answer's)
-CHILD_CHAT_JOBS = (ANSWER_JOB, ROUTER_JOB)   # the chat jobs the search child runs and whose keys it resolves itself
+CHILD_CHAT_JOBS = (ANSWER_JOB,)   # the chat jobs the search child runs and whose keys it resolves itself
 OTHER_MODULE_JOBS = SEARCH_JOBS + GRAPH_JOBS + CHILD_CHAT_JOBS
 RESERVED_PROVIDERS = frozenset({"env_embed", "env_rerank", "env_whisper"})
 # The cloud keys the launcher and `clean_environment` know. A floor for a file with no cloud provider to compare
 # against, not the rule: the rule is comparing references across kinds by variable name (`{ env = N }` equals
 # `{ file, var = N }`), see `_key_clash`. SPEC-064, fifth amendment of 2026-12-04.
 CLOUD_KEY_NAMES = frozenset({"OPENAI_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY"})
-CHAT_JOBS = ("read_pages", "extract_graph", "extract_graph_harness", *HARNESS_JOBS, ANSWER_JOB, ROUTER_JOB)
+CHAT_JOBS = ("read_pages", "extract_graph", "extract_graph_harness", *HARNESS_JOBS, ANSWER_JOB)
 HTTP_PROTOCOLS = ("chat-completions", "embeddings", "rerank", "messages")   # `messages`: Anthropic Messages, the Harness jobs only (SPEC-064, sixth amendment)
 HARNESS_ROUTE_JOBS = (*HARNESS_JOBS, "extract_graph_harness")   # the three jobs the Harness brokers serve
 # The pinned OpenRouter tables of the Harness jobs, by job name (today's `harness_enrich.ROUTE` and the graph's `pins.FILE_PROVIDER`).
@@ -1119,7 +1118,7 @@ def _job_egress_errors(jobs, providers, rules, layer, bad_jobs, errors, *, only=
         if any(rule.bad and rule.to == _target(providers, job.provider) for rule in rules):
             continue
         material = MATERIAL_OF[name]
-        if name in CHILD_CHAT_JOBS:   # the router needs the same search rule as the answer: it names the model and the layer
+        if name in CHILD_CHAT_JOBS:   # the answer needs a search rule that names the model and the layer
             matched = any(_answer_rule_matches(rule, job, providers, layer) for rule in rules)
         else:
             matched = any(_rule_could_match(rule, providers, job.provider, layer, material, job.model) for rule in rules)
@@ -1408,7 +1407,6 @@ def _legacy_effective(environ, defer_key=False):
     jobs["extract_graph"] = Job("extract_graph", "not_configured", reason="model_not_configured")
     jobs["extract_graph_harness"] = Job("extract_graph_harness", "not_configured", reason="model_not_configured")
     jobs[ANSWER_JOB] = Job(ANSWER_JOB, "not_configured", reason="model_not_configured")
-    jobs[ROUTER_JOB] = Job(ROUTER_JOB, "not_configured", reason="model_not_configured")
     eff.providers, eff.jobs = providers, {name: jobs[name] for name in JOBS}
     eff.retired_variables = retired_variables(environ, file_mode=False)
     touched = any(j.state == "configured" for j in jobs.values()) or any(
@@ -1882,8 +1880,6 @@ def render_words(eff, answer):
                 parts.append(f"weights: {row['weights']}")
             if row["request"]:
                 parts.append("request " + request_words(row["request"]))
-            if name == ROUTER_JOB:
-                parts.append(f"{ROUTER_JOB} sends only the question to {row['provider']}")
             if name == ANSWER_JOB and row.get("cap_answer") is not None:
                 parts.append(f"caps {row['cap_answer']} per answer, {row['cap_day']} per day")
             if row["same_as"]:
@@ -2232,34 +2228,6 @@ def _rerank_transcripts(eff, job, provider):
                and rule.sources == "all" and (rule.models is None or job.model in rule.models) for rule in eff.rules)
 
 
-def route_question_job(environ):
-    """The `route_question` job for the search child (SPEC-106, Part 4), or `{"refused": REASON}`; never raises.
-
-    A chat job on `chat-completions` that sends only the question (material `queries`). It is judged at load like the answer job:
-    a cloud provider needs a search rule naming the router's model and the layer (`job_without_egress`), and a cloud provider on
-    the `customer` layer is refused (`customer_layer_cloud`). The answer is the answer job's (provider, protocol, address, model,
-    request, locality, origin, layer, `key_env`, the provider's session header, settled cost and allowance paths), plus
-    `job: "route_question"`; no key, no caps (its calls are booked under the answer's) and no `transcripts`.
-    """
-    try:
-        eff = load(environ, keys="skip", embed_only=True)
-        if eff.errors:
-            return {"refused": eff.errors[0].reason}
-        job = eff.jobs.get(ROUTER_JOB)
-        if job is None or job.state != "configured":
-            return {"refused": "model_not_configured"}
-        provider = eff.providers[job.provider]
-        if eff.layer == "customer" and _is_cloud(provider):
-            return {"refused": "customer_layer_cloud"}
-        reference = provider.key_ref or {}
-        return {"job": ROUTER_JOB, "provider": job.provider, "protocol": "chat-completions", "base_url": provider.base_url,
-                "model": job.model, "request": dict(job.request) if job.request else None,
-                "locality": provider.locality, "origin": job.origin, "layer": eff.layer, "key_env": reference.get("env"),
-                **_wire(provider)}
-    except Exception:
-        return {"refused": "config_unreadable"}
-
-
 def answer_job(environ):
     """The `answer` job for the search child (SPEC-091), or `{"refused": REASON}`; never raises.
 
@@ -2302,7 +2270,7 @@ def rerank_job(environ):
 def resolve_key(job, environ):
     """The key of a job's provider as a `ResolvedKey`, or `{"refused": REASON}`; never raises, never logs.
 
-    `job` is what `embed_job`, `rerank_job`, `answer_job`, `route_question_job` or `extract_graph_job` returned. The job must still be configured on that
+    `job` is what `embed_job`, `rerank_job`, `answer_job` or `extract_graph_job` returned. The job must still be configured on that
     provider and model.
     """
     try:
@@ -2312,11 +2280,10 @@ def resolve_key(job, environ):
         names = [name for name in SEARCH_JOBS if (job.get("protocol") == SEARCH_PROTOCOL[name]
                                                   or job.get("protocol") == "sentence-transformers")]
         if job.get("protocol") in ("chat-completions", "messages"):
-            names = ([ROUTER_JOB] if job.get("job") == ROUTER_JOB else [ANSWER_JOB] if "capPerAnswer" in job
-                     else list(GRAPH_JOBS))
+            names = [ANSWER_JOB] if "capPerAnswer" in job else list(GRAPH_JOBS)
         for name in names:
             candidate = eff.jobs.get(name)
-            current = (route_question_job(environ) if name == ROUTER_JOB else answer_job(environ) if name == ANSWER_JOB
+            current = (answer_job(environ) if name == ANSWER_JOB
                        else extract_graph_job(environ, name)
                        if name in GRAPH_JOBS else _search_job(environ, name))
             # The job given must be the job configured now: same provider, model, address, protocol, locality and

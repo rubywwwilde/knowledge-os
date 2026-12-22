@@ -19,14 +19,14 @@ from test_providers import FAST, KEY_NAME
 
 FLASH = "deepseek/deepseek-v4.1-flash"
 RERANKER = "qwen/qwen3-reranker-8b"
-TIMING = dict(FAST, answer_hedge=0.3, answer_deadline=1.0, check_hedge=0.3, check_deadline=0.6, route_deadline=0.6,
+TIMING = dict(FAST, answer_hedge=0.3, answer_deadline=1.0, check_hedge=0.3, check_deadline=0.6,
               select_deadline=0.6)
 
 
-def models_file(directory: Path, stub, *, answer: str = "cloud", router: str | None = None, rerank: str | None = None,
-                router_request: dict | None = None, rerank_rule: bool = False, layer: str = "synthetic", session: bool = False,
-                caps: dict | None = None, router_rule: bool = True, name: str = "models.toml") -> dict:
-    """`answer`, `router`, `rerank`: `cloud` (the stub as a forwarding proxy), `local` (loopback, no key) or None. `rerank_rule`:
+def models_file(directory: Path, stub, *, answer: str = "cloud", rerank: str | None = None,
+                rerank_rule: bool = False, layer: str = "synthetic", session: bool = False,
+                caps: dict | None = None, name: str = "models.toml") -> dict:
+    """`answer`, `rerank`: `cloud` (the stub as a forwarding proxy), `local` (loopback, no key) or None. `rerank_rule`:
     a local rerank's rule that names `transcripts`."""
     key = directory / "keys.env"
     key.write_text(f'{KEY_NAME}="{stub.key}"\n')
@@ -40,7 +40,7 @@ def models_file(directory: Path, stub, *, answer: str = "cloud", router: str | N
         return "true" if item is True else "false" if item is False else json.dumps(item)
 
     lines = ["version = 1", "[instance]", f'layer = "{layer}"']
-    cloud = "cloud" in (answer, router, rerank)
+    cloud = "cloud" in (answer, rerank)
     if cloud:
         lines += ["[providers.upstream]", 'protocol = ["chat-completions", "embeddings", "rerank"]', 'locality = "cloud"',
                   'base_url = "https://upstream.invalid/api/v1"',
@@ -49,7 +49,7 @@ def models_file(directory: Path, stub, *, answer: str = "cloud", router: str | N
                   f"key = {{ file = {json.dumps(str(key))}, var = {json.dumps(KEY_NAME)} }}"]
         if session:
             lines.append('session_header = "x-session"')
-    if "local" in (answer, router):
+    if "local" in (answer,):
         lines += ["[providers.mac_chat]", 'protocol = "chat-completions"', 'locality = "local"', f"base_url = {json.dumps(stub.url)}"]
     if rerank == "local":
         lines += ["[providers.mac_rerank]", 'protocol = "rerank"', 'locality = "local"', f"base_url = {json.dumps(stub.url)}"]
@@ -63,14 +63,12 @@ def models_file(directory: Path, stub, *, answer: str = "cloud", router: str | N
 
     if answer:
         lines += job("answer", answer, FLASH, None, [f"{k} = {value(v)}" for k, v in (caps or {}).items()])
-    if router:
-        lines += job("route_question", router, FLASH, router_request)
     if rerank == "cloud":
         lines += ["[jobs.rerank]", f'use = ["openrouter:{RERANKER}"]']
     elif rerank == "local":
         lines += ["[jobs.rerank]", f'use = ["mac_rerank:{RERANKER}"]']
     if cloud:
-        models = [m for m, where in ((FLASH, answer), (FLASH, router), (RERANKER, rerank)) if where == "cloud"]
+        models = [m for m, where in ((FLASH, answer), (RERANKER, rerank)) if where == "cloud"]
         lines += ["[[egress]]", 'to = "upstream"', f'layers = ["{layer}"]', 'material = ["text", "transcripts", "queries"]',
                   f"models = {value(sorted(set(models)))}", 'sources = "all"']
     if rerank == "local" and rerank_rule:

@@ -49,7 +49,7 @@ const fixture = (markdown: string, changes: Partial<typeof AnswerPassage.Type> =
     objects: [], author: null, ...changes
   }
   return (claim: string, facts: Array<typeof GraphFact.Type> = []) => locate(passage, {
-    id: "s1", text: claim, cites: [1], facts: [1], kinds: [], check: "supported", links: null
+    id: "s1", text: claim, cites: [1], facts: [1], kinds: [], marks: [], overflow: false, check: "supported", links: null
   }, facts)
 }
 

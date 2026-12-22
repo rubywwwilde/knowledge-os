@@ -17,6 +17,7 @@ import os
 import re
 import sqlite3
 import time
+import unicodedata
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,20 +27,35 @@ from kos_search.cut import unit_form
 from kos_search.jobs import format_number
 from kos_search.normal import check_form
 from kos_search.rank import TEXT_CHARS
+from kos_search.textproc import COMMON_FLOOR, COMMON_SHARE
+
+def _setting(name: str, default, cast=int):
+    """A limit of the graph read (SPEC-326 B6): `KOS_SEARCH_GRAPH_<NAME>` when set and valid, else the default."""
+    raw = os.environ.get("KOS_SEARCH_GRAPH_" + name)
+    try:
+        return cast(raw) if raw not in (None, "") else default
+    except ValueError:
+        return default
+
 
 GRAPH_DEADLINE = 1.5
 MAX_ASSERTIONS = 200_000
 NOT_HOPPED = frozenset({"same_as", "possibly_same_as", "mentioned_in", "records"})
-MAX_FACTS = 12                  # SPEC-106: the block holds at most 12 facts
+MAX_FACTS = _setting("MAX_FACTS", 12)                  # SPEC-106: the block holds at most 12 facts
 CANDIDATES_PER_SEED = 24
 VALUES_PER_SEED = 6
 RERANK_FACTS = 48               # the candidates the reranker scores
-FACT_SCORE_MIN = 0.5
+FACT_SCORE_MIN = _setting("FACT_SCORE_MIN", 0.5, float)
 QUOTE_CHARS = 300
 MAX_GRAPH_PASSAGES = 6
 MAX_GRAPH_BYTES = 12_000
 GRAPH_PASSAGE_BYTES = 6000
-MAX_SEEDS = 8
+MAX_SEEDS = _setting("MAX_SEEDS", 8)
+OWNER_FACTS_MAX = _setting("OWNER_FACTS_MAX", 3)       # SPEC-326 B6: the owner seed's facts, when another seed gave one
+WORD_PREFIX_MIN = _setting("WORD_PREFIX_MIN", 4)       # SPEC-326 B1: the prefix match of two word keys
+PREFIX_SHORT_TAIL = _setting("PREFIX_SHORT_TAIL", 1)
+PREFIX_LONG_TAIL_AT_MIN = _setting("PREFIX_LONG_TAIL_AT_MIN", 1)
+PREFIX_LONG_TAIL = _setting("PREFIX_LONG_TAIL", 3)
 TICK_ROWS = 256
 OBJECTS_PER_PASSAGE = 12
 LINE_BYTES = 300
@@ -48,18 +64,6 @@ VALUE_TEXT_CHARS = 80
 FACT_TEXT_CHARS = 300
 LINK_ORDER = ("assigned_to", "part_of", "member_of", "participant_of", "about")
 VALUE_ORDER = ("state", "due_date", "role", "date")
-FIRST_PERSON = frozenset(("i me my mine we our ours я меня мне мной мой моя моё мое мои моего моей моих моим моими моему мою "
-                         "мы нас нам наш наша наше наши нашего нашей наших нашим нашими нашему нашу").split())
-# The owner's relations a question's words ask for (SPEC-106, Part 3): (relations, English cues, Russian cues). A cue ending in `…`
-# is a stem, any other a whole word; matched as the kind cues are (NFC, casefold, `ё` as `е`, word start).
-OWNER_CUES = (
-    (("assigned_to",), "task… assign… responsib… todo todos to-do to-dos", "задач… поруч… ответствен…"),
-    (("member_of",), "team teams colleague… member… company companies organisation… organization… employer… staff department…",
-     "команда команды команде команду командой коллег… сотрудн… компани… организаци… отдел отдела отделе отделу отделом"),
-    (("participant_of",), "meeting… call calls event events attend…", "встреч… созвон… совещан… мероприят… участв… участник…"),
-    (("member_of", "part_of", "participant_of"), "project…", "проект…"),
-    (("role",), "role roles position… job jobs", "роль роли ролью должност…"),
-)
 NORMALIZER = Path(__file__).resolve().parents[3] / "graph" / "src" / "kos_graph" / "extraction" / "normalize.py"
 STATES = ("used", "none_found", "off", "not_read", "not_configured", "absent", "unreadable", "schema_mismatch", "empty",
           "timed_out", "too_large")
@@ -77,7 +81,8 @@ CONTRACT = {
 }
 OPTIONAL = {"asrt_emptied": ("lake_marker", "lake_id", "trashed_at", "restored_at")}
 OPTIONAL_COLUMNS = {"run_runs": ("material",)}       # read when present; absent, no run reads as a recording by its material
-COUNTERS = ("assertions", "objects", "seeds_named", "seeds_passage", "objects_visited", "depth", "facts_found", "facts_sent",
+COUNTERS = ("assertions", "objects", "seeds_named", "seeds_prefix", "seeds_passage", "seeds_owner", "seeds_ambiguous",
+            "facts_marked", "facts_owner", "objects_visited", "depth", "facts_found", "facts_sent",
             "facts_no_source", "facts_not_allowed", "facts_trashed", "facts_kind_other", "facts_duplicate", "facts_beyond_text",
             "facts_capped", "facts_withheld", "facts_stale_epoch", "facts_name_withheld", "facts_value_withheld", "facts_moment_withheld", "objects_name_withheld", "join_unit", "join_quote", "join_none", "graph_passages",
             "graph_passage_bytes", "graph_ms", "facts_not_selected", "facts_earlier_sent", "facts_scored", "facts_below_score", "select_ms")
@@ -95,7 +100,7 @@ _NORMALIZERS: dict[str, object] = {}
 
 
 def load_normalizer(path: Path):
-    """`normalise`, `latin_key`, `stem_word` and `STOP_WORDS` of the graph's `normalize.py`, loaded by its path once."""
+    """`normalise`, `word_key` and `prefix_match` of the graph's `normalize.py`, loaded by its path once."""
     key = str(path)
     if key in _NORMALIZERS:
         return _NORMALIZERS[key]
@@ -105,7 +110,7 @@ def load_normalizer(path: Path):
             raise ImportError("normalizer_unloadable")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        if not all(hasattr(module, name) for name in ("normalise", "latin_key", "stem_word", "STOP_WORDS")):
+        if not all(hasattr(module, name) for name in ("normalise", "word_key", "prefix_match", "latin_key")):
             raise ImportError("normalizer_unloadable")
     except Exception:
         raise GraphFault("unreadable", "normalizer_unloadable") from None
@@ -238,7 +243,7 @@ class GraphOutcome:
         facts = [{**{key: value for key, value in fact.items() if not key.startswith("_")}, "cited": fact["n"] in cited}
                  for fact in self.facts]
         return {"state": self.state, "seeds": {"named": self.counters["seeds_named"], "owner": self.owner_seed,
-                                               "passages": 0},
+                                               "passages": self.counters["seeds_passage"]},
                 "objectsVisited": self.counters["objects_visited"], "facts": facts,
                 **({"review": self.review} if self.review else {})}
 
@@ -249,15 +254,15 @@ def empty_graph(state: str) -> dict:
 
 @dataclass
 class Seeds:
-    """The objects a question asks about: the named ones in order, the owner's (or None) and the owner's cued relations
-    (None: every relation, the owner being named)."""
+    """The objects a question asks about, in the order of SPEC-326 B2: the named ones, the passage objects, and the owner (or None)
+    last, with all its relations."""
     named: list[str] = field(default_factory=list)
+    passage: list[str] = field(default_factory=list)
     owner: str | None = None
-    relations: frozenset | None = None
 
     @property
     def order(self) -> list[str]:
-        return [*self.named, *([self.owner] if self.owner and self.owner not in self.named else [])]
+        return [*self.named, *self.passage, *([self.owner] if self.owner else [])]
 
 
 @dataclass
@@ -444,17 +449,45 @@ format_cost = format_number
 # -- the selection (SPEC-106, Part 3 and 4) ---------------------------------------------------------------------------------
 
 
+def cap_owner(chosen: list[Candidate], seeds: Seeds) -> list[Candidate]:
+    """SPEC-326 B6: the owner seed gives at most `OWNER_FACTS_MAX` facts when another seed gave one. A fact belongs to the first
+    seed in seed order that touches it."""
+    owner = seeds.owner
+    if owner is None:
+        return chosen
+    order = seeds.order
+
+    def of_owner(candidate: Candidate) -> bool:
+        return next((lake for lake in order if lake in candidate.seeds), None) == owner
+
+    if not any(not of_owner(candidate) for candidate in chosen):
+        return chosen
+    kept, count = [], 0
+    for candidate in chosen:
+        if of_owner(candidate):
+            count += 1
+            if count > OWNER_FACTS_MAX:
+                continue
+        kept.append(candidate)
+    return kept
+
+
 def select_by_code(candidates: list[Candidate], seeds: Seeds) -> list[Candidate]:
-    """Round robin over the seeds in seed order, each turn that seed's next candidate, until 12. A candidate belongs to the first
-    seed that touches it; one seed gives its first 12, two with 6 or more each give 6 and 6."""
+    """Round robin over the seeds in seed order, each turn that seed's next candidate, until `MAX_FACTS`; the owner's queue is
+    served last and gives at most `OWNER_FACTS_MAX` facts when another seed gave one (SPEC-326 B6). A candidate belongs to the
+    first seed that touches it."""
     order = seeds.order
     queues: dict[str, list[Candidate]] = {lake: [] for lake in order}
     rest: list[Candidate] = []
     for candidate in candidates:
         first = next((lake for lake in order if lake in candidate.seeds), None)
         (queues[first] if first is not None else rest).append(candidate)
+    if seeds.owner is not None and seeds.owner in queues and (rest or any(queue for lake, queue in queues.items() if lake != seeds.owner)):
+        queues[seeds.owner] = queues[seeds.owner][:OWNER_FACTS_MAX]
+    lists = [queue for lake, queue in queues.items() if queue and lake != seeds.owner] + ([rest] if rest else [])
+    if seeds.owner in queues and queues[seeds.owner]:
+        lists.append(queues[seeds.owner])
     chosen: list[Candidate] = []
-    lists = [queue for queue in queues.values() if queue] + ([rest] if rest else [])
     position = 0
     while len(chosen) < MAX_FACTS and any(position < len(queue) for queue in lists):
         for queue in lists:
@@ -519,7 +552,7 @@ def select_facts(candidates: list[Candidate], query: str, seeds: Seeds, context)
     kept = sorted((pair for pair in scored if pair[1] >= FACT_SCORE_MIN), key=lambda pair: (-pair[1], pair[0]))[:MAX_FACTS]
     stats.update(by="rerank", scored=len(scored), below=sum(1 for _, score in scored if score < FACT_SCORE_MIN),
                  ms=int((time.monotonic() - started) * 1000))
-    return [sent[index] for index, _ in kept]
+    return cap_owner([sent[index] for index, _ in kept], seeds)
 
 
 # -- the join, the seeds, the walk -------------------------------------------------------------------------------------------
@@ -596,6 +629,8 @@ class _Run:
         self.sourced: dict[str, bool] = {}
         self.seeds = Seeds()
         self.sendable: list[Candidate] = []
+        self.conflicts: dict[str, list[dict]] = {}
+        self.unresolved_alternatives: dict[str, list[dict]] = {}     # SPEC-326 A1: an unresolved due date's values, no conflict
         self.ended = False
 
     def tick(self) -> None:
@@ -745,55 +780,144 @@ class _Run:
 
     # -- the seeds (SPEC-106, Part 3) ------------------------------------------------------------------------------------------
 
-    def owner_relations(self) -> set[str]:
-        """The owner's relations the question's words ask for (`OWNER_CUES`)."""
-        form = self.cue_form(self.query)
-        found: set[str] = set()
-        for relations, english, russian in OWNER_CUES:
-            if self.cue_pattern(f"{english} {russian}").search(form):
-                found.update(relations)
-        return found
-
     def find_seeds(self) -> Seeds:
-        """The objects the question names (named forms, in the question's order), and the owner only when a first-person word and
-        a cue of the owner's relations both stand, taking only those relations; at most 8, the owner after the named."""
-        normal, loaded = self.normal, self.loaded
-        words = normal.normalise(self.query).split(" ")
-        question = {normal.latin_key(normal.stem_word(w)) for w in words if w}
-        holders: dict[str, set[str]] = {}
-        for row, (lake, _form, norm_key, *_rest) in enumerate(loaded.keys):
-            if row % TICK_ROWS == 0:
-                self.tick()
-            holders.setdefault(norm_key, set()).add(lake)
-        found: list[tuple[int, int, str]] = []
-        for position, (lake, form, norm_key, *_rest) in enumerate(loaded.keys):
+        """The seeds of SPEC-326 B2, in this order, up to `MAX_SEEDS`: the objects the question names (B1: word keys, the prefix
+        match, the best match, the aliases the store holds as forms), the objects of the answer's passages in rank order, and the
+        owner, always last. No word list stands here: a question word is a word key, and a form word is counted or not by how many
+        objects hold it."""
+        normal, loaded, counters = self.normal, self.loaded, self.counters
+        limits = dict(minimum=WORD_PREFIX_MIN, short_tail=PREFIX_SHORT_TAIL, long_tail_at_min=PREFIX_LONG_TAIL_AT_MIN,
+                      long_tail=PREFIX_LONG_TAIL)
+        def script_of(word: str) -> str:
+            """The Unicode script of the word's first letter (its character name's first word): a property of the characters, not a word list."""
+            for char in word:
+                if char.isalpha():
+                    return unicodedata.name(char, "?").split(" ")[0]
+            return "-"
+
+        def project(key: str, script: str) -> str | None:
+            """The Latin projection of a Cyrillic or Latin word by the store's fixed table, used only to compare words of two different
+            scripts (a Cyrillic word with a Latin one); any other script has none."""
+            return (normal.latin_key(key) or None) if script in ("CYRILLIC", "LATIN") else None
+
+        def word_of(word: str) -> tuple:
+            key = normal.word_key(word)
+            script = script_of(key)
+            return ((script, key), project(key, script))
+
+        def shared_start(x: str, y: str) -> int:
+            count = 0
+            for c, d in zip(x, y):
+                if c != d:
+                    break
+                count += 1
+            return count
+
+        def closeness(question_word: tuple, holder_word: tuple) -> tuple | None:
+            """How a question word meets a form word: `(2, n)` for an equal key, `(1, n)` for the prefix match, else None. Inside one
+            script only the word keys are compared. Between two different scripts only the Latin projections are, so no letter is
+            loosened (doubled letters, y and i) between words of the same script."""
+            (script_q, key_q), proj_q = question_word
+            (script_h, key_h), proj_h = holder_word
+            if script_q == script_h:
+                if key_q == key_h:
+                    return (2, len(key_q))
+                return (1, shared_start(key_q, key_h)) if normal.prefix_match(key_q, key_h, **limits) else None
+            if proj_q and proj_h:
+                if proj_q == proj_h:
+                    return (2, len(proj_q))
+                return (1, shared_start(proj_q, proj_h)) if normal.prefix_match(proj_q, proj_h, **limits) else None
+            return None
+
+        question: list[tuple] = []
+        for word in normal.normalise(self.query).split(" "):
+            entry = word_of(word) if word else None
+            if entry and (len(entry[0][1]) >= 2 or entry[0][1].isdigit()) and entry[0] not in [q[0] for q in question]:
+                question.append(entry)
+        rows: list[tuple[str, list[tuple]]] = []
+        holders: dict[tuple, set[str]] = {}
+        known_words: dict[tuple, tuple] = {}
+        for position, (lake, form, *_rest) in enumerate(loaded.keys):
             if position % TICK_ROWS == 0:
                 self.tick()
-            form_words = [w for w in normal.normalise(form).split(" ") if w and w not in normal.STOP_WORDS]
-            if not form_words:
+            words = [word_of(w) for w in normal.normalise(form).split(" ") if w]
+            rows.append((lake, words))
+            for word in words:
+                holders.setdefault(word[0], set()).add(lake)
+                known_words[word[0]] = word
+        total = len(loaded.objects)
+
+        def common(word: tuple) -> bool:
+            """The store's own frequency rule (`textproc.COMMON_SHARE`, `COMMON_FLOOR`): more than 5% of the objects, and at least 5."""
+            held = len(holders.get(word, ()))
+            return held >= COMMON_FLOOR and held > total * COMMON_SHARE
+
+        # the best match of each question word: an equal key beats any prefix match; among prefix matches the longest shared start
+        winners: dict[tuple, set[tuple]] = {}
+        for entry in question:
+            best: tuple = (0, 0)
+            found: set[tuple] = set()
+            for count, other in enumerate(known_words.values()):
+                if count % TICK_ROWS == 0:
+                    self.tick()
+                score = closeness(entry, other)
+                if score is None:
+                    continue
+                if score > best:
+                    best, found = score, {other[0]}
+                elif score == best:
+                    found.add(other[0])
+            if found:
+                winners[entry[0]] = found
+        ambiguous = {word for word, keys in winners.items() if len({lake for key in keys for lake in holders[key]}) > 1}
+        matching = {key: word for word, keys in winners.items() for key in keys}      # a form word -> the question word it answers
+        in_passages = {lake for lakes in self.by_passage.values() for lake in lakes}
+        found_rows: list[tuple[int, int, str, bool]] = []
+        skipped_words: set[tuple] = set()
+        seeded_words: set[tuple] = set()
+        for position, (lake, words) in enumerate(rows):
+            if position % TICK_ROWS == 0:
+                self.tick()
+            counted = [word for word in words if not common(word[0])]
+            if not counted:
                 continue
-            keyed = {normal.latin_key(normal.stem_word(w)) for w in form_words}
-            if not keyed <= question:
+            hits = [word for word in counted if word[0] in matching]
+            k = len(counted)
+            if len(hits) < min(k, 2) or len(hits) / k < 0.6:
                 continue
-            if len(form_words) == 1 and (sum(c.isalpha() for c in form_words[0]) < 4 or len(holders.get(norm_key, ())) != 1):
+            seen = [word[0] for word in hits]
+            if k == 1 and matching[seen[0]] in ambiguous and lake not in in_passages:
+                skipped_words.add(matching[seen[0]])
                 continue
-            found.append((-len(form_words), position, lake))
+            seeded_words.update(matching[v] for v in seen)
+            found_rows.append((-k, position, lake, any(matching[v] != v for v in seen)))
         named: list[str] = []
-        for _size, _position, lake in sorted(found):
-            if lake not in named and lake not in loaded.trashed:
+        prefixed: set[str] = set()
+        for _size, _position, lake, by_prefix in sorted(found_rows):
+            if lake in loaded.trashed:
+                continue
+            if lake not in named:
                 named.append(lake)
+            if by_prefix:
+                prefixed.add(lake)
+        counters["seeds_ambiguous"] = len(skipped_words - seeded_words)      # one per question word that seeded nothing
+        passage: list[str] = []
+        for number in sorted(self.by_passage):
+            for lake in self.by_passage[number]:
+                if lake not in named and lake not in passage and lake not in loaded.trashed:
+                    passage.append(lake)
+        owner = next((lake for lake, obj in loaded.objects.items() if obj["owner"] and lake not in loaded.trashed), None)
+        reserve = 1 if owner is not None and owner not in named and owner not in passage else 0
         named = named[:MAX_SEEDS]
-        seeds = Seeds(named=named)
-        if FIRST_PERSON & set(words):
-            owner = next((lake for lake, obj in loaded.objects.items() if obj["owner"] and lake not in loaded.trashed), None)
-            if owner is not None:
-                cued = self.owner_relations()
-                if owner in named:
-                    self.out.owner_seed = True                       # named: all its relations
-                elif cued and len(named) < MAX_SEEDS:
-                    seeds.owner, seeds.relations = owner, frozenset(cued)
-                    self.out.owner_seed = True
-        self.counters["seeds_named"] = len(named)
+        passage = passage[:max(0, MAX_SEEDS - len(named) - reserve)]
+        seeds = Seeds(named=named, passage=passage)
+        if owner is not None and owner not in named and owner not in passage:
+            seeds.owner = owner
+            self.out.owner_seed = True
+        counters["seeds_named"] = len(named)
+        counters["seeds_prefix"] = len(prefixed & set(named))
+        counters["seeds_passage"] = len(passage)
+        counters["seeds_owner"] = 1 if seeds.owner else 0
         return seeds
 
     def passage_objects(self) -> tuple[dict[int, list[str]], dict[str, bool]]:
@@ -850,8 +974,9 @@ class _Run:
         loaded, counters, out = self.loaded, self.counters, self.out
         counters["assertions"], counters["objects"] = len(loaded.assertions), len(loaded.objects)
         self.collect_review(self.passages)
-        self.seeds = self.find_seeds()
         self.by_passage, self.sourced = self.passage_objects()
+        self.conflicts = self.date_conflicts()
+        self.seeds = self.find_seeds()
         order = self.seeds.order
         if not order:
             self.fill_objects([])
@@ -886,14 +1011,14 @@ class _Run:
 
         def take(a: dict, shown) -> dict:
             touching = tuple(lake for lake in order if lake in (a["subject"], a["value"] if a["kind"] == "link" else None))
-            fact = {"a": a, "shown": shown, "seeds": touching, "rank": len(taken), "current": a["status"] == "current"}
+            fact = {"a": a, "shown": shown, "seeds": touching, "rank": len(taken),
+                    "current": a["status"] == "current" and not (a.get("evidence") or {}).get("moved_to")}
             taken[a["key"]] = fact
             return fact
 
         for seed in order:
             self.tick()
-            owner_only = self.seeds.relations if seed == self.seeds.owner else None
-            own = sorted((a for a in values_of.get(seed, []) if owner_only is None or a["relation"] in owner_only), key=value_rank)
+            own = sorted(values_of.get(seed, []), key=value_rank)
             count = 0
             for a in own[:VALUES_PER_SEED]:
                 shown = self.value_of(a)
@@ -901,8 +1026,7 @@ class _Run:
                 if shown is None:
                     terminal[a["key"]] = "facts_kind_other"
                 count += 1
-            links = sorted((a for a in links_of.get(seed, []) if a["key"] not in taken
-                            and (owner_only is None or a["relation"] in owner_only)), key=link_rank)
+            links = sorted((a for a in links_of.get(seed, []) if a["key"] not in taken), key=link_rank)
             for a in links[:CANDIDATES_PER_SEED - count]:
                 other = a["value"] if a["subject"] == seed else a["subject"]
                 take(a, None)
@@ -913,6 +1037,101 @@ class _Run:
         counters["objects_visited"] = len(visited)
         counters["depth"] = 1 if taken else 0
         self.filter(taken, terminal)
+
+    # -- dates that disagree (SPEC-326 B5) -----------------------------------------------------------------------------------------
+
+    def date_conflicts(self) -> dict[str, list[dict]]:
+        """For each date value of a subject and relation that differs from another of the same subject and relation, the list of
+        every value with its note: `{value, asWritten, contentId}`. A value is replaced, and takes no part, only when its evidence
+        holds `moved_to`; the status column is not read for it. Evidence-less (older) values take part by their value.
+
+        SPEC-326 A1: a due date that names no single day (a `text` value marked `date_unresolved`) takes part by components only. It
+        conflicts with another value when the reading it stores holds a year, a month or a day that the other value's own (its resolved
+        day, or its stored reading) does not. With no reading, or when every component it holds agrees, it is no conflict: the fact lists
+        the group's values as `alternatives` under its mark (`self.unresolved_alternatives`) and picks none."""
+        self.unresolved_alternatives = {}
+        groups: dict[tuple, list[dict]] = {}
+        for a in self.loaded.assertions:
+            if a["kind"] != "value" or a["subject"] not in self.loaded.objects:
+                continue
+            if a["value_kind"] != "date" and not ("date_unresolved" in (a.get("evidence") or {}).get("marks", ()) and a["value_kind"] == "text"):
+                continue
+            if (a.get("evidence") or {}).get("moved_to") or not self.conflict_visible(a):
+                continue
+            groups.setdefault((a["subject"], a["relation"]), []).append(a)
+        found: dict[str, list[dict]] = {}
+        for group in groups.values():
+            if len(group) < 2:
+                continue
+            alternatives, seen = [], set()
+            for a in group:
+                written = next((d["written"] for d in (a.get("evidence") or {}).get("dates", ()) if d.get("kind") == "value"),
+                               (a.get("evidence") or {}).get("asWritten")) or a["value"]
+                item = (a["value"], a["content_id"])
+                if item not in seen:
+                    seen.add(item)
+                    alternatives.append({"value": a["value"], "asWritten": written, "contentId": a["content_id"]})
+            involved = set()
+            for i, x in enumerate(group):
+                for y in group[i + 1:]:
+                    if self.dates_differ(x, y):
+                        involved.update((x["key"], y["key"]))
+            for a in group:
+                if a["key"] in involved:
+                    found[a["key"]] = alternatives
+                elif "date_unresolved" in (a.get("evidence") or {}).get("marks", ()):
+                    self.unresolved_alternatives[a["key"]] = alternatives
+        return found
+
+    @staticmethod
+    def components(a: dict) -> dict:
+        """The year, month and day a date value holds: its resolved day, or an unresolved value's stored reading (null when it stores none)."""
+        if a["value_kind"] == "date":
+            parts = str(a["value"]).split("-")
+            return dict(zip(("year", "month", "day"), (int(x) for x in parts))) if len(parts) == 3 and all(x.isdigit() for x in parts) else {}
+        reading = (a.get("evidence") or {}).get("reading") or {}
+        return {k: v for k, v in reading.items() if isinstance(v, int) and not isinstance(v, bool)}
+
+    def dates_differ(self, x: dict, y: dict) -> bool:
+        """Whether two date values of one subject and relation disagree: two resolved days by value; a pair with an unresolved value by a
+        component that both hold."""
+        if x["value_kind"] == "date" and y["value_kind"] == "date":
+            return x["value"] != y["value"]
+        left, right = self.components(x), self.components(y)
+        return any(left[k] != right[k] for k in left if k in right)
+
+    def conflict_visible(self, a: dict) -> bool:
+        """A value takes part in a conflict only when a fact of it could be shown: the same source, allowed-note, transcript and trashed
+        checks as the facts', and its note's epoch is the current one (an earlier epoch of a note is replaced, never a rival)."""
+        if a["subject"] in self.loaded.trashed:
+            return False
+        joined = self.join(a)
+        if joined.code != "joined" or joined.stale:
+            return False
+        row = joined.row
+        if not self.transcripts and (self.is_speech(dict(family=row["family"], anchor=row["anchor"]))
+                                     or self.digest(a["content_id"]) in self.recordings()):
+            return False
+        return True
+
+    def identity_covered(self, a: dict) -> bool:
+        """Whether a review entry `identity_uncertain` of the answer's passages overlaps this fact's span and, when it names its object, names an end of this fact."""
+        ev = a.get("evidence")
+        if not ev:
+            return False
+        ends = {a.get("subject"), a.get("value") if a.get("value_kind") == "object" else None} - {None}
+        return any(r["reason"] == "identity_uncertain" and r["evidence"]["contentId"] == ev["contentId"]
+                   and r["evidence"]["unit"] == ev["unit"] and r["evidence"]["start"] < ev["end"] and ev["start"] < r["evidence"]["end"]
+                   and (r["evidence"].get("objects") is None or ends & set(r["evidence"]["objects"]))     # an entry that names its object
+                   for r in self.out.review)
+
+    def marks_of(self, a: dict) -> list[str]:
+        marks = list((a.get("evidence") or {}).get("marks", ()))
+        if "identity_unresolved" not in marks and self.identity_covered(a):          # the review entry reaches the writer as a mark
+            marks.append("identity_unresolved")
+        if a["key"] in self.conflicts and "date_conflict" not in marks:
+            marks.append("date_conflict")
+        return marks
 
     # -- values ----------------------------------------------------------------------------------------------------------------
 
@@ -1052,12 +1271,21 @@ class _Run:
                                                 if candidate.private["dates"] != (candidate.private["a"]["valid_from"],
                                                                                   candidate.private["a"]["valid_to"]))
         counters["facts_earlier_sent"] = sum(1 for candidate, _ in sent if not candidate.current)
+        owner = self.seeds.owner
+        counters["facts_owner"] = sum(1 for candidate, _ in sent
+                                      if owner and next((lake for lake in self.seeds.order if lake in candidate.seeds), None) == owner)
+        counters["facts_marked"] = sum(1 for candidate, _ in sent if self.marks_of(candidate.private["a"]))
         counters["graph_passages"] = len(graph_passages)
         counters["graph_passage_bytes"] = graph_bytes
         out.passages = list(graph_passages.values())
         for number, (candidate, passage) in enumerate(sent, 1):
             out.facts.append(self.public_fact(number, candidate, passage))
             out.lines.append(f"[G{number}] {candidate.line} | passage {passage['n']}")
+            a = candidate.private["a"]
+            if a["key"] in self.conflicts and a.get("evidence") and len(out.review) < MAX_FACTS:
+                # the reader's conflict stays visible to the answer's date qualifier as a review entry (SPEC-325 consumes `review`)
+                out.review.append({"reason": "date_conflict", "alternatives": [alt["asWritten"] for alt in self.conflicts[a["key"]]],
+                                   "evidence": a["evidence"], "passage": passage["n"]})
         self.fill_objects(sent)
         out.state = "used" if sent else "none_found"
         if not chosen:
@@ -1125,7 +1353,39 @@ class _Run:
                 "validTo": candidate.validTo, "timeKind": candidate.timeKind, "passage": passage["n"],
                 "quote": unit_form(a["quote"]), "assertion": candidate.key,
                 "verified": "evidence" in a, **({"evidence": a["evidence"]} if "evidence" in a else {}),
-                "origin": "code" if a["origin"] == "code" else "model", "author": None, "current": candidate.current}
+                "origin": "code" if a["origin"] == "code" else "model", "author": None, "current": candidate.current,
+                **self.display_fields(a)}
+
+    def display_fields(self, a: dict) -> dict:
+        """SPEC-326 B7: what a fact shows beside its text on HTTP and MCP; the same keys on every fact (null or empty when absent)."""
+        ev = a.get("evidence") or {}
+        marks = self.marks_of(a)
+        return {"kind": ev.get("kind"), "basis": ev.get("basis"), "modality": ev.get("modality"), "speaker": ev.get("speaker"),
+                "marks": marks, "asWritten": ev.get("asWritten"), "yearQualifier": ev.get("yearQualifier"),
+                **({"alternatives": self.alternatives_of(a, marks)} if self.alternatives_of(a, marks) else {}),
+                **({"reading": ev.get("reading")} if "date_unresolved" in marks else {}),
+                **({"candidates": self.candidates_of(a, ev)} if "identity_unresolved" in marks and self.candidates_of(a, ev) else {})}
+
+    def alternatives_of(self, a: dict, marks: list) -> list:
+        """The values a date fact lists beside it: those of a conflict, else those of an unresolved due date (which picks none)."""
+        if "date_conflict" in marks and a["key"] in self.conflicts:
+            return self.conflicts[a["key"]]
+        if "date_unresolved" in marks:
+            return self.unresolved_alternatives.get(a["key"], [])
+        return []
+
+    def candidates_of(self, a: dict, ev: dict) -> list:
+        """The names the identity doubt is about: the evidence's own, else the persons of the fact's ends and the other persons that bear
+        the same normalised name."""
+        if ev.get("candidates"):
+            return list(ev["candidates"])
+        names = []
+        for lake in (a["subject"], a.get("value") if a.get("value_kind") == "object" else None):
+            obj = self.loaded.objects.get(lake) if lake else None
+            if obj and obj["type"] == "person":
+                key = check_form(obj["name"]).casefold()
+                names += [o["name"] for o in self.loaded.objects.values() if o["type"] == "person" and check_form(o["name"]).casefold() == key]
+        return list(dict.fromkeys(names)) if len(set(names)) > 1 or len(names) > 1 else []
 
     def line(self, fact: dict, dates: tuple) -> str:
         """`task "x" — due date: D | from D | no longer current`: the block's line without `[Gn]` and the passage part; with them at
@@ -1149,6 +1409,26 @@ class _Run:
             if "evidence" in a:
                 ev = a["evidence"]
                 line = f'{ev["kind"]} ({ev["basis"]}) | {line}'
+                shown_fields = [f"modality {ev['modality']}"] if ev.get("modality") else []
+                marks = self.marks_of(a)
+                if marks:
+                    shown_fields.append("marks " + ", ".join(marks))
+                if ev.get("speaker"):
+                    shown_fields.append("speaker " + one_line(ev["speaker"])[:NAME_CHARS])
+                if ev.get("asWritten"):
+                    shown_fields.append("as written " + one_line(ev["asWritten"])[:40])
+                qualifier = ev.get("yearQualifier")
+                if qualifier and qualifier.get("basis"):
+                    shown_fields.append("year basis " + one_line(str(qualifier["basis"]))[:40])
+                alternatives = self.alternatives_of(a, marks)
+                if alternatives:
+                    shown_fields.append("alternatives " + " / ".join(one_line(alt["asWritten"])[:30] for alt in alternatives)
+                                        + f" ({len(alternatives)})")
+                if "identity_unresolved" in marks and ev.get("candidates"):
+                    names = [c if isinstance(c, str) else str(c.get("name", "")) for c in ev["candidates"][:3]]
+                    shown_fields.append("candidates " + ", ".join(one_line(n)[:30] for n in names if n))
+                if shown_fields:
+                    line = f"{line} | {'; '.join(shown_fields)}"
             if len(line.encode("utf-8")) <= room or cut <= 8:
                 return line
             cut -= 8

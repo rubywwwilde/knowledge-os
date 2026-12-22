@@ -10,7 +10,7 @@ import pytest
 
 from kos_search.jobs import Outcome
 from test_answer_graph import written
-from test_router_and_select import ASK, RETRY_TIMING, RIGHT, WRONG, make, rows, routes, scripted  # noqa: F401  (the fixture)
+from test_router_and_select import ASK, RETRY_TIMING, RIGHT, WRONG, make, rows, scripted  # noqa: F401  (the fixture)
 
 BROKEN = "this is not the schema"
 
@@ -20,17 +20,15 @@ def sessions(rig):
             for r in rig.stub.of("/chat/completions")]
 
 
-def test_the_route_call_has_its_own_session_and_the_answer_its_retry_and_its_check_share_one(make):
-    rig = make(answer="cloud", router="cloud", session=True, timing=RETRY_TIMING)
-    rig.stub.route_fn = lambda body: "search"
+def test_the_answer_its_retry_and_its_check_share_one_session(make):
+    rig = make(answer="cloud", session=True, timing=RETRY_TIMING)
     scripted(rig, WRONG, RIGHT)                                     # a wrong script, so a retry; the right reply has a date: a check
     got = rig.ask(query=ASK)["answer"]
     assert got["state"] == "answered"
     taken = {name: [s for _p, s, n in sessions(rig) if n == name] for name in ("answer", "check")}
-    route = [s for _p, s, n in sessions(rig) if n is None]
-    assert len(route) == 1 and len(taken["answer"]) == 2 and len(taken["check"]) == 1          # route, answer + retry, check
+    assert len(taken["answer"]) == 2 and len(taken["check"]) == 1          # answer + retry, check
     shared = set(taken["answer"]) | set(taken["check"])
-    assert len(shared) == 1 and route[0] and route[0] not in shared
+    assert len(shared) == 1 and next(iter(shared))
 
 
 def test_a_200_that_is_not_the_schema_with_a_cut_is_answer_cut_booked_at_its_real_cost(make, capfd):

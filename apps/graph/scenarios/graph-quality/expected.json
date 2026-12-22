@@ -120,7 +120,6 @@
         "заказать микрофоны"
       ],
       "tasks_checked": {
-        "doer_not_in_quote": 0,
         "owner_task_from_assistant": 0
       },
       "case": "A, rule 1: a chat in the Telegram form; the doer is the speaker or the one addressed, and no quote names him: both links are kept. Ordering the microphones is only reported as done"

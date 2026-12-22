@@ -674,7 +674,7 @@ AMENDMENT_37 = (passes.TASK_NAME_SENTENCE, passes.DEADLINE_SENTENCE)
 def without_37(text: str) -> str:
     for sentence in AMENDMENT_37:
         text = text.replace(sentence, "")
-    return text
+    return text.replace('"reading"', "").replace("`reading`", "")       # SPEC-326: `reading` is a field name of the answer, not an instruction
 
 
 def rendered(review, backfill, runs):
@@ -718,11 +718,11 @@ def test_22_the_digest_of_the_passes_changed_and_the_direct_routes_digests_did_n
     # SPEC-069 amendments 37 and 38 and SPEC-074 Amendment 6 pin the Harness prompts again, literally (review R5-2): a silent change of
     # a pass's text fails here. Re-pinned with SPEC-097 part 9, whose DRAFT paragraph (summary points, sections, the ranges of quotes, no
     # "facts") is in all four templates; with the earlier DRAFT the digests are those of the amendments above
-    assert passes.passes_digest() == "184c5e2c7c8622a86fda3e1bb3b2ac9382b8ebc2287f7cac64e259af1fac0f1e"
-    assert passes.template_digests() == ["0660cc7bfeccf7d5374aabe868a212dc6f6cdcdd344d162ad60f9d41c11651ce",
-                                         "054c5df66d1448e4b57747111c1b3dbd1267eaff485a771d9497ef227284aa00",
-                                         "428e5f02176cbfd74599018f7f6720c37ea8eac6e493a7b71b88beb1fc0ade9c",
-                                         "bdfe0648a681d9da3a9e5533774f59383cd278f1908e2db6a508136f5afdf4a2"]
+    assert passes.passes_digest() == "900d919eac8e4d2a34e869c33862a1a1b384794198d9d0dcad1a8281e928203c"
+    assert passes.template_digests() == ["a88b4ee2a82253e919ecab571bf134127fe46e5f1242572b8d9f9cd233206ab0",
+                                         "ecb74b7846cd68b012323256c017a86bc5abeb5d238cdf42535741b60b3e191b",
+                                         "e2cace238c86edbe77bc75c7ae7da65baddcbad9f7ea98df53bbc57b53cc878f",
+                                         "79a7f8c80c25aab669082feb5f4ce0ab6ce86ce2bc982357a04ce9fc80e6adc8"]
 
 
 def test_22_the_prompt_start_event_carries_the_new_digest(stand, capsys, monkeypatch):
@@ -737,12 +737,12 @@ def test_22_the_prompt_start_event_carries_the_new_digest(stand, capsys, monkeyp
 def test_23_prompt_py_is_byte_for_byte_the_one_before_the_amendment():
     path = SRC / "kos_graph" / "extraction" / "prompt.py"
     # re-pinned with SPEC-069 amendments 37 and 38 (task names, deadlines, `given`), SPEC-074 Amendment 6 (the backfill's exception) and SPEC-103 (the Tasks and type-worth paragraphs)
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == "1ebff2de791055c02378e9256c39f52d589989f327373089109eb02e173bf43d"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == "50452c0d0c2404e70712587fc0155f8483701f1dac1d48f05526f151404b96a9"
 
 
 def test_23_the_extractor_versions_are_3_10_5_on_the_harness_route_and_the_direct_ones_are_unchanged():
     from kos_graph.extraction import extractor_version
-    assert (extractor_version(True, "harness"), extractor_version(True, "direct"), extractor_version(False, "direct")) == ("3.12.8", "3.12", "2.12")
+    assert (extractor_version(True, "harness"), extractor_version(True, "direct"), extractor_version(False, "direct")) == ("3.14.9", "3.14", "2.14")
 
 
 # ---- Round 2 of the review: rows in the order of the decisions, one write a row, long lines, context refusals, early money ------------

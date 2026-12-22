@@ -35,7 +35,59 @@ REQUIRED = {
     "date": ("id", "kind", "about", "as_written", "date_kind", "quote"),
     "type_proposal": ("id", "kind", "parent", "name", "definition", "quote"),
 }
-OPTIONAL = {"object": ("candidate", "given"), "link": ("candidate",)}     # `given`: SPEC-069 amendment 38
+# SPEC-326 B4/B5: the model's own reading of a link, value or date item, asked in the same extraction call. A field of the wrong shape is
+# dropped, never a reason to refuse the answer (DEC-432: doubtful content is kept and marked, not deleted).
+# SPEC-326 A2: `modality` is the stance (who holds the item, and how firmly), `aspect` whether the act lies ahead or is done. An old-style
+# `planned` or `completed` in `modality` is read as that aspect with the stance `asserted`.
+STANCES = ("asserted", "reported", "proposed", "decided", "hypothesis", "uncertain", "conditional", "negated")
+ASPECTS = ("planned", "completed")
+MODALITIES = (*STANCES, *ASPECTS)
+STANCE_FIRST = ("negated", "conditional", "hypothesis", "uncertain", "reported", "proposed")      # these beat the aspect
+EXTRAS = {"link": ("modality", "aspect", "speaker", "doer_text", "context_quote"),
+          "value": ("modality", "aspect", "speaker", "reading", "change", "previous_as_written"),
+          "date": ("modality", "aspect", "speaker", "reading", "change", "previous_as_written")}
+
+
+def derived_modality(item: dict):
+    """SPEC-326 A2: the one modality the evidence, the fact and the scorer read: the stance when it is negated, conditional, hypothesis,
+    uncertain, reported or proposed; else the aspect when one is given; else the stance (decided or asserted). None for an item that
+    has neither (a code claim, or a field the model gave with a value outside its set)."""
+    stance, aspect = item.get("modality"), item.get("aspect")
+    if stance in STANCE_FIRST:
+        return stance
+    return aspect or stance
+OPTIONAL = {"object": ("candidate", "given"), "link": ("candidate", *EXTRAS["link"]), "value": EXTRAS["value"],
+            "date": EXTRAS["date"]}     # `given`: SPEC-069 amendment 38
+
+
+def clean_extras(item: dict) -> None:
+    """Drops each SPEC-326 extra field whose value has the wrong shape; the item stays. An absent `modality` reads as `asserted` (A3); a
+    value outside its set is dropped and not defaulted; an old-style `planned` or `completed` becomes the aspect (A2)."""
+    absent = item.get("kind") in EXTRAS and item.get("modality", None) is None          # absent, or an explicit null: both read as the default
+    for name in EXTRAS.get(item.get("kind"), ()):
+        if name not in item:
+            continue
+        value = item[name]
+        if name == "modality":
+            ok = value in MODALITIES
+        elif name == "aspect":
+            ok = value in ASPECTS
+        elif name == "change":
+            ok = value == "moved"
+        elif name == "reading":
+            ok = (isinstance(value, dict) and set(value) <= {"year", "month", "day"}
+                  and all(v is None or (isinstance(v, int) and not isinstance(v, bool)) for v in value.values()))
+        else:
+            ok = value is None or _is_text(value)
+        if not ok or (value is None and name != "speaker"):
+            del item[name]
+        elif isinstance(value, str) and not value.strip():
+            del item[name]
+    if item.get("modality") in ASPECTS:
+        item.setdefault("aspect", item["modality"])
+        item["modality"] = "asserted"
+    elif absent:
+        item["modality"] = "asserted"
 REASONS = ("not_json", "not_an_object", "items_missing", "unknown_kind", "field_missing", "field_unknown", "field_type",
            "id_invalid", "id_repeated", "unknown_type", "unknown_class", "unknown_member", "unknown_reference",
            "quote_too_long", "too_many_items", "answer_truncated")
@@ -162,6 +214,7 @@ def _check_types(i: int, item: dict) -> None:
         raise AnswerRejected("field_type", f"items[{i}].given", item["given"])
     if "candidate" in item and not _is_text(item["candidate"]):
         raise AnswerRejected("field_type", f"items[{i}].candidate")
+    clean_extras(item)
     if kind == "date":
         key = "_".join(item["date_kind"].casefold().replace("-", " ").split())
         if key not in DATE_KINDS:                 # the prompt writes "holds at"; code keeps the key `holds_at`
@@ -259,7 +312,9 @@ STAGE_REQUIRED = {
 def stage_optional(stage: str, kind: str) -> tuple:
     """The optional fields of a pass's item: a roots pass's object may carry `given` (SPEC-069 amendment 38); the backfill makes no
     persons and its prompt does not ask it."""
-    return ("given",) if stage == "roots" and kind == "object" else ()
+    if stage == "roots" and kind == "object":
+        return ("given",)
+    return EXTRAS.get(kind, ()) if stage in ("links", "backfill") else ()
 
 
 STAGE_REASONS = REASONS + ("level_invalid", "parent_invalid", "subtype_repeated")
@@ -407,6 +462,7 @@ def _check_stage_types(i: int, item: dict, kinds: dict) -> None:
             raise AnswerRejected("field_type", f"items[{i}].{name}", item[name])
     if "given" in item and not _is_text(item["given"]):
         raise AnswerRejected("field_type", f"items[{i}].given", item["given"])
+    clean_extras(item)
     if item["kind"] == "date":
         key = "_".join(item["date_kind"].casefold().replace("-", " ").split())
         if key not in DATE_KINDS:
@@ -806,7 +862,8 @@ def export_v1(draft: dict, *, object_names: dict | None = None, link_names: dict
             continue
         entry = {k: v for k, v in item.items() if k in ("id", "kind", "type", "name", "aliases", "match", "quote", "from",
                                                         "to", "about", "as_written", "date_kind", "parent", "definition",
-                                                        "candidate", "quote_found", "unit", "byte_range")}
+                                                        "candidate", "quote_found", "unit", "byte_range", "modality", "aspect", "speaker", "doer_text", "context_quote",
+                                                        "change", "previous_as_written", "reading")}
         for name in ("match", "from", "to", "about"):
             if name in entry:
                 entry[name] = known(entry[name])

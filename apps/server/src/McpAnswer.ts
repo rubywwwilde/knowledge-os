@@ -43,15 +43,13 @@ const writes = Context.make(Tool.Strict, true).pipe(
 // ---- Input -------------------------------------------------------------------------------------------------------
 
 /**
- * `search`'s input and the switch of the graph (SPEC-105, SPEC-106): true also uses the graph's links; false and absent use the
- * passages alone, unless the instance has a router, which decides per question when `graph` is absent.
+ * `search`'s input and the switch of the graph (SPEC-105, SPEC-326): the graph's links are read only when `graph` is true.
  */
 export const AnswerParameters = Schema.Struct({
   ...SearchParameters.fields,
   graph: Schema.optionalKey(Schema.Boolean.annotate({
     description: "true: also use the graph's links of the people, tasks, projects, organisations and meetings the question names, " +
-      "each read from a passage the answer returns; false: the passages alone; absent: the passages alone, unless this instance " +
-      "has a router, which decides per question."
+      "each read from a passage the answer returns; false or absent: the passages alone, and the graph is not read."
   }))
 })
 export type AnswerInput = typeof AnswerParameters.Type
@@ -143,14 +141,28 @@ export const AnswerStatement = Schema.Struct({
     description: "The numbers (graph.facts[].n) of the graph links the statement used; empty when none, or when the graph is off."
   }),
   kinds: Schema.Array(Schema.String).annotate({
-    description: "The checked kinds the statement holds: decision, commitment, date, sum, assignee, attribution."
+    description: "The kinds the writer tagged the statement with: decision, commitment, date, sum, assignee, attribution. The writer's own words, shown for the reader; no check depends on them."
   }),
+  marks: Schema.Array(Schema.Literals([
+    "quote_not_verbatim", "number_not_in_cited", "year_inferred", "recited", "fact_dropped", "scope_passages_found"
+  ])).annotate({
+    description: "What code noticed and the meaning check judged: quote_not_verbatim (a quoted span is not in the cited passages), number_not_in_cited (a figure is not in them in this notation), year_inferred (see yearQualifier), recited (a passage was added to cites because a graph fact used by the statement or the checker's support named it), fact_dropped (a fact number was not sent or repeated), scope_passages_found (the statement says something is not given: it holds in the passages found, not beyond them)."
+  }),
+  overflow: Schema.Boolean.annotate({
+    description: "True for a statement past the eighth or past 1,200 characters of shown text. It is supported like the others; Web collapses it under 'more in the sources'."
+  }),
+  yearQualifier: Schema.optionalKey(Schema.Struct({ written: Schema.String, year: Count, basis: Schema.String }).annotate({
+    description: "The statement holds a year that no cited line writes: the date is written as `written`, the year was inferred from `basis` (modified_time_weak, document_date, meeting_date or time_mention). Do not present the year as the author's."
+  })),
+  yearQualifiers: Schema.optionalKey(Schema.Array(Schema.Struct({ written: Schema.String, year: Count, basis: Schema.String })).annotate({
+    description: "Every year a statement holds that no cited line writes, each with the date as written and the basis it was inferred from; `yearQualifier` is the first of them."
+  })),
   qualifier: Schema.optionalKey(Schema.Struct({
     reason: Schema.Literal("date_conflict"), alternatives: Schema.Array(Schema.String), passages: Schema.Array(Count)
   })),
   evidenceStatus: EvidenceStatus,
   check: Schema.Literals(["supported", "not_needed", "unresolved", "unavailable"]).annotate({
-    description: "supported: checked against its cited passages by a second model call. not_needed: no checked kind in it. unresolved: report the disputed date with all qualifier alternatives. unavailable: the source changed or could not be rechecked. Do not present this statement as verified."
+    description: "supported: checked against all the passages by a second model call. not_needed: unused since check version c3. unresolved: report the disputed date with all qualifier alternatives. unavailable: the source changed or could not be rechecked. Do not present this statement as verified."
   }),
   destinations: Schema.optionalKey(Schema.Array(Destination).annotate({
     description: "In cites order. A time identifies one transcript row. Read its noteRange with read_note pinned to the passage note. A page is one-based. Pass reference to read_citation for the original fragment and verified location. If choices are returned, pass the one-based choice too."
@@ -162,12 +174,16 @@ export const MeaningCheck = Schema.Struct({
   state: Schema.Literals([
     "done", "not_needed", "timed_out", "unavailable", "failed", "bad_answer", "daily_cap_reached", "no_time", "not_run"
   ]).annotate({
-    description: "done: the check ran. not_needed: no kept statement holds a checked kind. not_run: no statement reached the check. " +
-      "timed_out, unavailable, failed, bad_answer, daily_cap_reached, no_time: it could not run, and the statements of a checked kind " +
-      "were removed."
+    description: "done: the check ran. not_needed: nothing reached the check. not_run: no statement reached the check. " +
+      "timed_out, unavailable, failed, bad_answer, daily_cap_reached, no_time: it could not run, so no statement and no `missing` is shown " +
+      "(reason check_unavailable)."
   }),
   version: Schema.String,
-  checkable: Count, supported: Count, overstated: Count, contradicted: Count, unsupported: Count, unchecked: Count
+  checkable: Count, supported: Count, overstated: Count, contradicted: Count, unsupported: Count, unchecked: Count,
+  missingVerdict: Schema.NullOr(Schema.String).annotate({ description: "The verdict on `missing` (supported, overstated, contradicted, unsupported), or null when there was none or none came back." }),
+  recited: Count.annotate({ description: "How many statements gained a citation from the checker's `support` or from a graph fact's passage." }),
+  citesDropped: Count.annotate({ description: "How many writer citations the checker's `support` did not name and were dropped." }),
+  missingScope: Schema.optionalKey(Schema.Boolean)
 })
 
 export const GraphFact = Schema.Struct({
@@ -189,7 +205,29 @@ export const GraphFact = Schema.Struct({
   assertion: Schema.String.annotate({ description: "The assertion's key in the graph store." }),
   origin: Schema.Literals(["model", "code"]),
   cited: Schema.Boolean.annotate({ description: "True when a kept statement lists it." }),
-  author: ReservedAuthor
+  author: ReservedAuthor,
+  // SPEC-326 B7: what a fact shows beside its text. Null or empty when the writer gave nothing; `alternatives` only on a date conflict,
+  // `candidates` only on an unresolved identity.
+  kind: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  basis: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  modality: Schema.optionalKey(Schema.NullOr(Schema.String).annotate({
+    description: "How the note puts it, as the model read it: asserted, decided, proposed, reported, hypothesis, conditional, negated, completed."
+  })),
+  speaker: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  marks: Schema.optionalKey(Schema.Array(Schema.String).annotate({
+    description: "What code doubts about the fact: doer_not_named, end_not_named, number_unmatched, speaker_unconfirmed, identity_unresolved, " +
+      "year_inferred, date_unresolved, date_conflict, link_look_disagrees. The fact is kept; the answer says so."
+  })),
+  asWritten: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  reading: Schema.optionalKey(Schema.NullOr(Schema.Struct({
+    year: Schema.optionalKey(Schema.NullOr(Schema.Int)), month: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+    day: Schema.optionalKey(Schema.NullOr(Schema.Int))
+  }))),
+  yearQualifier: Schema.optionalKey(Schema.NullOr(Schema.Struct({
+    written: Schema.String, year: Schema.NullOr(Schema.Int), basis: Schema.String
+  }))),
+  alternatives: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  candidates: Schema.optionalKey(Schema.Array(Schema.String))
 })
 
 export const GraphState = Schema.Literals([
@@ -199,8 +237,8 @@ export const GraphState = Schema.Literals([
 export const AnswerGraph = Schema.Struct({
   ...ReviewDetails,
   state: GraphState.annotate({
-    description: "used: at least one link was sent. off: the graph was not used: the request, the router or the default said so. " +
-      "not_read: the request asked for the graph and the answer stopped before the read. " +
+    description: "used: at least one link was sent. off: the request did not ask for the graph (graph absent or false); the graph was not read. " +
+      "not_read: graph was true and the answer stopped before the read. " +
       "The others: the graph could not be used this time and the answer is written from the passages alone."
   }),
   seeds: Schema.Struct({ named: Count, owner: Schema.Boolean, passages: Count }),
@@ -211,21 +249,25 @@ export const AnswerGraph = Schema.Struct({
 export const AnswerBody = Schema.Struct({
   state: AnswerStates.annotate({
     description: "answered: statements follow. not_found: the passages do not answer; missing says so. rejected: no statement could be shown: " +
-      "see reason (all_statements_removed, wrong_language, no_statements). timed_out, unavailable, failed: the model gave no answer, the passages " +
+      "see reason (all_statements_removed, wrong_language, no_statements, check_unavailable: the check could not run, see meaningCheck.state, and nothing unchecked is shown). timed_out, unavailable, failed: the model gave no answer, the passages " +
       "are still here. no_passages and search_not_ready: there was nothing to write from."
   }),
   reason: Schema.optionalKey(Schema.String.annotate({
-    description: "Why, when the state needs a word: for rejected, all_statements_removed, wrong_language or no_statements; for unavailable, " +
+    description: "Why, when the state needs a word: for rejected, all_statements_removed, wrong_language, no_statements or check_unavailable; for unavailable, " +
       "job_held (the model failed on an answer a moment ago, so this one was not asked); for failed, answer_cut (the model's reply was " +
       "cut short) or job_held; for refused, daily_cap_reached or the settings' own reason."
   })),
   statements: Schema.Array(AnswerStatement).annotate({
     description: "Kept statements only, plain text. Each cites the numbers of the passages that support it."
   }),
-  missing: Schema.NullOr(Schema.String).annotate({ description: "One sentence naming what the passages do not say, when there is one." }),
-  removed: Count.annotate({ description: "How many statements the checks removed because the passages did not support them (both checks)." }),
+  missing: Schema.NullOr(Schema.String).annotate({ description: "One sentence naming what the passages do not say, when there is one and the check supported it: it holds in the passages found, not beyond them." }),
+  missingOutcome: Schema.String.annotate({
+    description: "What became of `missing`: none, supported (shown), withheld_verdict (the check did not support it), unchecked (the check could not run), form, not_shown."
+  }),
+  missingScope: Schema.Boolean.annotate({ description: "True when the check judged `missing` an absence over all the passages: say 'in the passages found'." }),
+  removed: Count.annotate({ description: "How many statements were removed (both checks): not validly cited or holding markup, or not confirmed by the meaning check." }),
   removedMeaning: Count.annotate({
-    description: "How many of `removed` the meaning check removed: their passages say otherwise or less (a decision, a date, a sum or a person)."
+    description: "How many of `removed` the meaning check did not confirm in the passages. It can also drop a true statement, so do not say that the passages say otherwise; read the passages."
   }),
   meaningCheck: MeaningCheck,
   graph: AnswerGraph,
@@ -266,11 +308,9 @@ const AnswerTool = Tool.make("answer", {
   description: "Write a short answer to a question from the best passages the search finds, in the question's language, every " +
     "statement citing numbered passages. Each passage has its place in its note (range.offset, with the note's content ID as " +
     "noteContentId), which read_note reads in full. Nothing beyond the passages is said: when they do not answer, state is " +
-    "not_found and missing says so. By default it uses the passages alone; graph: true also uses the graph's links of the people, tasks, " +
-    "projects, organisations and meetings the question names, each read from a passage the answer returns, and a link that is no " +
-    "longer current says so; with graph absent an instance that has a router decides per question. Decisions, commitments, dates, sums, " +
-    "assignees and who said what are checked against the cited passages by a second model call, and a statement that fails " +
-    "is removed (removedMeaning counts them). A model writes the answer, so check the cited passages. The answer needs a model " +
+    "not_found and missing says so. The graph is read only with graph: true, and then the answer also uses its links of the people, tasks, " +
+    "projects, organisations and meetings the question names, each read from a passage the answer returns, " +
+    "and a link that is no longer current says so; a link the reader doubts carries marks, and the answer says so. Every statement and `missing` is checked by a second model call against all the passages (not only the ones it cites), and only a supported one is shown (removedMeaning counts the removed); citations follow the passages the check names (marks has recited), and a statement that says something is not given holds in the passages found, not beyond them (scope_passages_found). When the check cannot run nothing unchecked is shown: state rejected, reason check_unavailable, with meaningCheck.state. With graph: true, a year inferred for a graph fact the answer used is shown with yearQualifier, never as the author's; any other figure that the cited passages do not hold in this notation carries the mark number_not_in_cited, so check it in the passage. Statements past the eighth or 1,200 characters carry overflow: true. A model writes the answer, so check the cited passages. The answer needs a model " +
     "configured on this instance: when there is none, the call is refused with answer_not_configured, and search still works. " +
     "A file in the trash gives no passage, and its ID in filters.fileIds matches nothing. " +
     "For the passages themselves, or many of them, use search. Each call spends money, and the day's spend has a cap " +
@@ -297,8 +337,10 @@ const unavailableReasons = new Set(["not_configured", "refused"])
 const noPassages = (graph: boolean | undefined): AnswerBody => ({
   state: "search_not_ready", statements: [], missing: null, removed: 0, removedMeaning: 0,
   meaningCheck: {
-    state: "not_run", version: "c1", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0
+    state: "not_run", version: "c3", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0,
+    missingVerdict: null, recited: 0, citesDropped: 0
   },
+  missingOutcome: "none", missingScope: false,
   graph: { state: graph === true ? "not_read" : "off", seeds: { named: 0, owner: false, passages: 0 }, objectsVisited: 0, facts: [] },
   passages: [], passagesWithheld: 0, model: null
 })
@@ -336,7 +378,8 @@ const withDestinations = Effect.fnUntraced(function*(
   // citation priority and share the same time budget and one read per note.
   const proofs = [...body.graph.facts, ...(body.graph.review ?? [])]
     .flatMap(item => item.evidence ? [{ passage: item.passage, data: item.evidence }] : [])
-  const inspect = body.state === "rejected" && body.reason === "all_statements_removed" && body.statements.length === 0
+  const inspect = body.state === "rejected" && (body.reason === "all_statements_removed" || body.reason === "check_unavailable") &&
+    body.statements.length === 0
   const retrieved = new Map<number, Destination>()
   const needed = new Set(cited)
   if (inspect) for (const p of candidates) needed.add(p.n)

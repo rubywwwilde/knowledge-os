@@ -21,23 +21,31 @@ export const CitationInput = Schema.Struct({
   reference: token,
   choice: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32 })))
 })
+// Where the marking lands: the cited line, the passage's own lines together, or the page only (SPEC-325, B5).
+export const Precision = Schema.Literals(["line", "passage", "page"])
+const Landing = {
+  precision: Schema.optionalKey(Precision),
+  lineChoice: Schema.optionalKey(Schema.Literals(["single", "unique", "tie", "short_line", "no_overlap"])),
+  contentLines: Schema.optionalKey(Schema.Int)
+}
 const Page = Schema.Struct({ kind: Schema.Literal("page"), number: Schema.Int, bbox: Box })
 const Frame = Schema.Struct({ kind: Schema.Literal("frame"), number: Schema.Int })
 const Paragraph = Schema.Struct({ kind: Schema.Literal("paragraph"), paragraph: Schema.Int })
 const Time = Schema.Struct({ kind: Schema.Literal("time"), segment: Schema.Int, startMs: Schema.Int, endMs: Schema.Int })
-const Preview = Schema.Union([
-  Schema.Struct({ ...Frame.fields, data: Schema.String }),
-  Schema.Struct({ ...Page.fields, data: Schema.String }),
-  Schema.Struct({ ...Paragraph.fields, text: Schema.String, before: Schema.String, after: Schema.String }),
+export const Preview = Schema.Union([
+  Schema.Struct({ ...Frame.fields, ...Landing, data: Schema.String }),
+  Schema.Struct({ ...Page.fields, ...Landing, data: Schema.String }),
+  Schema.Struct({ ...Paragraph.fields, ...Landing, last: Schema.optionalKey(Schema.Int), text: Schema.String, before: Schema.String, after: Schema.String }),
   Schema.Struct({ ...Time.fields, data: Schema.String,
     transcriptStartMs: Schema.Int, transcriptEndMs: Schema.Int, sampleCount: Schema.Int,
     mode: Schema.Literals(["exact", "context"]), audioStream: Schema.optionalKey(Schema.Int),
     contextReference: Schema.optionalKey(Schema.String), contextUnavailable: Schema.optionalKey(Schema.String) }),
-  Schema.Struct({ kind: Schema.Literal("text"), text: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("text"), ...Landing, text: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("passage"),
     reason: Schema.Literals(["no_witness", "no_original_match", "missing_geometry", "render_failed", "invalid_location", "invalid_choice",
       "no_location", "ambiguous", "limit"]),
+    ...Landing,
     choices: Schema.optionalKey(Schema.Array(Schema.Union([Page, Frame, Paragraph, Time])))
   })
 ])
@@ -53,7 +61,6 @@ type Binding = {
   readonly versionAt: string
   readonly statement: string | undefined
   readonly context?: boolean
-  readonly role: boolean
   readonly claim: string
   readonly passage: Passage
   readonly target: Destination
@@ -125,13 +132,12 @@ export function issueCitation(store: LakeStore["Service"], clock: Clock.Clock, c
   const versionAt = store.run(Queries.fileVersionAt, fileId, p.contentId)
   if (versionAt === undefined) return target
   const claim = statement?.text ?? ""
-  const role = statement?.kinds.some(k => ["assignee", "attribution", "commitment"].includes(k)) ?? false
   const quotes = [...claim.matchAll(/"([^"]+)"|“([^”]+)”|«([^»]+)»|„([^“”]+)[“”]|‘([^’]+)’/gu)]
     .map((match) => match.slice(1).find(Boolean)!)
   const offered = statement && target.kind === "passage" ? target.choices?.length ?? 0 : 0
   const binding: Binding = {
     citationId: randomUUID(), operationId, channel, workspaceId, fileId, versionAt, statement: statement?.id,
-    claim, role, passage: p, target, quotes, offered, offeredBy: operationId
+    claim, passage: p, target, quotes, offered, offeredBy: operationId
   }
   const reference = registry(store, clock).issue(binding)
   const fields = { operation_id: operationId, attempt: 1, channel, ...identity(binding) }
@@ -168,7 +174,7 @@ function imageFrames(note: Buffer, p: Passage) {
 }
 
 function project(binding: Binding, note: Buffer, source: string, audioStream: number | undefined, bytes: Buffer, choice: number | undefined, path: string | undefined) {
-  const { target, passage: p, claim, quotes } = binding
+  const { target, passage: p, claim } = binding
   const fallback = (reason: Extract<Preview, { kind: "passage" }>["reason"]) =>
     Effect.succeed<Preview>({ kind: "passage", reason })
   if (p.kind === "media") {
@@ -195,13 +201,12 @@ function project(binding: Binding, note: Buffer, source: string, audioStream: nu
     // guessed association or extrapolation beyond the displayed excerpt.
     if (!binding.statement) return Effect.succeed<Preview>({ kind: "text", text: p.text })
     if (source === sent && claim === source) return Effect.succeed<Preview>({ kind: "text", text: source })
-    return render({ kind: "text", sent, source, claim, quotes, role: binding.role, context: p.context }, bytes, path)
+    return render({ kind: "text", source, claim }, bytes, path)
   }
   if (p.kind !== "docx" && p.kind !== "pdf" && p.kind !== "image") return fallback("no_location")
   const frames = p.kind === "image" ? imageFrames(note, p) : undefined
-  return render({ kind: p.kind, claim, quotes, sent, source, choice, page: p.page, inspect: !binding.statement,
-    role: binding.role, context: p.context, distinguishOriginal: true,
-    frames, sourceRange: p.sourceRange, locations: p.locations }, bytes, path)
+  // Only what the worker reads: the claim (empty for an inspection), the passage's own source span and where it sits.
+  return render({ kind: p.kind, claim, source, choice, page: p.page, frames, sourceRange: p.sourceRange, locations: p.locations }, bytes, path)
 }
 
 function readFields(operationId: string, choice: number | undefined, channel: Channel, binding?: Binding) {
@@ -327,6 +332,7 @@ export const makeCitation = Effect.gen(function*() {
     citationTrace("CITATION_RETURNED", {
       ...fields, kind: preview.kind, matches: preview.kind === "passage" ? preview.choices?.length : 1, fallback: preview.kind === "passage",
       reason: preview.kind === "passage" ? preview.reason : "ready",
+      ...(preview.kind === "time" ? {} : { precision: preview.precision, line_choice: preview.lineChoice, content_lines: preview.contentLines }),
       choices: preview.kind === "passage" ? preview.choices?.length : undefined,
       ...fragmentFields(preview, offset)
     })

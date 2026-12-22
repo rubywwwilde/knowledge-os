@@ -12,9 +12,9 @@ from contextvars import ContextVar
 from kos_search import log
 
 
-def emit(block, **fields):
+def emit(block, importance=8, **fields):
     try:
-        log.event(8, "search_trace", block, **fields)
+        log.event(importance, "search_trace", block, **fields)
     except Exception:
         # A broken sink must not change the return value or retry a paid action.
         pass
@@ -239,9 +239,9 @@ class Writer:
     def __exit__(self, *_):
         _writer.reset(self.token)
 
-    def event(self, block, candidate, **fields):
+    def event(self, block, candidate, importance=8, **fields):
         if self.remaining > 0:
-            emit(block, **self.fields, candidate=candidate, **fields)
+            emit(block, importance, **self.fields, candidate=candidate, **fields)
         elif self.remaining == 0:
             gap(self.fields["operation_id"], "writer")
         if self.remaining >= 0:

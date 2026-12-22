@@ -29,18 +29,19 @@ const passage = {
   range: { offset: 120, bytes: 480 }, fileIds: ["file-1"], kind: "pdf", topic: "A topic", context: "A topic", text: "the words",
   truncated: false, sentBytes: 9, sentWhole: true, origin: "search", objects: [object], author: null
 }
-const statement = { id: "s1", text: "A statement.", cites: [1], facts: [1], kinds: ["decision"], check: "supported", links: null }
+const statement = { id: "s1", text: "A statement.", cites: [1], facts: [1], kinds: ["decision"], marks: [], overflow: false, check: "supported", links: null }
 const fact = {
   n: 1, subject: object, relation: "assigned_to", object: { objectId: "o-2", name: "agree the schedule", type: "task" }, value: null,
   valueKind: "object", validFrom: null, validTo: null, timeKind: "none", current: true, passage: 1, quote: "Dauren takes it.", assertion: "a-1",
   origin: "model", cited: true, author: null
 }
 const meaningCheck = {
-  state: "done", version: "c1", checkable: 1, supported: 1, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0
+  state: "done", version: "c3", checkable: 1, supported: 1, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0,
+  missingVerdict: null, recited: 0, citesDropped: 0
 }
 const graph = { state: "used", seeds: { named: 1, owner: false, passages: 2 }, objectsVisited: 3, facts: [fact] }
 const body = {
-  state: "answered", statements: [statement], missing: null, removed: 0, removedMeaning: 0, meaningCheck, graph, passages: [passage],
+  state: "answered", statements: [statement], missing: null, missingOutcome: "none", missingScope: false, removed: 0, removedMeaning: 0, meaningCheck, graph, passages: [passage],
   passagesWithheld: 0, model: { provider: "p", model: "m", locality: "cloud" }
 }
 // `any`: the tests compare what is read with the plain literals the wire carries.
@@ -220,7 +221,8 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Sc
 
 const emptyChecks = (state: "off" | "not_read") => ({
   removedMeaning: 0,
-  meaningCheck: { state: "not_run" as const, version: "c1", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0 },
+  meaningCheck: { state: "not_run" as const, version: "c3", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0, missingVerdict: null, recited: 0, citesDropped: 0 },
+  missingOutcome: "none", missingScope: false,
   graph: { state, seeds: { named: 0, owner: false, passages: 0 }, objectsVisited: 0, facts: [] }
 })
 const op = "00000000-0000-4000-8000-000000000001"

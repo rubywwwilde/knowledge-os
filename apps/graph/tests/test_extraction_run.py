@@ -94,7 +94,7 @@ def test_the_draft_keeps_every_item_its_quote_state_and_decision_and_the_blocks_
     store = env.store
     drafts = store.q("SELECT * FROM draft_drafts")
     assert len(drafts) == 1 and drafts[0]["status"] == "complete" and drafts[0]["draft_version"] == 2
-    assert (drafts[0]["source_content_id"], drafts[0]["epoch"], drafts[0]["extractor_version"]) == ((CID1, 1, "2.12"))
+    assert (drafts[0]["source_content_id"], drafts[0]["epoch"], drafts[0]["extractor_version"]) == ((CID1, 1, "2.14"))
     items = {r["item_id"]: r for r in store.q("SELECT * FROM draft_items")}
     assert items["x"]["quote_found"] == 0 and items["x"]["decision"] == "quote_not_found"
     assert items["p1"]["quote_found"] == 1 and items["p1"]["decision"] == "new" and items["p1"]["object_id"]
@@ -275,7 +275,7 @@ def test_require_owner_exposes_what_process_needs(env, tmp_path):
     assert caught.value.reason == "owner_missing" and caught.value.exit_code == 2
 
 
-def test_a_date_the_grammar_cannot_read_is_kept_in_the_draft_and_the_claim_goes_without_it(env):
+def test_a_date_the_grammar_cannot_read_is_kept_as_written_and_marked_and_the_link_goes_without_a_time(env):
     reader = StubReader()
     raw = make_note(reader, "ug", "Заметка 3 ноября. Тимур пришлёт файл на этой неделе.", doc_type="note", people=["Тимур"],
                     date="3 ноября")
@@ -284,8 +284,10 @@ def test_a_date_the_grammar_cannot_read_is_kept_in_the_draft_and_the_claim_goes_
              date("d", "l", "на этой неделе", "ends", q), value("v", "t", "due_date", "на этой неделе", q)]
     p, out = run_note(env, reader, raw, CID1, 1, [answer(*items)])
     assigned = next(c for c in out.batch["claims"] if c["relation"] == "assigned_to")
-    assert "time" not in assigned and not [c for c in out.batch["claims"] if c["relation"] == "due_date"]
-    assert out.built.stats["dates_kept"] == 2
+    assert "time" not in assigned
+    due = [c for c in out.batch["claims"] if c["relation"] == "due_date"]
+    assert len(due) == 1 and due[0]["unresolved"] is True and due[0]["value"] == {"date": "на этой неделе"}      # SPEC-326 A1
+    assert out.built.stats["dates_kept"] == 1          # the date item about the link stays in the draft only
     result = hand_off(env, p, out)
     assert all(c["outcome"] != "refused" for c in result["batches"][0]["claims"])
 
@@ -312,7 +314,7 @@ def test_a_form_that_belongs_to_another_known_object_is_never_written_as_an_alia
     with env.store.tx():
         index.add_object("person", "Камила Нурланова", ["Камила"], run="r0")
     q = "Тимур сказал, что он пришлёт файл."
-    raw = make_note(reader, "d4", q, doc_type="note", people=["Тимур"])
+    raw = make_note(reader, "d4", q + " Тим кивнул.", doc_type="note", people=["Тимур"])
     capsys.readouterr()
     p, out = run_note(env, reader, raw, CID1, 0, [answer(obj("a", "person", "Тимур", q, aliases=["я", "Камила Нурланова", "Тим"]))])
     hand_off(env, p, out)
@@ -354,7 +356,7 @@ def test_two_new_objects_of_one_answer_never_share_an_alias(env, capsys):
     log.setup("00000000-0000-7000-8000-000000000001", 4, "test")
     reader = StubReader()
     q1, q2 = "Тимур пришёл первым.", "Асем пришла следом."
-    raw = make_note(reader, "f12", q1 + " " + q2, doc_type="note", people=["Тимур", "Асем"])
+    raw = make_note(reader, "f12", q1 + " " + q2 + " Тим и Аська смеются.", doc_type="note", people=["Тимур", "Асем"])
     capsys.readouterr()
     p, out = run_note(env, reader, raw, CID1, 0, [answer(
         obj("a", "person", "Тимур", q1, aliases=["Тим"]),
@@ -387,7 +389,7 @@ def test_a_name_the_target_already_has_is_not_a_refused_alias(env):
 def test_the_same_alias_in_two_new_persons_goes_to_the_first_and_a_repeated_own_name_counts_nothing(env):
     reader = StubReader()
     q1, q2 = "Тимур пришёл первым.", "Асем пришла следом."
-    raw = make_note(reader, "f12b", q1 + " " + q2, doc_type="note", people=["Тимур", "Асем"])
+    raw = make_note(reader, "f12b", q1 + " " + q2 + " Тим смеётся.", doc_type="note", people=["Тимур", "Асем"])
     p, out = run_note(env, reader, raw, CID1, 0, [answer(
         obj("a", "person", "Тимур", q1, aliases=["Тимур", "Тим"]),
         obj("b", "person", "Асем", q2, aliases=["Асем", "Тим"]))])

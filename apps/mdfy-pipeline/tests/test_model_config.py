@@ -409,6 +409,16 @@ def test_the_example_holds_no_secret_and_is_valid_apart_from_its_placeholder_key
         assert section in text
 
 
+def test_the_shipped_example_passes_the_config_check_and_its_answer_job_switches_reasoning_off(tmp_path):
+    """T-399: the answer job's request is `reasoning_effort = "none"` (OpenCode Go ignores the OpenRouter `reasoning` table, and reasoning
+    then eats the answer's output tokens). With the placeholder keys left out of the check, the example has no other error."""
+    text = (Path(__file__).resolve().parents[3] / "docs" / "models.example.toml").read_text()
+    eff = load(tmp_path, text, keys="skip")
+    assert not eff.errors, reasons(eff)
+    answer = eff.jobs["answer"]
+    assert answer.state == "configured" and dict(answer.request) == {"reasoning_effort": "none"}
+
+
 # ---- roles: keys per provider, request parameters, egress and consent at run time ------------------------------
 
 

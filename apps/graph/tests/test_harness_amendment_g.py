@@ -261,7 +261,7 @@ def _note_stand(tmp_path, capsys, monkeypatch):
 
 def test_25_the_prompts_the_passes_digest_the_overlay_and_the_exporter_are_f_s():
     assert hashlib.sha256(runner.OVERLAY.encode()).hexdigest() == "406e9f48663f07a88a5b68a629e9fb923f8f87c1eb0edcab6962a0170d3e59ce"
-    assert passes.passes_digest() == "184c5e2c7c8622a86fda3e1bb3b2ac9382b8ebc2287f7cac64e259af1fac0f1e"
+    assert passes.passes_digest() == "900d919eac8e4d2a34e869c33862a1a1b384794198d9d0dcad1a8281e928203c"
 
 
 # ---- the stop and the collection, without Docker
@@ -386,7 +386,7 @@ def test_26_iv_a_checking_run_s_passes_log_no_bound(tmp_path, capsys, monkeypatc
 
 
 def test_26_v_the_version_is_3_11_7_and_the_direct_ones_are_unchanged():
-    assert (extractor_version(True, "harness"), extractor_version(True, "direct"), extractor_version(False, "direct")) == ("3.12.8", "3.12", "2.12")
+    assert (extractor_version(True, "harness"), extractor_version(True, "direct"), extractor_version(False, "direct")) == ("3.14.9", "3.14", "2.14")
     assert pins.PASS_USD == 0.17 and pins.PASS_SECONDS == 600 and pins.MIN_PASS_USD == 0.09
 
 

@@ -23,7 +23,7 @@ from test_answer_graph import BODY, checked, written
 OPS = [f"00000000-0000-0000-0000-0000000001{k:02d}" for k in range(40)]
 QUESTION = BODY["query"]
 INSTRUCTION = ("Write every statement and missing in {} script, the script of the question, even when the passages are in another "
-               "script; a name written in another script may stay as written, inside double quotation marks.")
+               "script; a name written in another script may stay as written, inside quotation marks.")
 
 
 class Rig:
@@ -88,89 +88,23 @@ def test_script_of_takes_the_most_words_outside_quotes_and_names_nothing_it_cann
 # -- AC-7: the graph is asked for per question --------------------------------------------------------------------------------
 
 
-def test_without_a_router_and_without_a_request_the_graph_is_off_and_null_is_malformed(make, capfd):
-    rig = make(answer="cloud")
-    got = rig.ask()
-    assert got["answer"]["graph"]["state"] == "off" and not routes(rig)
-    assert "graph_decided_by=not_configured" in capfd.readouterr().err
-    with pytest.raises(Malformed):
-        rig.ask(graph=None)
-    with pytest.raises(Malformed):
-        rig.ask(graph="yes")
-    assert rig.ask(graph=True)["answer"]["graph"]["state"] == "used"
 
 
-def test_a_request_that_names_the_graph_never_calls_the_router(make, capfd):
-    rig = make(answer="cloud", router="cloud")
-    rig.stub.route_fn = lambda body: "search"
-    on, off = rig.ask(graph=True), rig.ask(graph=False)
-    assert on["answer"]["graph"]["state"] == "used" and off["answer"]["graph"]["state"] == "off" and not routes(rig)
-    assert capfd.readouterr().err.count("graph_decided_by=request") >= 2
 
 
 # -- AC-11: the router --------------------------------------------------------------------------------------------------------
 
 
-def test_the_router_gets_only_the_question_and_its_word_decides(make, capfd):
-    rig = make(answer="cloud", router="cloud")
-    rig.stub.route_fn = lambda body: "graph\n"
-    got = rig.ask()
-    err = capfd.readouterr().err
-    assert got["answer"]["graph"]["state"] == "used"
-    (call,) = routes(rig)
-    body = call["body"]
-    assert body["messages"][1]["content"] == QUESTION and body["messages"][0]["content"].startswith("You route a question")
-    assert body["max_tokens"] == 16 and "response_format" not in body and body["reasoning_effort"] == "none"
-    line = written(err)
-    assert line["graph_decided_by"] == "router" and line["prompt_version"] == "a9" and float(line["route_cost"]) > 0
-    rig.stub.route_fn = lambda body: "search"
-    assert rig.ask()["answer"]["graph"]["state"] == "off"
-    assert written(capfd.readouterr().err)["graph_decided_by"] == "router"
 
 
-def test_a_router_without_reasoning_settings_is_told_to_reason_none_and_one_that_reasons_gets_room(make):
-    rig = make(answer="cloud", router="cloud")
-    rig.ask()
-    assert routes(rig)[0]["body"]["reasoning_effort"] == "none" and routes(rig)[0]["body"]["max_tokens"] == 16
-    other = make(answer="cloud", router="cloud", router_request={"reasoning": {"enabled": False}})
-    other.ask()
-    assert routes(other)[0]["body"]["max_tokens"] == 1024 and "reasoning_effort" not in routes(other)[0]["body"]
 
 
-@pytest.mark.parametrize("content", ["Graph", "graph, search", "I think graph", "", "{\"a\": 1}"])
-def test_a_reply_that_is_not_exactly_one_word_falls_back_to_the_notes(make, capfd, content):
-    rig = make(answer="cloud", router="cloud")
-    rig.stub.route_fn = lambda body: content
-    got = rig.ask()
-    assert got["answer"]["graph"]["state"] == "off" and got["answer"]["state"] == "answered"
-    assert written(capfd.readouterr().err)["graph_decided_by"] == "router_fallback_format"
 
 
-def test_a_router_that_is_late_refused_or_broken_leaves_the_answer_to_the_notes(make, capfd):
-    rig = make(answer="cloud", router="cloud")
-    rig.stub.script = [{"delay": 1.5}]
-    assert rig.ask()["answer"]["graph"]["state"] == "off"
-    assert written(capfd.readouterr().err)["graph_decided_by"] == "router_fallback_timeout"
-    rig.stub.script = [{"status": 500}, {"status": 500}]
-    assert rig.ask()["answer"]["graph"]["state"] == "off"
-    assert written(capfd.readouterr().err)["graph_decided_by"] == "router_fallback_error"
 
 
-def test_a_local_router_books_nothing_and_needs_no_key(make, capfd):
-    rig = make(answer="local", router="local")
-    rig.stub.route_fn = lambda body: "graph"
-    got = rig.ask()
-    assert got["answer"]["graph"]["state"] == "used"
-    line = written(capfd.readouterr().err)
-    assert line["graph_decided_by"] == "router" and float(line["route_cost"]) == 0 and not routes(rig)[0]["headers"].count("authorization")
 
 
-def test_a_day_cap_reached_by_the_answers_own_reservation_stops_the_router_before_any_call(make, capfd):
-    rig = make(answer="cloud", router="cloud", caps={"spend_cap_per_answer": 0.02, "spend_cap_per_day": 0.02})
-    rig.stub.route_fn = lambda body: "graph"
-    got = rig.ask()
-    assert written(capfd.readouterr().err)["graph_decided_by"] == "router_fallback_daily_cap"
-    assert not routes(rig) and got["answer"]["graph"]["state"] == "off" and got["answer"]["state"] == "answered"
 
 
 def facts_world(tmp_path, index):
@@ -248,36 +182,15 @@ def test_a_selection_with_no_time_left_makes_no_call(make, capfd, monkeypatch):
 def test_a_local_rerank_waits_for_its_rule(make):
     local = make(answer="local", rerank="local")
     assert local.reranker.state == "not_configured" and local.reranker.reason == "transcripts_not_allowed"
-    ruled = make(answer="local", rerank="local", rerank_rule=True, router=None)
+    ruled = make(answer="local", rerank="local", rerank_rule=True)
     assert ruled.reranker.state == "ready"
 
 
 # -- AC-11: the state of the router and of the search reranker -----------------------------------------------------------------
 
 
-def test_one_router_timeout_leaves_it_ready_three_in_a_row_make_it_unavailable_and_a_bad_answer_changes_nothing(make):
-    rig = make(answer="cloud", router="cloud")
-    job = rig.answerer.router.job
-    rig.stub.script = [{"status": 400}]
-    rig.ask()
-    assert job.state == "ready"
-    for number in range(1, 4):
-        rig.stub.script = [{"delay": 1.5}]
-        rig.ask()
-        assert job.state == ("ready" if number < 3 else "unavailable")
-    before = len(routes(rig))
-    rig.ask()
-    assert len(routes(rig)) == before                              # the gate is closed: no call
 
 
-def test_a_refused_key_of_the_router_is_a_refusal_and_closes_it(make, capfd):
-    rig = make(answer="cloud", router="cloud")
-    rig.stub.script = [{"status": 401}]
-    rig.ask()
-    assert written(capfd.readouterr().err)["graph_decided_by"] == "router_fallback_refused" and rig.answerer.router.job.state == "failed"
-    before = len(routes(rig))
-    rig.ask()
-    assert written(capfd.readouterr().err)["graph_decided_by"] == "router_fallback_refused" and len(routes(rig)) == before
 
 
 # -- spend: the booking of a call with no figure, a local call, a call that raised -------------------------------------------------
@@ -288,40 +201,8 @@ def rows(rig):
         return db.execute("SELECT amount, settled FROM spend ORDER BY id").fetchall()
 
 
-def test_a_cloud_router_and_select_call_with_no_cost_figure_are_booked_at_the_cap_and_local_ones_at_zero(make, capfd):
-    rig = make(answer="cloud", router="cloud", rerank="cloud")
-    rig.stub.route_fn = lambda body: "graph"
-    rig.stub.route_usage = {"prompt_tokens": 5, "completion_tokens": 1}
-    rig.stub.cost = None
-    rig.stub.score_fn = lambda query, doc: 0.9
-    rig.ask()
-    line = written(capfd.readouterr().err)
-    assert float(line["route_cost"]) == 0.02 and all(settled for _a, settled in rows(rig))
-    assert 0.02 in [amount for amount, _ in rows(rig)] and len(rows(rig)) == 3                # route, select, answer
-    assert len(selects(rig)) == 1
-    local = make(answer="local", router="local", rerank="local", rerank_rule=True)
-    local.stub.route_fn = lambda body: "graph"
-    local.stub.route_usage = {"prompt_tokens": 5, "completion_tokens": 1}
-    local.stub.score_fn = lambda query, doc: 0.9
-    local.ask()
-    err = capfd.readouterr().err
-    assert float(written(err)["route_cost"]) == 0 and "select_cost=0" in err and len(selects(local)) == 1
-    assert [amount for amount, _ in rows(local)] == [0.0, 0.0, 0.0]
 
 
-def test_a_router_that_raises_after_its_reservation_is_settled_at_the_cap_and_the_answer_goes_on(make, capfd, monkeypatch):
-    rig = make(answer="cloud", router="cloud")
-
-    def boom(*args, **kwargs):
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(rig.answerer.router.job, "call", boom)
-    got = rig.ask()
-    line = written(capfd.readouterr().err)
-    assert line["graph_decided_by"] == "router_fallback_error" and got["answer"]["state"] == "answered"
-    taken = rows(rig)
-    assert all(settled for _a, settled in taken) and 0.02 in [amount for amount, _ in taken]
-    assert float(line["route_cost"]) == 0.02 == max(amount for amount, _ in taken)
 
 
 def test_a_rerank_that_raises_is_booked_at_the_cap_for_a_cloud_job_and_zero_for_a_local_one(make, capfd, monkeypatch):
@@ -391,35 +272,19 @@ def test_answerable_with_no_statement_is_rejected_for_it(make):
 
 
 def test_the_context_carries_the_operation_and_books_through_the_ledger(make, monkeypatch):
-    rig = make(answer="cloud", router="cloud", rerank="cloud")
-    rig.stub.route_fn = lambda body: "graph"
+    rig = make(answer="cloud", rerank="cloud")
     seen = []
-    real = answer_module.graph_wanted
+    real = answer_module.ModelContext
 
-    def spy(query, requested, context):
-        seen.append(context)
-        return real(query, requested, context)
+    def spy(*args, **kwargs):
+        seen.append(real(*args, **kwargs))
+        return seen[-1]
 
-    monkeypatch.setattr(answer_module, "graph_wanted", spy)
-    rig.ask()
+    monkeypatch.setattr(answer_module, "ModelContext", spy)
+    rig.ask(graph=True)
     (context,) = seen
     assert context.operation_id == OPS[1] and context.ledger is rig.answerer.ledger and context.reranker is rig.reranker
-    assert context.router is rig.answerer.router and len(context.run.costs) >= 3          # route, select, answer
-    assert context.run.day_total is not None and context.route["cost"] > 0
-
-
-def test_the_router_makes_no_call_when_the_reservation_is_refused_or_no_time_is_left(make, capfd, monkeypatch):
-    rig = make(answer="cloud", router="cloud", rerank="cloud")
-    monkeypatch.setattr(answer_module.ModelContext, "reserve", lambda self: None)
-    got = rig.ask()
-    err = capfd.readouterr().err
-    assert written(err)["graph_decided_by"] == "router_fallback_daily_cap" and not routes(rig) and got["answer"]["graph"]["state"] == "off"
-    got = rig.ask(graph=True)                                 # the selection too: no call, the code chooses
-    assert "facts_selected_by=code_daily_cap" in capfd.readouterr().err and not selects(rig) and got["answer"]["graph"]["state"] == "used"
-    monkeypatch.undo()
-    monkeypatch.setattr(answer_module.ModelContext, "left", lambda self: 1.0)
-    rig.ask()
-    assert written(capfd.readouterr().err)["graph_decided_by"] == "router_fallback_no_time" and not routes(rig)
+    assert len(context.run.costs) >= 2 and context.run.day_total is not None          # select, answer
 
 
 def test_select_runs_once_outside_the_graph_deadline(make, monkeypatch, capfd):
@@ -494,9 +359,9 @@ def speech(tmp_path):
 
 @pytest.mark.parametrize("rerank", [None, "cloud"])
 def test_a_recordings_fact_reaches_no_model_without_the_consent_of_transcripts(speech, capfd, rerank):
-    rig = speech(answer="local", router="local", rerank=rerank)         # the answer's provider has no rule naming transcripts
+    rig = speech(answer="local", rerank=rerank)         # the answer's provider has no rule naming transcripts
     rig.stub.route_fn = lambda body: "graph"
-    got = rig.ask()
+    got = rig.ask(graph=True)
     assert got["answer"]["graph"]["state"] in ("none_found", "off") or got["answer"]["graph"].get("facts") in ([], None)
     assert QUOTE not in sent_anywhere(rig.stub) and "Pilot Rollout" not in " ".join(
         json.dumps(r["body"]) for r in rig.stub.requests if r["path"].endswith("/rerank"))
@@ -530,12 +395,14 @@ def test_the_counters_add_up_on_no_seeds_none_selected_and_a_timed_out_read(make
     reader = rig.answerer.graph
     request = {"versions": "all", "filters": {}}
     nobody = reader.read(OP, "Какая погода?", [], rig.index, request, False)
-    assert nobody.done and nobody.outcome.reason == "no_seeds"
+    c = nobody.outcome.counters      # SPEC-326 B2: no object is named, the owner is the one seed, so only the owner's facts can follow
+    assert c["seeds_named"] == c["seeds_prefix"] == c["seeds_passage"] == 0 and c["seeds_owner"] == 1
     got = reader.read(OP, QUESTION, [], rig.index, request, False)
     none = reader.finish(got, [])
     assert none.reason == "none_selected" and none.counters["facts_found"] > 0
     assert none.counters["facts_found"] == sum(none.counters[k] for k in TERMINALS) and none.counters["facts_not_selected"] > 0
-    assert sum(nobody.outcome.counters[k] for k in TERMINALS) == nobody.outcome.counters["facts_found"] == 0
+    only_owner = reader.finish(nobody, [])
+    assert sum(only_owner.counters[k] for k in TERMINALS) == only_owner.counters["facts_found"]
     monkeypatch.setattr(graph_module, "GRAPH_DEADLINE", -1.0)
     late = reader.read(OP, QUESTION, [], rig.index, request, False)
     assert late.done and late.outcome.state == "timed_out"

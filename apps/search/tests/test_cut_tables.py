@@ -318,8 +318,8 @@ def test_every_golden_fixture_without_a_table_is_cut_as_in_13(path, monkeypatch)
             assert (unit.text, unit.decoding) == (before.text, before.decoding)
 
 
-def test_the_cut_version_is_14():
-    assert store.CUT_VERSION == 14
+def test_the_cut_version_is_15():
+    assert store.CUT_VERSION == 15   # SPEC-106 raised it to 14; units bounded in bytes to 15
 
 
 # -- the table's words are found (SPEC-106 AC-5, the cut's part) ---------------------------------------------------------

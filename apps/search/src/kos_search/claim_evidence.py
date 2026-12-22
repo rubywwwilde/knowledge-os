@@ -2,6 +2,7 @@
 
 import json
 import re
+import unicodedata
 
 from kos_search.normal import check_form
 
@@ -101,54 +102,128 @@ def _literal(text, sources):
     return any(_contains(source, phrase) for source in sources)
 
 
-def _date_anchor(text, date):
-    # Moving the date phrase does not move the event it belongs to.
-    # Retain every remaining token, including the subject and any amount.
-    phrase = r"(?<!\w)(?:(?:on or before|by|on|before|until|до|к|по|на)\s+)?" + re.escape(date) + r"(?!\w)"
-    stripped, count = re.subn(phrase, " ", text)
-    return re.findall(r"\w+", stripped) if count == 1 else []
+NUMBER = re.compile(r"\d{1,3}(?:[ ,.\u00a0\u202f'\u2019]\d{3})+(?!\d)|\d+")
 
 
-def _explicit_date(text, date, sources):
-    anchor = _date_anchor(text, date)
+def _digits(run):
+    return "".join(str(unicodedata.digit(c)) for c in run if c.isdigit())
+
+
+def digit_runs(text):
+    """The digit runs of a text, in order: a grouping of thousands is one run (separators removed), every other run
+    is its digits alone. Language-independent: digits only, never a number word."""
+    return [_digits(m[0]) for m in NUMBER.finditer(text)]
+
+
+def plain_runs(text):
+    """Every maximal digit run of a text, grouping not joined (`10:30` is 10 and 30)."""
+    return [_digits(m[0]) for m in re.finditer(r"\d+", text)]
+
+
+def _source_runs(sources):
+    have, own = set(), set()
     for source in sources:
-        if _literal(text, [source]):
-            return True
-        for clause in re.split(r"[;!?\n]|(?<!\d)\.(?:\s|$)|,?\s+(?:and|but|и|а|но)\s+", source):
-            if anchor and anchor == _date_anchor(clause, date):
+        runs = digit_runs(source)
+        own.update(runs)
+        have.update(runs)
+        have.update(plain_runs(source))
+    return have, own
+
+
+def statement_runs(text, sources):
+    """The digit runs of a statement as B1.4 reads them against its cited `sources`: a grouping found only by its groups counts as
+    those groups, any other run stays joined (SPEC-325 B4, "Joined numbers")."""
+    have, own = _source_runs(sources)
+    out = []
+    for found in NUMBER.finditer(text):
+        run = _digits(found[0])
+        parts = plain_runs(found[0])
+        out.extend(parts if run not in have and len(parts) > 1 and all(part in own for part in parts) else [run])
+    return out
+
+
+def number_missing(text, sources, skip=frozenset()):
+    """True when a digit run of `text` is not found in `sources` (SPEC-325 B1.4). `sources` are the cited passages' texts and contexts,
+    each read on its own: digits never join across them. A run is found when its joined digits are a run of a source, joined or
+    plain, or, for a grouping ("1 200", "May 5 300"), when each of its groups is a number of its own in a source, not a group
+    inside a longer grouping. A leading zero counts. A run in `skip` (the year shown with its qualifier) is not looked for."""
+    have, own = _source_runs(sources)
+    for found in NUMBER.finditer(text):
+        run = _digits(found[0])
+        if run in have or run in skip:
+            continue
+        parts = plain_runs(found[0])
+        if len(parts) > 1 and all(part in own for part in parts):
+            continue
+        return True
+    return False
+
+
+def _year_with_date(line, written, year):
+    """True when `line` writes `year` as part of the date `written`: the digit run next to a place where the date stands, on
+    either side, with no other digit run and at most one word between them. A year that belongs to another date on the line does
+    not count. Position only: no month word and no language rule."""
+    runs = [(m.start(), m.end(), _digits(m[0])) for m in re.finditer(r"\d+", line)]
+    for found in re.finditer(re.escape(written), line):
+        after = next((r for r in runs if r[0] >= found.end()), None)
+        before = next((r for r in reversed(runs) if r[1] <= found.start()), None)
+        for run, gap in ((after, line[found.end():after[0]] if after else ""), (before, line[before[1]:found.start()] if before else "")):
+            if run and run[2] == year and len(re.findall(r"[^\W\d_]+", gap)) <= 1:
                 return True
     return False
 
 
-def supported_citations(text, listed, cites, evidence, forms):
-    """Structural checks before the existing meaning check. Check each statement independently."""
-    for n in listed:
-        if n in evidence and evidence[n]["passage"] not in cites:
-            return False
+def year_qualifiers(text, cites, evidence, forms, lines=None):
+    """The inferred years a statement holds (B4): for each date of a cited fact that is `inferred`, the four-digit year the
+    evidence resolved it to (else the four digits that follow the written date in the statement), when the statement holds
+    those digits and no cited passage holds them on the line of the written date. Each is `{written, year, basis}`; the
+    statement is never removed for it. `lines` maps a passage number to its lines, each in check form, as the passage wrote them:
+    `forms` is flattened to one line, so a year anywhere in the passage would count as written on the date's line."""
+    runs = set(statement_runs(text, [part for c in cites for part in forms[c]]))
+    seen, out = set(), []
     for item in evidence.values():
         if item["passage"] not in cites:
             continue
         for date in item["evidence"].get("dates", []):
-            if not date["inferred"]:
+            if not date.get("inferred") or not isinstance(date.get("written"), str):
                 continue
-            # Metadata cannot supply the year. An independently written
-            # statement in another span of a cited passage can.
-            pattern = r"(?<!\w)" + re.escape(check_form(date["written"])) + r"[,\s]+\d{4}\b"
-            for match in re.finditer(pattern, check_form(text)):
-                if not _explicit_date(check_form(text), match[0], (forms[c][0] for c in cites)):
-                    return False
-    return True
+            written = check_form(date["written"]).strip()
+            if not written:
+                continue
+            year = date.get("year") or (date.get("resolved") or "")[:4]
+            year = str(year) if re.fullmatch(r"\d{4}", str(year)) else None
+            if year is None:
+                match = re.search(r"(?<!\w)" + re.escape(written) + r"[,\s]+(\d{4})(?!\d)", check_form(text))
+                year = match[1] if match else None
+            elif year not in runs or not set(digit_runs(written)) <= runs:
+                year = None
+            if year is None or (written, year) in seen:
+                continue
+            explicit = any(_year_with_date(line, written, year) for c in cites for line in (lines[c] if lines else forms[c][0].splitlines()))
+            if not explicit:
+                seen.add((written, year))
+                out.append({"written": date["written"], "year": int(year), "basis": date.get("rule") or "-"})
+    return out
 
 
-def qualify_dates(statements, graph):
-    """Keep the action and the model check ledger. Mark the unresolved deadline on the statement itself."""
+def _applies(runs, date):
+    """An alternative applies to a statement when all its digit runs occur among the statement's; one with no digit run applies to
+    nothing (B4)."""
+    own = set(digit_runs(check_form(date)))
+    return bool(own) and own <= runs
+
+
+def qualify_dates(statements, graph, sources=None):
+    """Keep the action and the model check ledger. Mark the unresolved deadline on the statement itself. `sources` maps a passage
+    number to the forms (text, context) it was read from, for the statement's digit runs (B4, "Joined numbers")."""
     for statement in statements:
         text = check_form(statement["text"])
+        runs = set(statement_runs(text, [part for c in statement["cites"] for part in (sources or {}).get(c, [])]))
         alternatives, passages = [], []
         for review in graph.review:
             if review["reason"] != "date_conflict" or review["passage"] not in statement["cites"]:
                 continue
-            if not any(_contains(text, check_form(date)) for date in review["alternatives"]):
+            if not any(_applies(runs, date) for date in review["alternatives"]):
                 continue
             # Two statements can cite the same passage and mention the same
             # day. A distinct, literal fact about a different event stands.
@@ -207,4 +282,6 @@ def trace(operation, graph, statements):
                       fact_n=fact, digest=sha256(item["assertion"].encode()).hexdigest() if fact else "-",
                       note_sha256=ev["noteContentId"], epoch=ev["epoch"], reason=item.get("reason", "-"),
                       evidence_kind=ev.get("kind", "-"), basis=ev.get("basis", "-"), disposition="unresolved" if unresolved else disposition,
-                      date_basis=next((d["rule"] for d in ev.get("dates", ())), "-"))
+                      date_basis=next((d["rule"] for d in ev.get("dates", ())), "-"),
+                      qualifier=bool(n and statements[n - 1].get("qualifier")),
+                      year_qualifier=bool(n and statements[n - 1].get("yearQualifier")))

@@ -82,7 +82,7 @@ def test_the_tasks_paragraph_is_in_the_four_prompts_exactly_once_and_the_roots_p
     assert prompt_mod.TASKS_WHAT.startswith("Tasks. A Task is one action that a definite doer took on") and \
         prompt_mod.TASKS_WHAT.endswith("When the note names no doer, give no Task item.")
     assert prompt_mod.TASKS_LINK.startswith("Every Task item has an assigned_to link to its doer, K-0000 for the owner's own to-do") and \
-        prompt_mod.TASKS_LINK.endswith("the owner's own words or his to-do list.")
+        "the owner's own words or his to-do list." in prompt_mod.TASKS_LINK
     assert prompt_mod.PROMPT.count(prompt_mod.TASKS) == 1 and prompt_mod.LINKS_PROMPT.count(prompt_mod.TASKS) == 1
     assert passes.template(review=False, backfill=False).count(prompt_mod.TASKS) == 1
     assert passes.template(review=True, backfill=False).count(prompt_mod.TASKS) == 1
@@ -121,8 +121,7 @@ def test_the_review_task_line_is_the_last_bullet_of_a_review_that_is_not_a_backf
 def test_the_review_files_text_names_the_three_reasons():
     text = passes.REVIEW_FILES
     assert ("quote_not_found (the quote does not occur in SOURCE.md within one stretch), task_without_doer (a new Task with no assigned_to link; "
-            "it left with its links, values and dates, which carry the same reason), doer_not_in_quote (an assigned_to whose quote and whose "
-            "Task's quote neither name its doer nor lie in a chat where he speaks), owner_task_from_assistant (an assigned_to to K-0000 whose "
+            "it left with its links, values and dates, which carry the same reason), owner_task_from_assistant (an assigned_to to K-0000 whose "
             "quote and whose Task's quote both lie in an AI assistant's turns of a chat); answer_cut") in text
 
 
@@ -141,8 +140,8 @@ def test_the_type_worth_paragraph_is_in_the_three_prompts_that_offer_a_type():
 
 
 def test_the_versions():
-    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, ROUTE_VERSION_PART) == ("2.12", "3.12", ".8")
-    assert extractor_version(False) == "2.12" and extractor_version(True) == "3.12" and extractor_version(True, "harness") == "3.12.8"
+    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, ROUTE_VERSION_PART) == ("2.14", "3.14", ".9")
+    assert extractor_version(False) == "2.14" and extractor_version(True) == "3.14" and extractor_version(True, "harness") == "3.14.9"
 
 
 # ---- A3: the doer is grounded -----------------------------------------------------------------------------------------------------
@@ -155,7 +154,7 @@ def test_a_link_to_a_person_whose_quotes_do_not_name_him_is_dropped_in_a_note_wi
              task("t1", "send the signed venue contract", promise), task("t2", "print the posters", agreed),
              link("l1", "assigned_to", "t1", "p1", promise), link("l2", "assigned_to", "t2", "p2", agreed))
     assert case.check().turns == 0
-    assert case.dropped() == {"l2": "doer_not_in_quote", "t2": "task_without_doer"}      # Ansel is named in neither quote; rule 3 follows
+    assert case.dropped() == {}      # SPEC-326: a doer the quote does not name no longer drops the link; the evidence marks it
 
 
 def test_a_declined_form_of_the_doer_grounds_the_link(tmp_path):
@@ -190,7 +189,7 @@ def test_a_label_to_a_known_person_is_checked_by_the_known_forms(tmp_path):
     assert case.dropped() == {}
     other = "The hall at Cedar Row is free on 6 March."
     case.add(task("t2", "print the posters", other), link("l2", "assigned_to", "t2", "K-0004", other))
-    assert case.dropped() == {"l2": "doer_not_in_quote", "t2": "task_without_doer"}
+    assert case.dropped() == {}      # SPEC-326: a doer the quote does not name no longer drops the link; the evidence marks it
 
 
 def test_the_speakers_of_a_chat_ground_a_link_that_names_no_one(tmp_path):
@@ -206,7 +205,7 @@ def test_the_speakers_of_a_chat_ground_a_link_that_names_no_one(tmp_path):
     plain = Case(tmp_path / "plain", "graph-quality/deal-not-task.md")
     plain.add(obj("p1", "person", "Ерлан Бекетов", "Деньги — после подписания."), task("t1", "настроить запись", "Деньги — после подписания."),
               link("l1", "assigned_to", "t1", "p1", "Деньги — после подписания."))
-    assert plain.dropped() == {"l1": "doer_not_in_quote", "t1": "task_without_doer"}
+    assert plain.dropped() == {}      # SPEC-326: a doer the quote does not name no longer drops the link; the evidence marks it
 
 
 def test_a_chat_speaker_grounds_only_when_a_quote_lies_in_a_turn(tmp_path):
@@ -215,7 +214,7 @@ def test_a_chat_speaker_grounds_only_when_a_quote_lies_in_a_turn(tmp_path):
     case.eligible = EligibleText(text, [Segment(0, 0, text)], "x")
     case.add(obj("p1", "person", "Ерлан Бекетов", "привет"), task("t1", "настроить запись", "Заметка перед чатом: настроить запись."),
              link("l1", "assigned_to", "t1", "p1", "Заметка перед чатом: настроить запись."))
-    assert case.dropped() == {"l1": "doer_not_in_quote", "t1": "task_without_doer"}      # both quotes lie before the first turn line
+    assert case.dropped() == {}      # SPEC-326: a doer the quote does not name no longer drops the link; the evidence marks it
 
 
 def test_a_person_who_is_not_a_speaker_is_not_grounded_by_a_quote_in_another_speakers_turn(tmp_path):
@@ -223,7 +222,7 @@ def test_a_person_who_is_not_a_speaker_is_not_grounded_by_a_quote_in_another_spe
     case = Case(tmp_path, TELEGRAM)
     case.add(obj("p1", "person", "Марат Сериков", promised), task("t1", "настроить запись занятий", promised),
              link("l1", "assigned_to", "t1", "p1", promised))
-    assert case.dropped() == {"l1": "doer_not_in_quote", "t1": "task_without_doer"}
+    assert case.dropped() == {}      # SPEC-326: a doer the quote does not name no longer drops the link; the evidence marks it
     speaker = Case(tmp_path / "speaker", TELEGRAM)
     speaker.add(obj("p1", "person", "Ерлан Бекетов", promised), task("t1", "настроить запись занятий", promised),
                 link("l1", "assigned_to", "t1", "p1", promised))
@@ -439,7 +438,7 @@ def test_a_new_task_with_no_assigned_to_goes_with_its_links_values_and_dates(tmp
     assert dropped == {k: "task_without_doer" for k in ("t1", "l1", "l2", "v1", "d1", "d2", "d3")}        # a known task and a date about another object stay
     marked = taskcheck.apply(case.items, case.check())
     assert {i["id"] for i in marked} == set(dropped) and all(i["dropped"] == "task_without_doer" for i in marked)
-    assert taskcheck.counts(case.items) == {"task_without_doer": 1, "doer_not_in_quote": 0, "owner_task_from_assistant": 0, "dependents_dropped": 6}
+    assert taskcheck.counts(case.items) == {"task_without_doer": 1, "owner_task_from_assistant": 0, "dependents_dropped": 6}
 
 
 def test_an_assigned_to_link_with_a_found_quote_to_a_meeting_is_not_a_doer(tmp_path):
@@ -574,8 +573,8 @@ def test_a_staged_run_drops_a_task_without_a_doer_and_logs_it(direct, capsys):
     assert code == 0 and last(out)["done"] == 1
     row = events(err, "TASKS_CHECKED")
     assert len(row) == 1
-    assert (row[0]["tasks"], row[0]["task_without_doer"], row[0]["doer_not_in_quote"], row[0]["owner_task_from_assistant"],
-            row[0]["dependents_dropped"], row[0]["turns"]) == ("2", "1", "0", "0", "2", "0")
+    assert (row[0]["tasks"], row[0]["task_without_doer"], row[0]["owner_task_from_assistant"],
+            row[0]["dependents_dropped"], row[0]["turns"]) == ("2", "1", "0", "2", "0")
     assert events(err, "NOTE_RUN_FINISHED")[0]["tasks_dropped"] == "1"
     store = Store.open(direct[1], write=False)
     draft = json.loads(store.one("SELECT draft_json FROM draft_drafts ORDER BY rowid DESC LIMIT 1")["draft_json"])
@@ -589,20 +588,20 @@ def test_a_task_whose_only_doer_is_an_organisation_is_kept_and_its_link_is_out_o
     code, out, err = run_direct(direct, capsys, [obj("o2", "organization", "Brightwater Ltd", Q2), obj("t2", "task", "answer in time", quote)],
                                 [link("l1", "assigned_to", "t2", "o2", quote)])
     row = events(err, "TASKS_CHECKED")[0]
-    assert (row["task_without_doer"], row["doer_not_in_quote"], row["tasks"]) == ("0", "0", "1")
+    assert (row["task_without_doer"], row["tasks"]) == ("0", "1")
     assert events(err, "LINKS_CHECKED")[0]["out_of_range"] == "1"
     draft = json.loads(Store.open(direct[1], write=False).one("SELECT draft_json FROM draft_drafts ORDER BY rowid DESC LIMIT 1")["draft_json"])
     task_item = next(i for i in draft["items"] if i["id"] == "t2")
     assert not task_item.get("dropped") and events(err, "NOTE_RUN_FINISHED")[0]["tasks_dropped"] == "0"
 
 
-def test_a_link_to_a_person_whose_quotes_do_not_name_him_is_dropped_and_the_task_with_it(direct, capsys):
+def test_a_link_to_a_person_whose_quotes_do_not_name_him_is_kept_with_its_task(direct, capsys):
     quote = "The Supplier should answer within 15 days of receiving it."
     code, out, err = run_direct(direct, capsys, [obj("p1", "person", "Wen Okafor", "By Wen Okafor"), obj("t2", "task", "answer in time", quote)],
                                 [link("l1", "assigned_to", "t2", "p1", quote)])
     row = events(err, "TASKS_CHECKED")[0]
-    assert (row["doer_not_in_quote"], row["task_without_doer"], row["dependents_dropped"]) == ("1", "1", "0")
-    assert events(err, "NOTE_RUN_FINISHED")[0]["tasks_dropped"] == "1"       # the Task item only: the dropped link is no Task item
+    assert (row["task_without_doer"], row["dependents_dropped"]) == ("0", "0")      # SPEC-326: kept; the evidence marks `doer_not_named`
+    assert events(err, "NOTE_RUN_FINISHED")[0]["tasks_dropped"] == "0"
 
 
 # ---- AC-1: the Harness route -------------------------------------------------------------------------------------------------------

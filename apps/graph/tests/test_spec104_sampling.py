@@ -348,7 +348,7 @@ def test_30_two_turns_that_differ_only_in_their_thinking_blocks_have_the_same_si
 
 def test_31_the_fingerprints_and_the_overlay_stand_at_the_defaults():
     mod = sampling_mod()
-    assert passes.passes_digest() == "184c5e2c7c8622a86fda3e1bb3b2ac9382b8ebc2287f7cac64e259af1fac0f1e"
+    assert passes.passes_digest() == "900d919eac8e4d2a34e869c33862a1a1b384794198d9d0dcad1a8281e928203c"
     assert passes.passes_digest(mod.Sampling()) == passes.passes_digest(mod.from_options("0", None, None, "16384")) == passes.passes_digest()
     assert pins.ACCEPTED_BROKER_SHA256 == "5cf97e93202a990b0ea592186512b305d9cc07554a605964549816ba689ec841"
 

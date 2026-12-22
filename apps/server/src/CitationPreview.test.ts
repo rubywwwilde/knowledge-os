@@ -2,7 +2,7 @@ import { fragmentFields, originalOffset } from "./CitationTrace.ts"
 import { selectedHolder } from "./McpAnswer.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Option, Schema } from "effect"
-import { CitationInput, references } from "./CitationPreview.ts"
+import { CitationInput, Preview, references } from "./CitationPreview.ts"
 
 describe("temporary citation references", () => {
   it("expires at the monotonic boundary even after reads and never survives a new registry", () => {
@@ -82,4 +82,27 @@ it("keeps the selected page region and hashes only delivered bytes", () => {
     contextReference: "private", contextUnavailable: "private" })
   assert.equal(clip.context_unavailable, "unknown")
   assert.notInclude(JSON.stringify(clip), "private")
+})
+
+describe("where a marking lands (SPEC-325)", () => {
+  const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Preview))
+  const box = { origin: "top_left", unit: "pt", left: 1, top: 2, right: 30, bottom: 12, pageWidth: 100, pageHeight: 100 }
+  it("keeps the precision, the line choice and the number of content lines of a landing", () => {
+    for (const precision of ["line", "passage", "page"] as const) {
+      const got = decode(JSON.stringify({ kind: "page", number: 2, bbox: box, data: "AA==", precision, lineChoice: "unique", contentLines: 3 }))
+      assert.isTrue(Option.isSome(got))
+      assert.deepInclude(Option.getOrThrow(got), { precision, lineChoice: "unique", contentLines: 3 })
+    }
+    const paragraphs = decode(JSON.stringify({ kind: "paragraph", paragraph: 2, last: 4, text: "a", before: "", after: "", precision: "passage" }))
+    assert.deepInclude(Option.getOrThrow(paragraphs), { last: 4, precision: "passage" })
+  })
+  it("refuses a precision or a line choice that is not one of the words", () => {
+    assert.isTrue(Option.isNone(decode(JSON.stringify({ kind: "text", text: "a", precision: "exact" }))))
+    assert.isTrue(Option.isNone(decode(JSON.stringify({ kind: "text", text: "a", lineChoice: "guess" }))))
+  })
+  it("offers a passage's pages as choices when no page is unique", () => {
+    const got = decode(JSON.stringify({ kind: "passage", reason: "ambiguous", lineChoice: "tie", choices: [
+      { kind: "page", number: 1, bbox: box }, { kind: "page", number: 2, bbox: box }] }))
+    assert.lengthOf(Option.getOrThrow(got).kind === "passage" ? (Option.getOrThrow(got) as { choices?: ReadonlyArray<unknown> }).choices ?? [] : [], 2)
+  })
 })

@@ -163,7 +163,7 @@ def json_range(unit) -> tuple[int, int]:
 def test_a_row_longer_than_a_unit_is_never_split_inside_a_character_reference():
     inside_once = False
     for pad in range(10):
-        text = "x" * pad + ", word" * 400   # about 4,000 characters once the commas are `&#44;`
+        text = "x" * pad + ",word" * 500   # about 4,500 characters once the commas are `&#44;`; no white space, so the cut is hard
         _, body = pipeline_body([text])
         fragments = split_at(body, body.index(b"## Transcript") + len(b"## Transcript\n\n"), body.index(BLOCK))
         raw_text = fragments[1].decode()

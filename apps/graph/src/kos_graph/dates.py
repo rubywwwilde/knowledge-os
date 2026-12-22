@@ -83,8 +83,75 @@ def _need(ref: dt.date | None) -> dt.date:
     return ref
 
 
-def resolve(text: str, ref: dt.date | None) -> Span:
-    """The span a date as written stands for, against `ref` when it needs one (no year, or relative)."""
+_DIGITS = re.compile(r"\d+")
+
+
+def _digit_runs(text: str) -> list[int]:
+    """The digit runs of the date as written, a trailing time of day (`10:30`) left out: it is no part of the date."""
+    return [int(run) for run in _DIGITS.findall(_TIME_RE.sub("", re.sub(r"\s+", " ", text.strip().lower())))]
+
+
+def _whole(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def reading_fits(text: str, reading) -> bool:
+    """SPEC-326 B5: the model's reading `{year, month, day}` is accepted only when it holds what the text writes and adds no component
+    the text does not write: every digit run of the date as written equals a component; a year or a day is a component only when a digit
+    run equals it ("March 2025" stays a month); a month word needs at least one digit run beside it to anchor the reading. A date
+    written with no digit at all accepts a reading that gives a month and nothing else (a month named in words, in any language); any
+    other reading is left to the closed grammar. No word of any language is read here."""
+    if not isinstance(reading, dict):
+        return False
+    year, month, day = (_whole(reading.get(k)) for k in ("year", "month", "day"))
+    runs = _digit_runs(text)
+    if all(c is None for c in (year, month, day)):
+        return False
+    if not runs:
+        return month is not None and year is None and day is None        # a month written as a word: nothing else can be read from it
+    parts = [c for c in (year, month, day) if c is not None]
+    if not all(run in parts for run in runs):
+        return False
+    return all(c is None or c in runs for c in (year, day))
+
+
+def has_digit(text: str) -> bool:
+    """Whether the date as written holds at least one digit run."""
+    return bool(_digit_runs(text))
+
+
+def year_stated(text: str, year: int) -> bool:
+    """A year is stated only when a digit run of the date as written equals it."""
+    return any(run == year for run in _digit_runs(text))
+
+
+def _from_reading(text: str, ref: dt.date | None, reading: dict) -> Span | None:
+    """The span a fitting reading gives, or None to leave the date to the closed grammar (also when the reading cannot be built).
+    A year the text does not write is never taken from the reading: it comes from the reference date, as for the grammar's own dates."""
+    year, month, day = (_whole(reading.get(k)) for k in ("year", "month", "day"))
+    if year is not None and not year_stated(text, year):
+        year = None
+    try:
+        if month and day:
+            d = dt.date(year, month, day) if year else _nearest_day(day, month, _need(ref))
+            return Span(d, d, DAY)
+        if month and not day:
+            lo, hi = _month_span(year, month) if year else _nearest_month(month, _need(ref))
+            return Span(lo, hi, MONTH)
+        if year and not month and not day:
+            return Span(dt.date(year, 1, 1), dt.date(year, 12, 31), YEAR)
+    except (ValueError, OverflowError, DateError):
+        return None
+    return None
+
+
+def resolve(text: str, ref: dt.date | None, reading: dict | None = None) -> Span:
+    """The span a date as written stands for, against `ref` when it needs one (no year, or relative). A fitting `reading` of the
+    model comes first; the closed month tables are used only when there is none (SPEC-326 B5)."""
+    if reading is not None and reading_fits(text, reading):
+        found = _from_reading(text, ref, reading)
+        if found is not None:
+            return found
     x = re.sub(r"\s+", " ", text.strip().lower())
     x = _PREP_RE.sub("", x, count=1)
     x = _TIME_RE.sub("", x)
@@ -159,14 +226,16 @@ class Interval:
     precision: str
 
 
-def interval(mentions: list[tuple[str, str]], ref: dt.date | None) -> Interval:
-    """The interval of a claim from its mentions `(as_written, kind)`; an undated claim holds at the reference date."""
+def interval(mentions: list[tuple], ref: dt.date | None) -> Interval:
+    """The interval of a claim from its mentions `(as_written, kind)` or `(as_written, kind, reading)`; an undated claim holds at the
+    reference date."""
     if not mentions:
         return Interval(_need(ref), ref, "holds_at", DAY)
     vf = vt = None
     precision = DAY
-    for written, kind in mentions:
-        span = resolve(written, ref)
+    for mention in mentions:
+        written, kind = mention[0], mention[1]
+        span = resolve(written, ref, mention[2] if len(mention) > 2 else None)
         if _RANK[span.precision] > _RANK[precision]:
             precision = span.precision
         if kind == "starts":
@@ -175,7 +244,7 @@ def interval(mentions: list[tuple[str, str]], ref: dt.date | None) -> Interval:
             vt = span.hi
         else:
             vf, vt = span.lo, span.hi
-    kinds = {k for _, k in mentions}
+    kinds = {m[1] for m in mentions}
     time_kind = "starts_and_ends" if kinds == {"starts", "ends"} else next(iter(kinds))
     if vf and vt and vt < vf:
         raise IntervalReversed()
@@ -186,11 +255,11 @@ class IntervalReversed(DateError):
     reason = "interval_reversed"
 
 
-def value_reference(mentions: list[tuple[str, str]], ref: dt.date | None) -> dt.date | None:
+def value_reference(mentions: list[tuple], ref: dt.date | None) -> dt.date | None:
     """The date a value date is read against: a lone `holds_at` with a full day and year gives its own day."""
     if len(mentions) == 1 and mentions[0][1] == "holds_at" and re.search(r"\d{4}", mentions[0][0]):
         try:
-            span = resolve(mentions[0][0], ref)
+            span = resolve(mentions[0][0], ref, mentions[0][2] if len(mentions[0]) > 2 else None)
         except DateError:
             return ref
         if span.precision == DAY:

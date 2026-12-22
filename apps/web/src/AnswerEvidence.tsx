@@ -10,7 +10,11 @@ function Span(props: { data: typeof ClaimEvidence.Type }) {
     <>
       <q>{e().wording}</q>
       <p class="kos-hint">
-        {[e().kind, e().basis, e().negated && "negated", e().speaker && `Speaker · ${e().speaker}`,
+        {[e().kind, e().basis, e().modality && `Modality · ${words(e().modality!)}`, e().negated && "negated",
+          ...(e().marks ?? []).map((m) => `Mark · ${words(m)}`),
+          !e().dates?.length && e().asWritten && `As written · ${e().asWritten}`,
+          e().yearQualifier && `Year not written · ${e().yearQualifier!.written} (${words(e().yearQualifier!.basis)})`,
+          e().candidates?.length && `May be the same as · ${e().candidates!.join(" / ")}`, e().speaker && `Speaker · ${e().speaker}`,
           e().actor && `Actor · ${e().actor}`, `Note version ${e().epoch}`, e().unit,
           `${e().byteSpace} bytes ${e().start}–${e().end}`].filter(Boolean).join(" · ")}
       </p>
@@ -37,6 +41,12 @@ export function AnswerEvidence(props: { graph: Written["answer"]["graph"] }) {
               <li>
                 <strong>[{fact.passage}] {fact.evidenceStatus ? proofWords(fact.evidenceStatus) : fact.current ? "Current" : "Superseded"} · {words(fact.relation ?? "claim")}</strong>{" "}
                 <Show when={fact.evidence}>{(data) => <Span data={data()} />}</Show>
+                <Show when={fact.alternatives?.length}>
+                  <p class="kos-hint">Date conflict · {fact.alternatives!.map((a) => String(typeof a === "object" && a ? (a as { written?: string }).written ?? JSON.stringify(a) : a)).join(" / ")}</p>
+                </Show>
+                <For each={(props.graph.review ?? []).filter((r) => r.reason === "date_conflict" && r.passage === fact.passage)}>{(r) => (
+                  <p class="kos-hint">Date conflict · {r.alternatives.join(" / ")}</p>
+                )}</For>
               </li>
             )}</For>
           </ul>

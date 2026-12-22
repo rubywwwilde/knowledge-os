@@ -162,6 +162,7 @@ class Stand:
         self.requests_logged = 1        # `requests` of the ANSWER_WRITTEN line
         self.search_index = []          # the `index` of the next searches, in turn: (complete, pendingNotes, pendingVectors); then complete
         self.models = {}                # purpose -> model id logged on the PROVIDER_CALL line
+        self.decided_override = None    # a `graph_decided_by` the fake server logs whatever the mode (SPEC-326: `default`)
         self.router_configured = True   # without a router the answer's `graph_decided_by` is `not_configured`
         self.router_graph = set()       # the questions the router sends to the graph
         self.provider_costs = {}        # (qid, purpose) -> text of cost= of that PROVIDER_CALL line; default per purpose
@@ -265,6 +266,7 @@ class Stand:
                 operation_id = f"A-{number}"
                 cost = stand.log_cost.get((qid, mode), "0.0100")
                 decided = "request" if mode != "router" else "router" if stand.router_configured else "not_configured"
+                decided = stand.decided_override or decided
                 with open(stand.log_path, "a") as handle:
                     planned = [("query", "answer", "0.0060"), ("check", "answer", "0.0020")]
                     if mode == "router" and stand.router_configured:
@@ -295,10 +297,10 @@ class Stand:
                         handle.write(json.dumps({"source": "python", "operation_id": operation_id, "cost": "9",
                                                  "graph_decided_by": stand.refused_by, "block": "ANSWER_REFUSED"}) + "\n")
                     if qid == "C1":         # the child logs the check before the answer's line; a decoy line has another ID
-                        handle.write(json.dumps({"source": "python", "operation_id": f"A-0{number}", "checkable_by_code": "9",
+                        handle.write(json.dumps({"source": "python", "operation_id": f"A-0{number}", "checkable": "9",
                                                  "block": "ANSWER_CHECKED"}) + "\n")
                         handle.write("2|app-server | " + json.dumps({"source": "python", "operation_id": operation_id,
-                                                                     "checkable_by_code": "2" if graph else "1",
+                                                                     "checkable": "2" if graph else "1",
                                                                      "block": "ANSWER_CHECKED"}) + "\n")
                     if not stand.skip_log:
                       handle.write("2|app-server | " + json.dumps({"source": "python", "operation_id": operation_id, "graph": "used" if graph else "off",
@@ -392,7 +394,7 @@ def test_full_run_records_summary_and_files(stand, capsys):
 
     # Every field the specification lists for a record is there.
     required = {"id", "category", "type", "mode", "searchOperationId", "operationId", "searchReused", "state", "reason",
-                "statements", "removed", "removedMeaning", "meaningCheck", "notNeeded", "checkableByCode", "graphState", "factsSent", "factsCited",
+                "statements", "removed", "removedMeaning", "meaningCheck", "notNeeded", "checkable", "graphState", "factsSent", "factsCited",
                 "graphPassagesSent", "graphPassagesCited", "citedContentIds", "citedPaths", "seconds", "cost", "costSource",
                 "present", "extras", "abstained", "judgeCost", "trapped", "recall", "precision", "noise", "sourceHit", "pass",
                 "fail", "route", "routeReason", "factsSelectedBy", "seedsPassage", "depth", "costRoute", "costAnswer", "costCheck",
@@ -440,7 +442,7 @@ def test_full_run_records_summary_and_files(stand, capsys):
     assert c1["statements"] == 2 and c1["removed"] == 3 and c1["removedMeaning"] == 1
     assert c1["meaningCheck"]["version"] == "c1" and c1["operationId"].startswith("A-")
     assert c1["cost"] == 0.01 and c1["costSource"] == "log" and (c1["notNeeded"], rec["C6"]["notNeeded"]) == (1, 0)
-    assert c1["checkableByCode"] == 2 and rec["C6"]["checkableByCode"] is None and c1["seconds"] >= 0
+    assert c1["checkable"] == 2 and rec["C6"]["checkable"] is None and c1["seconds"] >= 0
 
     # The trap call: once for C1 and C6 (they carry a trap), none for M1; the judge's command line, in the given cwd.
     traps = stand.claude_calls()
@@ -468,7 +470,7 @@ def test_full_run_records_summary_and_files(stand, capsys):
     fig = summary["modes"]["narrow"]
     assert fig["n"] == 3 and fig["passRate"] == 0.0 and fig["meanRecall"] == pytest.approx(0.5)
     assert fig["meanPrecision"] == pytest.approx(0.5) and fig["noiseTotal"] == 1 and fig["trapHits"] == 1
-    assert fig["trapsUntagged"] == {"ids": ["C1"], "count": 1} and fig["checkableByCode"] == 2
+    assert fig["trapsUntagged"] == {"ids": ["C1"], "count": 1} and fig["checkable"] == 2
     assert fig["rightDontKnow"] == {"right": 0, "of": 1} and fig["falseDontKnow"] == 0 and fig["sourceHitRate"] == 1.0
     assert fig["states"] == {"answered": 1, "not_found": 2}
     assert fig["removedByCitationCheck"] == 2 and fig["removedByMeaningCheck"] == 1
@@ -677,7 +679,7 @@ def test_cost_without_log_line_or_log(stand, capsys):
     code, _, err = stand.run(capsys, **{"--server-log": None})
     assert code == 0, err
     assert {r["costSource"] for r in stand.records()} == {"none"} and stand.summary()["spend"]["product"] == 0.0
-    assert {r["checkableByCode"] for r in stand.records()} == {None} and stand.summary()["modes"]["narrow"]["checkableByCode"] == 0
+    assert {r["checkable"] for r in stand.records()} == {None} and stand.summary()["modes"]["narrow"]["checkable"] == 0
     assert {r["routeReason"] for r in stand.records()} == {None} and {r["costAnswer"] for r in stand.records()} == {0.0}
 
 
@@ -685,8 +687,8 @@ def test_the_server_log_is_read_from_a_lines_first_brace(runner, tmp_path):
     log = tmp_path / "server.log"
     log.write_text("\n".join([
         "invented-process | " + json.dumps({"block": "ANSWER_WRITTEN", "operation_id": "OP-9", "cost": "0.25"}),
-        "[2026-12-14 10:00:00] app-server: " + json.dumps({"block": "ANSWER_CHECKED", "operation_id": "OP-9", "checkable_by_code": 3}),
-        "pre{fix " + json.dumps({"block": "ANSWER_CHECKED", "operation_id": "OP-8", "checkable_by_code": 5}),    # from its first `{`: no object
+        "[2026-12-14 10:00:00] app-server: " + json.dumps({"block": "ANSWER_CHECKED", "operation_id": "OP-9", "checkable": 3}),
+        "pre{fix " + json.dumps({"block": "ANSWER_CHECKED", "operation_id": "OP-8", "checkable": 5}),    # from its first `{`: no object
         "ANSWER_WRITTEN operation_id=OP-9 cost=7 without any brace",
         "dev | {not an object ANSWER_WRITTEN OP-9",
         "dev | [1, 2, 3]",
@@ -694,7 +696,7 @@ def test_the_server_log_is_read_from_a_lines_first_brace(runner, tmp_path):
     assert runner.log_entry("no brace at all") is None and runner.log_entry("x | [1]") is None and runner.log_entry("x | {oops") is None
     assert runner.log_entry('process-1 | {"block": "A", "n": 1} ') == {"block": "A", "n": 1}
     assert runner.log_cost(log, "OP-9") == (0.25, "log")
-    assert runner.log_checkable_by_code(log, "OP-9") == 3 and runner.log_checkable_by_code(log, "OP-8") is None
+    assert runner.log_checkable(log, "OP-9") == 3 and runner.log_checkable(log, "OP-8") is None
 
 
 def test_the_models_are_those_the_server_logged_per_purpose(stand, capsys, runner, tmp_path):
@@ -1272,3 +1274,9 @@ def test_a_vectors_pending_search_names_its_units_and_no_passages(stand, capsys)
     record = stand.records()[0]
     assert code == 8 and record["state"] == "vectors_pending" and len(record["resultUnits"]) == 4
     assert record["passages"] is None and record["passagesSent"] is None
+
+
+def test_router_mode_stops_when_the_server_says_it_decided_by_default_and_has_no_router(stand, capsys):
+    stand.decided_override = "default"
+    code, _, err = stand.run(capsys, mode="router")
+    assert code == 7 and "router_not_configured" in err

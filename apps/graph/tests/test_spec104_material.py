@@ -400,7 +400,7 @@ def seed(store, source, *materials):
         for number, material in enumerate(materials):
             run_id = f"{source[7:13]}-{number}-{uuid.uuid4().hex[:8]}"
             persist.start_run(store, run=run_id, run_id="r", trigger="cli", content_id=source, note_content_id=cid("e"), epoch=1,
-                              extractor_version="3.12", prompt_digest="d", registry_version="1", model="m", injected=True)
+                              extractor_version="3.13", prompt_digest="d", registry_version="1", model="m", injected=True)
             store.conn.execute("UPDATE run_runs SET result='done', material=? WHERE run=?", (material, run_id))
 
 

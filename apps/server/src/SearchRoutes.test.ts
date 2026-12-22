@@ -48,7 +48,11 @@ const hit = (over: Record<string, unknown> = {}) => ({
 // What the child gives of the graph and the meaning check where neither ran (SPEC-105, "Every new field is always there").
 const emptyChecks = {
   removedMeaning: 0,
-  meaningCheck: { state: "not_run", version: "c1", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0 },
+  meaningCheck: {
+    state: "not_run", version: "c3", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0,
+    missingVerdict: null, recited: 0, citesDropped: 0
+  },
+  missingOutcome: "none", missingScope: false,
   graph: { state: "not_read", seeds: { named: 0, owner: false, passages: 0 }, objectsVisited: 0, facts: [] }
 }
 const engines = { words: "used", exact: "no_terms", vectors: "used", reranker: "used" } as const
@@ -68,7 +72,7 @@ const fake = (): Fake => {
         index: { notes: 4, units: 20, pendingVectors: 0 },
         answer: {
           state: "answered", missing: null, removed: 0, passagesWithheld: 0, ...emptyChecks,
-          statements: [{ id: "s1", text: "A statement.", cites: [1], facts: [], kinds: [], check: "not_needed", links: null }],
+          statements: [{ id: "s1", text: "A statement.", cites: [1], facts: [], kinds: [], marks: [], overflow: false, check: "not_needed", links: null }],
           model: { provider: "p", model: "m", locality: "cloud" },
           passages: [{
             n: 1, cited: true, contentId: idOf("a"), note: { contentId: idOf("b"), epoch: 2 }, unitId: "f1", anchor: "mdfy-v3-0-f1",
@@ -899,9 +903,10 @@ describe("the answer: the tool and POST /notes/answer", () => {
         ...out,
         answer: {
           ...out.answer, removed: 3, removedMeaning: 2,
-          meaningCheck: { state: "done", version: "c1", checkable: 3, supported: 1, overstated: 1, contradicted: 1, unsupported: 0, unchecked: 0 },
+          meaningCheck: { state: "done", version: "c3", checkable: 3, supported: 1, overstated: 1, contradicted: 1, unsupported: 0, unchecked: 0,
+            missingVerdict: null, recited: 0, citesDropped: 0 },
           graph: { state: "used", seeds: { named: 1, owner: true, passages: 4 }, objectsVisited: 5, facts: [fact] },
-          statements: [{ id: "s1", text: "Dauren takes it.", cites: [1, 2], facts: [1], kinds: ["assignee"], check: "supported", links: null }],
+          statements: [{ id: "s1", text: "Dauren takes it.", cites: [1, 2], facts: [1], kinds: ["assignee"], marks: [], overflow: false, check: "supported", links: null }],
           passages: [
             ...out.answer.passages,
             { ...out.answer.passages[0], n: 2, origin: "graph", objects: [{ objectId: "o-1", name: "Dauren Alzhanov", type: "person" }] }
@@ -913,12 +918,14 @@ describe("the answer: the tool and POST /notes/answer", () => {
       assert.notOk(viaTool.isError)
       for (const body of [viaRoute.json.answer, viaTool.structuredContent.answer]) {
         assert.deepStrictEqual(body.statements, [
-          { id: "s1", text: "Dauren takes it.", cites: [1, 2], facts: [1], kinds: ["assignee"], check: "supported", links: null,
+          { id: "s1", text: "Dauren takes it.", cites: [1, 2], facts: [1], kinds: ["assignee"], marks: [], overflow: false,
+            check: "supported", links: null,
             destinations: [1, 2].map((passage) => ({ passage, kind: "unavailable", reason: "no_current_file" })) }
         ])
         assert.deepInclude(body, { removed: 3, removedMeaning: 2 })
         assert.deepStrictEqual(body.meaningCheck, {
-          state: "done", version: "c1", checkable: 3, supported: 1, overstated: 1, contradicted: 1, unsupported: 0, unchecked: 0
+          state: "done", version: "c3", checkable: 3, supported: 1, overstated: 1, contradicted: 1, unsupported: 0, unchecked: 0,
+          missingVerdict: null, recited: 0, citesDropped: 0
         })
         assert.deepStrictEqual(body.graph, { state: "used", seeds: { named: 1, owner: true, passages: 4 }, objectsVisited: 5, facts: [fact] })
         assert.deepStrictEqual(body.passages.map((each: any) => [each.n, each.origin, each.author, each.objects.length]), [
@@ -948,11 +955,25 @@ describe("the answer: the tool and POST /notes/answer", () => {
       assert.strictEqual(answer.properties.graph.type, "boolean")
       assert.deepStrictEqual(answer.required, search.required)
       assert.isFalse(answer.additionalProperties)
-      // SPEC-106: the graph is off by default; the description says so and names the router.
-      assert.notInclude(answer.properties.graph.description, "the default)")
-      assert.include(answer.properties.graph.description, "absent: the passages alone")
-      assert.include(answer.properties.graph.description, "router")
-      assert.include(byName.get("answer").description, "uses the passages alone")
+      // SPEC-326 Amendment 2: the graph is read only for `true`; `false` and an absent field read the passages alone, and no router decides.
+      assert.include(answer.properties.graph.description, "true: also use")
+      assert.include(answer.properties.graph.description, "false or absent: the passages alone")
+      assert.notInclude(answer.properties.graph.description, "true or absent")
+      assert.notInclude(answer.properties.graph.description, "router")
+      assert.notInclude(byName.get("answer").description, "router")
+      assert.include(byName.get("answer").description, "The graph is read only with graph: true")
+      assert.notInclude(byName.get("answer").description, "graph: false turns that off")
+      assert.include(byName.get("answer").description, "With graph: true, a year inferred for a graph fact")
+      assert.include(byName.get("answer").description, "number_not_in_cited")
+      assert.notInclude(byName.get("answer").description, "A year no cited line writes is shown with yearQualifier")
+      const stateText = JSON.stringify(byName.get("answer").outputSchema)
+      assert.include(stateText, "the request did not ask for the graph")
+      assert.notInclude(stateText, "the request said graph false")
+      // SPEC-325 B1: a removal is "not confirmed", never a disagreement of the sources.
+      assert.include(stateText, "not validly cited or holding markup, or not confirmed by the meaning check")
+      assert.include(stateText, "did not confirm in the passages. It can also drop a true statement")
+      assert.notInclude(stateText, "say otherwise or less")
+      assert.notInclude(stateText, "because the passages did not support them")
       assert.include(byName.get("answer").description, "second model call")
       // The output schema declares every new field and the reserved ones as nullable.
       const out = JSON.stringify(byName.get("answer").outputSchema)

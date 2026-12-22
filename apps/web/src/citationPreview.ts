@@ -3,23 +3,29 @@ import type { Citation } from "./citation.ts"
 import { Box } from "./search.ts"
 import { api } from "./workspace.ts"
 
+const Landing = {
+  precision: Schema.optionalKey(Schema.Literals(["line", "passage", "page"])),
+  lineChoice: Schema.optionalKey(Schema.Literals(["single", "unique", "tie", "short_line", "no_overlap"])),
+  contentLines: Schema.optionalKey(Schema.Int)
+}
 const Page = Schema.Struct({ kind: Schema.Literal("page"), number: Schema.Int, bbox: Box })
 const Frame = Schema.Struct({ kind: Schema.Literal("frame"), number: Schema.Int })
 const Paragraph = Schema.Struct({ kind: Schema.Literal("paragraph"), paragraph: Schema.Int })
 const Time = Schema.Struct({ kind: Schema.Literal("time"), segment: Schema.Int, startMs: Schema.Int, endMs: Schema.Int })
 const Preview = Schema.Union([
-  Schema.Struct({ ...Frame.fields, data: Schema.String }),
-  Schema.Struct({ ...Page.fields, data: Schema.String }),
-  Schema.Struct({ ...Paragraph.fields, text: Schema.String, before: Schema.String, after: Schema.String }),
+  Schema.Struct({ ...Frame.fields, ...Landing, data: Schema.String }),
+  Schema.Struct({ ...Page.fields, ...Landing, data: Schema.String }),
+  Schema.Struct({ ...Paragraph.fields, ...Landing, last: Schema.optionalKey(Schema.Int), text: Schema.String, before: Schema.String, after: Schema.String }),
   Schema.Struct({ ...Time.fields, data: Schema.String,
     transcriptStartMs: Schema.Int, transcriptEndMs: Schema.Int, sampleCount: Schema.Int,
     mode: Schema.Literals(["exact", "context"]), audioStream: Schema.optionalKey(Schema.Int),
     contextReference: Schema.optionalKey(Schema.String), contextUnavailable: Schema.optionalKey(Schema.String) }),
-  Schema.Struct({ kind: Schema.Literal("text"), text: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("text"), ...Landing, text: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("passage"),
     reason: Schema.Literals(["no_witness", "no_original_match", "missing_geometry", "render_failed", "invalid_location", "invalid_choice",
       "no_location", "ambiguous", "limit"]),
+    ...Landing,
     choices: Schema.optionalKey(Schema.Array(Schema.Union([Page, Frame, Paragraph, Time])))
   })
 ])

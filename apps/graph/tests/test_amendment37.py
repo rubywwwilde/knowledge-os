@@ -248,7 +248,7 @@ def test_ac29_iv_the_same_build_holds_3_of_4_and_21_and_a_new_version_trashes_22
     assert "EMPTY_HELD" in err and "would=3" in err and "supported=4" in err
     env, out = held_stand(tmp_path / "b", 50, keep=set(range(21, 50)))
     assert not writes(env, "trash") and "would=21" in capsys.readouterr().err
-    env, out = held_stand(tmp_path / "c", 32, keep=set(range(22, 32)), second="3.12")
+    env, out = held_stand(tmp_path / "c", 32, keep=set(range(22, 32)), second="3.13")
     assert len(writes(env, "trash")) == 22 and out["summary"]["objects_trashed"] == 22 and "EMPTY_HELD" not in capsys.readouterr().err
 
 
@@ -259,7 +259,7 @@ def test_ac29_iv_enter_without_a_run_never_holds(tmp_path, capsys):
 
 def test_ac29_iv_held_objects_claimed_again_are_released_and_the_rest_judged_again(tmp_path, capsys):
     env, _ = held_stand(tmp_path, 4, keep={3})
-    run_row(env, "r3", "3.12")
+    run_row(env, "r3", "3.13")
     objects, claims = people(4, keep={0, 1, 3})
     env.enter([batch("f", "v3", claims, objects, content_id=sha("v3"))], run="r3")
     rows = {r["lake_id"]: r for r in env.store.q("SELECT * FROM asrt_emptied")}

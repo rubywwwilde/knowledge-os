@@ -138,7 +138,7 @@ def test_the_original_bare_name_pairs_only_the_people_and_preserves_the_task_dec
     assert pair["kind"] == "possibly_same" and pair["run"] == out.run
     assert {pair["object_a"], pair["object_b"]} == {prior_person.object_id, person["object_id"]}
     assert index.get(person["object_id"]).lake_id != prior_person.lake_id
-    assert not any(c["relation"] == "assigned_to" for c in out.batch["claims"])
+    assert any(c["relation"] == "assigned_to" for c in out.batch["claims"]) is (not pick)      # SPEC-326: an unsure identity keeps the link and marks it
     assert any(r["reason"] == "identity_uncertain" for r in out.draft["claimEvidence"]["review"])
 
 

@@ -1,10 +1,9 @@
 """SPEC-103 part A3: the host's task check. A Task is an assignment with a doer, and code checks what the prompt asks for.
 
 One pure function, `check(items, *, ranges, registry, labels, index, eligible) -> Checked`, over the items of an answer whose quotes were
-found. It decides three things, in this order, and marks nothing itself (`apply` does):
+found. It decides two things, in this order, and marks nothing itself (`apply` does). A third check, the doer check (`doer_named`, SPEC-326 B4),
+no longer drops a link: `evidence.prepare` keeps a link whose doer is not named and marks it `doer_not_named`.
 
-1. `doer_not_in_quote`: an `assigned_to` link to a person other than the owner whose own quote and whose Task's quote hold no form of that
-   person, unless the note is a chat in which that person speaks and one of the two quotes lies in a turn.
 2. `owner_task_from_assistant`: an `assigned_to` link to the owner from a new Task whose own quote and whose Task's quote both lie in the
    turns of an AI assistant (the assistant's advice is no promise of the owner).
 3. `task_without_doer`: a new Task with no `assigned_to` link left, dropped with its links, values and dates.
@@ -16,17 +15,20 @@ one of another speaker, so a to-do list under bold product labels has none. Logs
 from __future__ import annotations
 
 import re
+import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass, field
 
 from kos_graph.extraction.draft import OWNER_LABEL, ikey
+from kos_graph.extraction import normalize
 from kos_graph.extraction.tasknames import LINK, TASK, _word_keys
 
 PERSON, PRODUCT = "person", "product"
-WITHOUT_DOER, NOT_IN_QUOTE, FROM_ASSISTANT = "task_without_doer", "doer_not_in_quote", "owner_task_from_assistant"
-REASONS = (WITHOUT_DOER, NOT_IN_QUOTE, FROM_ASSISTANT)
+WITHOUT_DOER, FROM_ASSISTANT = "task_without_doer", "owner_task_from_assistant"
+REASONS = (WITHOUT_DOER, FROM_ASSISTANT)
 SPEAKER_WORDS = 4
 TURN_LINE = re.compile(r"^(?:\*\*(?P<b>[^*:\n]{1,40}):\*\*|\[(?P<t>[^\]\n]{1,40})\][ \t]*(?P<p>[^:\n]{1,40}?):)", re.M)
+PLAIN_TURN = re.compile(r"^(?P<p>[^:\n*\[]{1,40}?):[ \t]+\S", re.M)       # `Name: text`, a turn only when the name is a known person's
 OWNER, ASSISTANT, OTHER = "owner", "assistant", "other"
 
 
@@ -77,12 +79,23 @@ def _speaker_meets(speaker: str, forms) -> bool:
     return bool(words) and any(all(_meets(w, form) for w in words) for form in forms)
 
 
-def turns(eligible, owner_forms, products, persons=()) -> Turns:
+def turns(eligible, owner_forms, products, persons=(), meets=None, *, plain=(), need_owner=True) -> Turns:
     """The turn lines of the eligible text. A speaker is, in this order: the owner when it meets the owner's forms; else other when it meets the
     forms of one person (`persons`, a list of form lists, one per person); else an assistant when it meets the forms of one product (`products`,
     one list per product); else other. The note has turns only with an owner line and another speaker's."""
+    meets = meets or _speaker_meets
     found = []
     for segment in eligible.segments:
+        taken = set()
+        for match in TURN_LINE.finditer(segment.text):
+            taken.add(match.start())
+        for match in (PLAIN_TURN.finditer(segment.text) if plain else ()):
+            speaker = match.group("p").strip()
+            if match.start() in taken or not 1 <= len(speaker.split()) <= SPEAKER_WORDS:
+                continue
+            if meets(speaker, owner_forms) or any(meets(speaker, forms) for forms in plain):
+                at = segment.byte_lo + len(segment.text[:match.start()].encode("utf-8"))
+                found.append((at, speaker, OWNER if meets(speaker, owner_forms) else OTHER))
         for match in TURN_LINE.finditer(segment.text):
             bold = match.group("b") is not None
             speaker = (match.group("b") if bold else match.group("p")).strip()
@@ -91,19 +104,21 @@ def turns(eligible, owner_forms, products, persons=()) -> Turns:
             if not bold and not any(c.isdigit() for c in match.group("t")):
                 continue
             at = segment.byte_lo + len(segment.text[:match.start()].encode("utf-8"))
-            if _speaker_meets(speaker, owner_forms):
+            if meets(speaker, owner_forms):
                 role = OWNER
-            elif any(_speaker_meets(speaker, forms) for forms in persons):
+            elif any(meets(speaker, forms) for forms in persons):
                 role = OTHER                      # a speaker anything names a person is never an assistant (SPEC-103 A3)
-            elif any(_speaker_meets(speaker, forms) for forms in products):
+            elif any(meets(speaker, forms) for forms in products):
                 role = ASSISTANT
             else:
                 role = OTHER
             found.append((at, speaker, role))
     found.sort(key=lambda line: line[0])
-    if any(r == OWNER for _, _, r in found) and any(r != OWNER for _, _, r in found):
-        return Turns(found)
-    return Turns()
+    if need_owner:
+        if any(r == OWNER for _, _, r in found) and any(r != OWNER for _, _, r in found):
+            return Turns(found)
+        return Turns()
+    return Turns(found) if len({s.casefold() for _, s, _ in found}) >= 2 else Turns()
 
 
 def _ref(item: dict, name: str):
@@ -200,51 +215,6 @@ def check(items: list, *, ranges: dict, registry, labels: dict, index, eligible,
         turn = chat.at(place[0]) if (place is not None and chat.has) else None
         return turn is not None and (role is None or turn[1] == role)
 
-    def named_turn(link, forms):
-        # Let the later actor check evaluate a first-person statement
-        # even when the extracted quote omitted the turn's speaker.
-        from kos_graph.extraction import evidence, quotes
-
-        lo, hi = ranges[ikey(link)]
-        for seg in eligible.segments:
-            if not seg.byte_lo <= lo <= hi <= seg.byte_lo + len(seg.text.encode()):
-                continue
-            prefix = seg.text.encode()[:lo-seg.byte_lo].decode().split("\n")[-1]
-            turn = evidence.SPEAKER.match(quotes.decoded_text(prefix))
-            return bool(turn and any(evidence._word(turn[1]) == evidence._word(f) for f in forms)
-                        and evidence.FIRST.search(link.get("quote", "")))
-        return False
-
-    # rule 1: the doer is grounded
-    for link in links:
-        token = _ref(link, "to")
-        target = objects.get(token)
-        if target is not None:
-            if item_is_owner(target) or not _is_a(registry, target.get("type"), PERSON):
-                continue
-            forms = [target["name"], *target.get("aliases", [])]
-            if target.get("given"):
-                forms.append(target["given"])
-            known = known_of(target.get("match"))
-            if known is not None:
-                forms += list(known.strong_forms())
-        elif is_owner(token):
-            continue
-        else:
-            known = known_of(token)
-            if known is None or known.owner or not _is_a(registry, known.type_key, PERSON):
-                continue
-            forms = list(known.strong_forms())
-        task = task_of(link)
-        quoted = [link, *([task] if task is not None else [])]
-        if any(_meets(i.get("quote", ""), form) for i in quoted for form in forms):
-            continue
-        if chat.has and any(lies_in(i) for i in quoted) and any(_speaker_meets(s, forms) for s in chat.speakers()):
-            continue
-        if named_turn(link, forms):
-            continue
-        dropped[ikey(link)] = NOT_IN_QUOTE
-
     # rule 2: the owner's task from an assistant's turns
     for link in links:
         if ikey(link) in dropped or not chat.has:
@@ -337,7 +307,7 @@ def apply(items: list, checked: Checked) -> list:
 def counts(items: list) -> dict:
     """The counts `TASKS_CHECKED` logs, from the items whose `dropped` is one of the three reasons (whoever marked them); a link, value or
     date that went with a Task is a dependent, counted apart."""
-    out = {WITHOUT_DOER: 0, NOT_IN_QUOTE: 0, FROM_ASSISTANT: 0, "dependents_dropped": 0}
+    out = {WITHOUT_DOER: 0, FROM_ASSISTANT: 0, "dependents_dropped": 0}
     for item in items:
         reason = item.get("dropped")
         if reason in REASONS:
@@ -353,6 +323,49 @@ def log_checked(log, run: str, checked: Checked, items: list) -> dict:
     dropped link, value or date is no Task item)."""
     found = counts(items)
     log.event(7, "extract", "TASKS_CHECKED", run=run, tasks=checked.tasks, turns=checked.turns, assistant_turns=checked.assistant_turns, task_without_doer=found[WITHOUT_DOER],
-              doer_not_in_quote=found[NOT_IN_QUOTE], owner_task_from_assistant=found[FROM_ASSISTANT],
+              owner_task_from_assistant=found[FROM_ASSISTANT],
               dependents_dropped=found["dependents_dropped"])
     return {"tasks_dropped": sum(1 for i in items if i["kind"] == "object" and i.get("dropped") in REASONS)}
+
+
+# ---- the doer check (SPEC-326 B4), replacing rule 1
+
+
+def _inside(needle: str, text: str) -> bool:
+    fold = lambda t: " ".join(unicodedata.normalize("NFC", t or "").casefold().split())
+    return bool(fold(needle)) and fold(needle) in fold(text)
+
+
+def owner_turns(eligible, owner_forms, persons=()) -> Turns:
+    """The turn lines of the note: the owner's by his forms (B1), every other speaker as other. A line `Name: text` without markup
+    counts when the name is the owner's or one of `persons`' (a list of form lists). The note has turns when two different speakers
+    have a line, the owner's or not."""
+    return turns(eligible, owner_forms, [], [], meets=normalize.names_any, plain=list(persons), need_owner=False)
+
+
+def doer_named(*, start: int, texts, doer_text, doer_forms, other_forms, other_people, chat: Turns, is_owner: bool, owner_forms) -> bool:
+    """Whether the doer of an `assigned_to`, `participant_of` or `member_of` link is named, by one of these: (a) `doer_text` lies inside
+    the link's or its Task's quote (`texts`), names the doer (B1, or an alias), and names neither the other end (`other_forms`) nor
+    another person of the note (`other_people`, a list of form lists); (b) the quote (at byte `start`) lies in a chat turn whose speaker
+    names the doer; (c) the doer is the owner and `doer_text` is null or names his forms, or the quote lies in his turn, or the note
+    has no turns. A `doer_text` that names another person of the note and not the doer is never named (checked first)."""
+    if doer_text and not normalize.names_any(doer_text, doer_forms) and (
+            normalize.names_any(doer_text, other_forms) or any(normalize.names_any(doer_text, forms) for forms in other_people)):
+        return False        # the model's own words name someone else: a swap, in any language, whatever turn the quote lies in
+    if doer_text and any(_inside(doer_text, text) for text in texts if text):
+        if (normalize.names_any(doer_text, doer_forms) and not normalize.names_any(doer_text, other_forms)
+                and not any(normalize.names_any(doer_text, forms) for forms in other_people)):
+            return True
+    turn = chat.at(start) if chat.has else None
+    if turn is not None and normalize.names_any(turn[0], doer_forms):
+        return True
+    if is_owner:
+        if doer_text and normalize.names_any(doer_text, owner_forms):
+            return True
+        if not doer_text and (turn is None or turn[1] == OWNER):        # no `doer_text`: not against another person's turn (deviation, see IMPLEMENTATION.md)
+            return True
+        if turn is not None and turn[1] == OWNER:
+            return True
+        if not chat.has:
+            return True
+    return False

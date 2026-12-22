@@ -70,12 +70,12 @@ def main(argv: list[str] | None = None) -> int:
     for pair in pairs:
         operation = log.new_operation_id()
         passage = {"n": 1, "topic": "-", "context": "-", "text": pair["passage"], "sentWhole": True}
-        todo = [{"text": pair["statement"], "cites": [1], "kinds": pair.get("kinds") or ["decision"]}]
-        payload = {**(spec.job.request or {}), "model": spec.job.model, "messages": check_messages(todo, [passage]),
+        todo = [{"text": pair["statement"], "cites": [1], "kinds": pair.get("kinds") or ["decision"], "marks": []}]
+        payload = {**(spec.job.request or {}), "model": spec.job.model, "messages": check_messages(todo, None, [passage]),
                    "response_format": CHECK_FORMAT, "max_tokens": CHECK_TOKENS, "stream": False}
         outcome = job.call(operation, "check", CHAT_PATH, payload, check_validator(), 1, hedge_after=None,
                            deadline=timing.check_deadline)
-        verdict = read_verdicts(outcome.data["verdicts"], 1)[0].get(1, "unchecked") if outcome.ok else outcome.kind
+        verdict = (read_verdicts(outcome.data["verdicts"], 1, False, 1)[0].get(1) or {"verdict": "unchecked"})["verdict"] if outcome.ok else outcome.kind
         print(json.dumps({"id": pair["id"], "expect": pair["expect"], "verdict": verdict, "cost": outcome.cost}, ensure_ascii=False))
         if pair["expect"] == "drifted" and verdict == "supported":
             drifted_supported += 1

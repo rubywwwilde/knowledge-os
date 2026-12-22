@@ -321,6 +321,19 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    if os.environ.get("KOS_SEARCH_EXIT_WITH_HOST") == "1":
+        # As for the search child: the starter keeps a pipe on this stdin and never writes to it; its end (even by SIGKILL of the
+        # starter) means the starter is gone, and the stub stops like SIGTERM. Without the variable nothing is read.
+        def watch_starter() -> None:
+            try:
+                descriptor = sys.stdin.fileno()
+                while os.read(descriptor, 4096):
+                    pass
+            except (OSError, ValueError, AttributeError):
+                pass
+            stop()
+
+        threading.Thread(target=watch_starter, name="starter-watch", daemon=True).start()
     sys.stdout.write(json.dumps({"url": f"http://127.0.0.1:{server.server_address[1]}", "pid": os.getpid()}) + "\n")
     sys.stdout.flush()
     server.serve_forever()

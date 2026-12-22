@@ -78,27 +78,29 @@ ATTRIBUTION = ("ATTRIBUTION. Give each link and value to whoever the note gives 
                "to the body or person that took it, and a task to the one the note tasks with it, for only the part they were tasked with. Two "
                "people who share a first name, or a person and the organisation they speak for, are two objects unless the note says they are "
                "one. Give each date and figure the period, date or scope the note states for it, in the note's words, never a nearer or different "
-               "one, and attach a date to the item it dates. When the note changes a value, give the value that holds; when the note gives two "
-               "values for one thing without saying which came later, give both and order neither.")
+               "one, and attach a date to the item it dates. When the note changes a value, give the new value with `change`: \"moved\", "
+               "`previous_as_written` and its modality; when the note gives two values for one thing without a stated change, give both "
+               "and order neither.")
 RETURN_HEAD = ("What to return. {\"items\": [ ... ]} where each item has a unique id (letters, digits, \"_\" or \"-\", at most 32, not starting "
                "with \"K-\", \"M-\" or \"C-\") and one kind:")
 BACKFILL_OBJECT_LINE = "- object: {\"id\",\"kind\":\"object\",\"type\",\"name\",\"aliases\":[...],\"match\",\"quote\"}."
 # SPEC-069 amendment 38: a full pass asks a person's given name; the backfill makes no persons and keeps its line
 OBJECT_LINE = BACKFILL_OBJECT_LINE + (" For a person, give \"given\": the word of the name that is the given (first) name, whatever the "
-                                      "word order.")
-LINK_LINE = ("- link: {\"id\",\"kind\":\"link\",\"type\",\"from\",\"to\",\"quote\"}. from and to are the id of an object item of this answer or "
-             "a label.")
-VALUE_LINE = ("- value: {\"id\",\"kind\":\"value\",\"about\",\"class\",\"value\",\"quote\"}. about is the id of an object item of this answer or a "
+                                      "word order. " + prompt_mod.ALIAS_SENTENCE)
+LINK_LINE = ("- link: {\"id\",\"kind\":\"link\",\"type\",\"from\",\"to\",\"quote\"}, with the optional fields below. "
+             "from and to are the id of an object item of this answer or a label. " + prompt_mod.LINK_EXTRA)
+VALUE_LINE = ("- value: {\"id\",\"kind\":\"value\",\"about\",\"class\",\"value\",\"quote\"}, with the optional fields below. about is the id of an object item of this answer or a "
               "label. class is one of the value classes. value is, for a class with members, the name of one member exactly as listed; for a due "
-              "date the date exactly as the text writes it; for a role the words as written.")
-DATE_LINE = ("- date: {\"id\",\"kind\":\"date\",\"about\",\"as_written\",\"date_kind\",\"quote\"}. about is the id of a link or value item of "
+              "date the date exactly as the text writes it; for a role the words as written. For a due date, `reading`, `change` and "
+              "`previous_as_written` as for a date, below.")
+DATE_LINE = ("- date: {\"id\",\"kind\":\"date\",\"about\",\"as_written\",\"date_kind\",\"quote\"}, with the optional fields below. about is the id of a link or value item of "
              "this answer, or a label. as_written is the date or time exactly as the text writes it; never convert it. date_kind is one of "
              "\"starts\", \"ends\", \"holds at\". A deadline, the date by which a task is to be done (\"до 14-го\", \"tomorrow\" in a "
-             "to-do), is never a date item: give it as a value item of class Due date.")
-BACKFILL_DATE_LINE = ("- date: {\"id\",\"kind\":\"date\",\"about\",\"as_written\",\"date_kind\",\"quote\"}. about is the id of a link item of "
+             "to-do), is never a date item: give it as a value item of class Due date. " + prompt_mod.DATE_EXTRA)
+BACKFILL_DATE_LINE = ("- date: {\"id\",\"kind\":\"date\",\"about\",\"as_written\",\"date_kind\",\"quote\"}, with the optional fields below. about is the id of a link item of "
                       "this answer, or a label. as_written is the date or time exactly as the text writes it; never convert it. date_kind is one "
                       "of \"starts\", \"ends\", \"holds at\". A deadline, the date by which a task is to be done, is never a date item: "
-                      "leave it out.")
+                      "leave it out. " + prompt_mod.DATE_EXTRA)
 PROPOSAL_LINE = ("- type_proposal: {\"id\",\"kind\":\"type_proposal\",\"level\",\"name\",\"definition\",\"quote\"}. level is \"root\" for an "
                  "object type, \"link\" for a link type.")
 QUOTES = ("Quotes. Every item has a quote: one short passage copied letter for letter from SOURCE.md that supports the item (no more than 25 "
@@ -109,10 +111,13 @@ OUTPUT_DRAFT = ("Output. Write the answer in parts: /work/scratch/answer.part1.j
                 "more than 40 items in one file. Only an answer of 40 items or fewer may instead be the one file /work/scratch/answer.json. If "
                 "you write the answer again, first delete every answer file you wrote before, so that only the new one counts. Finish after "
                 "writing. Do not repeat the note or the JSON in your final message.")
-OUTPUT_REVIEW = ("Output. Write the whole corrected answer for the items of PREVIOUS.json, and the items you add, not only the changes, in parts as above: at most 40 items in each part, each part "
-                 "written by its own tool call. PREVIOUS.json holds {PREVIOUS_ITEMS} items; when it holds more than 40, write parts even if your "
-                 "answer is shorter. Add one more top-level key, \"changed\": false when you found nothing to correct, true otherwise, in the "
-                 "first part (or in answer.json) only.")
+OUTPUT_REVIEW = ("Output. Write only the changes to the answer of PREVIOUS.json, which holds {PREVIOUS_ITEMS} items, in parts as above: at most 40 items in each part, "
+                 "each part written by its own tool call. An item with the id of an item of PREVIOUS.json replaces it, so write it whole; an item "
+                 "with a new id is added; an item you do not write is kept as it is. To remove an item of PREVIOUS.json, list it under a top-level key "
+                 "\"delete\", in any part: {\"id\", \"reason\"}, the reason one of not_stated (the note does not support the item), duplicate "
+                 "(it repeats another), mixes_two (it holds two individuals, which you give as new items), not_a_task (the Tasks rules), "
+                 "wrong_attribution (the ATTRIBUTION rules, when no correction fits). Name an id of PREVIOUS.json only once. Add one more top-level key, "
+                 "\"changed\": false when you found nothing to correct, true otherwise, in the first part (or in answer.json) only.")
 RUNTIME = ("One model reply is at most 16,384 tokens; a file of 40 items fits in one. Shell and file tools work in /work/scratch.")
 
 REVIEW_FILES = ("/work/inputs/PREVIOUS.json is the answer an earlier pass wrote, as the host kept it. /work/inputs/REMARKS.json lists the host's "
@@ -121,11 +126,13 @@ REVIEW_FILES = ("/work/inputs/PREVIOUS.json is the answer an earlier pass wrote,
                 "link), quote_too_long (over 400 characters), over_limit (more than 300 objects and proposals, or 300 links, values, dates and "
                 "proposals), unknown_type, unknown_class, unknown_member, unknown_reference (a from, to or about that names nothing listed), "
                 "quote_not_found (the quote does not occur in SOURCE.md within one stretch), task_without_doer (a new Task with no assigned_to link; "
-                "it left with its links, values and dates, which carry the same reason), doer_not_in_quote (an assigned_to whose quote and whose Task's "
-                "quote neither name its doer nor lie in a chat where he speaks), owner_task_from_assistant (an assigned_to to K-0000 whose quote and "
+                "it left with its links, values and dates, which carry the same reason), owner_task_from_assistant (an assigned_to to K-0000 whose quote and "
                 "whose Task's quote both lie in an AI assistant's turns of a chat); answer_cut (the earlier pass was cut before it finished "
                 "writing: its answer may lack items anywhere in the note); part_invalid (one of its part files was not one JSON object with an items list, and was left out); a row whose item is \"earlier_review\" is not about PREVIOUS.json: "
                 "it says that a review pass that was not kept ended cut or lost a part, so look in the whole note for what that review may have corrected; a row with \"kept\": true keeps its item, "
+                "change_ambiguous (you named its id more than once, so it was not changed), delete_invalid (a delete with no listed reason, so the item stays), "
+                "replacement_kind_mismatch (your item had the id of an earlier item of another kind, so it was not applied), "
+                "replacement_refused (the host refused your replacement and put the earlier item back), "
                 "changed: match_unknown, a match label that is in neither file, which the host replaced by \"new\", or given_invalid, a "
                 "person's \"given\" that is not one word of its name, which the host dropped. A row may carry \"field\", the refused field, and \"allowed\", "
                 "the values that field takes.")
@@ -134,11 +141,11 @@ REVIEW_TASK = """TASK. Check the answer against the note, and correct it.
 - Find what is wrong: one item that mixes two individuals, or one individual given as two items; a match that names a known object that is a different individual (a shared first name or a common word is not enough: check KNOWN.tsv and the note); a link or value given to the wrong object; a date about the wrong item or of the wrong kind; an item the note does not support.
 - Check every item by the ATTRIBUTION rules above: who said it, decided it or must do it, and for which period or scope a figure or date holds. A remark given to someone other than its speaker, a body's decision given to the person tasked with a part of it, a date or figure given a period its quote does not state, or an order the note does not give is wrong: correct it or delete it.
 - For each row of REMARKS.json, write the item again with a quote copied letter for letter from SOURCE.md and a type or label that exists, when the note supports it; otherwise leave it out.
-- Keep what is right as it is, with its quote."""
+- Do not write an item that is right: it is kept as it is."""
 # SPEC-103 part A2: the review's last bullet in a non-backfill review (a backfill holds no Tasks rules and is not task-checked)
 REVIEW_TASK_TASKS = ("- Check every Task item by the Tasks rules above: delete a Task that is advice, an option, a heading, a deal, or an action only "
                      "reported as done that the note does not say was promised, asked or agreed; give each Task you keep an assigned_to link to its doer "
-                     "whose quote shows who is tasked. For a row of REMARKS.json with reason task_without_doer, doer_not_in_quote or "
+                     "whose quote shows who is tasked. For a row of REMARKS.json with reason task_without_doer or "
                      "owner_task_from_assistant, write the Task again only with such a link.")
 
 
@@ -148,6 +155,8 @@ def _joined(paragraphs: list) -> str:
 
 def _return(backfill: bool) -> str:
     lines = [RETURN_HEAD, BACKFILL_OBJECT_LINE if backfill else OBJECT_LINE, LINK_LINE] + ([] if backfill else [VALUE_LINE]) + [BACKFILL_DATE_LINE if backfill else DATE_LINE]
+    # the optional fields common to links, values and dates are defined once, after the item lines (SPEC-326 A3)
+    lines.append(prompt_mod.MODALITY_SENTENCE)
     return "\n".join(lines + ([] if backfill else [PROPOSAL_LINE]))
 
 
@@ -239,13 +248,14 @@ class Remark:
         return out
 
 
-def parse_parts(texts: list, *, single: bool = True) -> tuple:
+def parse_parts(texts: list, *, single: bool = True, review: bool = False) -> tuple:
     """H1 and H2: `(items, changed, remarks, stats)` from the exported text or parts: strict JSON objects with an `items` list each, the items
     joined in order. `changed` is read from the first part only and only when it is a boolean. `single` is `answer.json`: when it is not strict
     JSON with an `items` list the answer is refused (`AnswerBad`). Of `answer.partN.json` files a faulty one is dropped alone, with an answer
     remark `part_invalid` (its file's name, never its content); when every part is dropped the answer is refused with `part_invalid`.
-    `stats` is `{"parts": files read, "parts_dropped": files dropped}`."""
-    items, changed, remarks, dropped = [], None, [], 0
+    `stats` is `{"parts": files read, "parts_dropped": files dropped, "deletes": the review's delete entries}`; a `delete` list is read only for
+    a `review` (SPEC-326 A4)."""
+    items, changed, remarks, dropped, deletes = [], None, [], 0, []
     for number, text in enumerate(texts):
         try:
             data = strict_object(text)
@@ -263,11 +273,13 @@ def parse_parts(texts: list, *, single: bool = True) -> tuple:
                 continue
             if name == "changed" and number == 0 and isinstance(data["changed"], bool):
                 changed = data["changed"]
+            elif name == "delete" and review and isinstance(data["delete"], list):
+                deletes += data["delete"]            # A4: a review's deletes, from any part, joined in order
             else:
                 remarks.append(Remark("answer", None, "field_unknown", False, name[:80], -1))
     if texts and dropped == len(texts):
         raise AnswerBad("part_invalid")
-    return items, changed, remarks, {"parts": len(texts), "parts_dropped": dropped}
+    return items, changed, remarks, {"parts": len(texts), "parts_dropped": dropped, "deletes": deletes}
 
 
 def _written(item) -> str:
@@ -315,7 +327,7 @@ def screen(items: list, *, kinds: dict, view, labels, has_meeting: bool, max_ite
         if missing:
             drop("field_missing")
             continue
-        if set(item) - set(required) - set(GIVEN_OPTIONAL if kind == "object" and not one_answer else ()):
+        if set(item) - set(required) - set(GIVEN_OPTIONAL if kind == "object" and not one_answer else draft_mod.EXTRAS.get(kind, ())):
             drop("field_unknown")
             continue
         try:
@@ -395,3 +407,80 @@ def remarks_file(remarks: list) -> list:
     if len(remarks) > REMARK_ROWS:
         rows.append({"reason": "more_remarks", "count": len(remarks) - REMARK_ROWS})
     return rows
+
+
+# ---- SPEC-326 A4: a review writes changes, the host merges them -----------------------------------------------------------------------------
+
+DELETE_REASONS = ("not_stated", "duplicate", "mixes_two", "not_a_task", "wrong_attribution")
+
+
+@dataclass
+class Merged:
+    items: list                                    # PREVIOUS.json's items in their order, replacements in place, deletes gone, additions last
+    remarks: list = field(default_factory=list)
+    replaced: dict = field(default_factory=dict)   # id -> the PREVIOUS version of an item the review replaced
+    deleted: list = field(default_factory=list)    # (kind, reason) of each accepted delete
+    carried: int = 0
+    kept_refused: int = 0                          # `change_ambiguous`, `delete_invalid`, `replacement_kind_mismatch`: kept as they were
+    kind_mismatch: int = 0                         # the replacements refused for a kind that differs from the earlier item's
+    added: int = 0
+    delete_unknown: int = 0
+    proposed: int = 0                              # change items plus deletes, as written
+    written: set = field(default_factory=set)      # the ids the change set wrote (replacements and additions)
+
+
+def merge_review(previous: list, items: list, deletes: list) -> Merged:
+    """SPEC-326 A4: the merged answer of a review's change set. An item whose `id` is an item of PREVIOUS.json replaces it; a new `id` is added;
+    an item not named is carried forward. A PREVIOUS id named more than once (in replacements and deletes, across all parts) is not changed at
+    all (`change_ambiguous`). A delete of a PREVIOUS item with no listed reason is refused (`delete_invalid`, the item stays); a delete of an id
+    that is no item of PREVIOUS.json changes nothing and is counted."""
+    prev = {p["id"]: p for p in previous}
+    named: dict = {}
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] in prev:
+            named[item["id"]] = named.get(item["id"], 0) + 1
+    for entry in deletes:
+        ident = entry.get("id") if isinstance(entry, dict) else None
+        if isinstance(ident, str) and ident in prev:
+            named[ident] = named.get(ident, 0) + 1
+    ambiguous = {i for i, n in named.items() if n > 1}
+    out = Merged([], proposed=len(items) + len(deletes),
+                 written={i["id"] for i in items if isinstance(i, dict) and isinstance(i.get("id"), str)})
+    gone, refused = {}, set()
+    for entry in deletes:
+        ident = entry.get("id") if isinstance(entry, dict) else None
+        if not (isinstance(ident, str) and ident in prev):
+            out.delete_unknown += 1
+        elif ident in ambiguous:
+            continue
+        elif entry.get("reason") in DELETE_REASONS:
+            gone[ident] = entry["reason"]
+        else:
+            refused.add(ident)
+    replace, mismatch = {}, set()
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] in prev and item["id"] not in ambiguous:
+            if item.get("kind") != prev[item["id"]].get("kind"):     # a new item that reused an id by mistake never replaces another kind
+                mismatch.add(item["id"])
+            else:
+                replace[item["id"]] = item
+    out.kind_mismatch = len(mismatch)
+    for ident, item in prev.items():
+        if ident in gone:
+            out.deleted.append((item.get("kind"), gone[ident]))
+        elif ident in replace:
+            out.replaced[ident] = item
+            out.items.append(replace[ident])
+        else:
+            if ident in ambiguous or ident in refused or ident in mismatch:
+                out.kept_refused += 1
+                reason = "change_ambiguous" if ident in ambiguous else "delete_invalid" if ident in refused else "replacement_kind_mismatch"
+                out.remarks.append(Remark(ident, item.get("kind"), reason, True,
+                                          _written(item), len(out.items)))
+            else:
+                out.carried += 1
+            out.items.append(item)
+    additions = [item for item in items if not (isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] in prev)]
+    out.added = len(additions)
+    out.items += additions
+    return out

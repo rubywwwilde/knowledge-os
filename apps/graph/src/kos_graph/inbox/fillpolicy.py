@@ -9,6 +9,7 @@ object gains the aliases no other object holds.
 
 from __future__ import annotations
 
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 
@@ -16,7 +17,7 @@ from kos_graph import retype
 from kos_graph.extraction import matching, mergeguard, quotes, scriptguard
 from kos_graph.extraction.draft import ikey
 from kos_graph.extraction.matching import Decision, OwnerGuard
-from kos_graph.extraction.normalize import keys_of, normalise
+from kos_graph.extraction.normalize import alias_in_note, keys_of, normalise
 from kos_graph.inbox.memindex import MAX_PAIRS, MemIndex
 
 
@@ -198,11 +199,12 @@ def decide(items: list, mem: MemIndex, *, labels: dict | None = None, shown: fro
         fresh.append(item)
         _count(out, decision.decision)
     taken: dict = {}
+    folded = unicodedata.normalize("NFC", text).casefold() if text is not None else None
     for item in fresh:
         ident, d = ikey(item), out.decisions[ikey(item)]
         if d.decision in ("new", "unsure"):
             refused: list = []
-            allowed, kept = _alias_plan(mem, item, d, taken, refused)
+            allowed, kept = _alias_plan(mem, item, d, taken, refused, folded)
             out.alias_forms[ident], out.kept[ident] = allowed, kept
             out.aliases_kept += len(kept)
             _note_refused(out, ident, refused)
@@ -339,13 +341,16 @@ def _claim_keys(taken: dict, form: str, owner: str) -> None:
             taken.setdefault(key, owner)
 
 
-def _alias_plan(mem: MemIndex, item, decision, taken: dict, refused: list | None = None) -> tuple:
+def _alias_plan(mem: MemIndex, item, decision, taken: dict, refused: list | None = None, folded: str | None = None) -> tuple:
+    """`folded` is the note's folded text when it is known: a form the note does not write is not added (SPEC-326 B1), as in a note run."""
     own = decision.object_id
     _claim_keys(taken, item["name"], own)
     allowed, kept = [], []
     person = scriptguard.is_person(mem.registry, item["type"])
     for form in dict.fromkeys(item.get("aliases", [])):
         if normalise(form) == normalise(item["name"]):
+            continue
+        if folded is not None and not alias_in_note(form, folded):
             continue
         if person and not scriptguard.passes(form, item["name"], [item["name"]]):
             if refused is not None:

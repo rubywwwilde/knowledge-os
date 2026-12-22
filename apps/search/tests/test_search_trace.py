@@ -111,7 +111,10 @@ def test_mixed_statement_lineage_reuse_and_untrusted_fields(rig, capfd):
     made, stub = rig(lambda _: answer, result=result)
     stub.finish_reason = marker
     stub.upstream = marker
-    stub.check_fn = lambda _: {"verdicts": [{"statement": 1, "verdict": "overstated"}]}
+    stub.check_fn = lambda _: {"verdicts": [
+        {"item": "S1", "verdict": "overstated", "reason": "stronger_than_source", "absence": False, "support": []},
+        {"item": "S2", "verdict": "unsupported", "reason": "not_in_passages", "absence": False, "support": []},
+        {"item": "S3", "verdict": "supported", "reason": "matches", "absence": False, "support": [1]}]}
     query = "What was above the wing?"
     first = str(uuid.uuid4())
     made.ask(query=query, op=first)
@@ -122,7 +125,7 @@ def test_mixed_statement_lineage_reuse_and_untrusted_fields(rig, capfd):
     assert served["searchReused"] is True and events(logs, "ANSWER_SEARCH")[0]["search_operation_id"] == first
     assert [e["quote_state"] for e in events(logs, "ANSWER_QUOTE")] == ["text", "miss"]
     assert [(e["candidate"], e["category"]) for e in events(logs, "ANSWER_REMOVAL")] == [
-        ("1", "quote"), ("2", "passage"), ("3", "meaning")]
+        ("1", "meaning"), ("2", "passage"), ("3", "meaning")]
     item, = events(logs, "ANSWER_RETAINED")
     assert item["candidate"] == "4" and item["statement_id"] == served["answer"]["statements"][0]["id"]
     assert events(logs, "ANSWER_VERDICT")[0]["check_ordinal"] == "1"

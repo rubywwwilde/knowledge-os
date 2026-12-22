@@ -27,9 +27,16 @@ def default_score(query: str, document: str) -> float:
 
 
 def default_check(body: dict) -> dict:
-    """A check call (SPEC-105): every numbered statement of the message is `supported`."""
-    numbers = [int(n) for n in re.findall(r"^S(\d+) ", body["messages"][1]["content"], re.M)]
-    return {"verdicts": [{"statement": n, "verdict": "supported"} for n in numbers]}
+    """A check call (SPEC-325): every numbered statement (and `M`) of the message is `supported`, by the passages it cites, or by
+    the first passage when it cites none."""
+    content = body["messages"][1]["content"]
+    items = []
+    for number, cites in re.findall(r"^S(\d+) \(cites ([\d, ]+)", content, re.M):
+        items.append({"item": f"S{number}", "verdict": "supported", "reason": "matches", "absence": False,
+                      "support": [int(c) for c in cites.split(",")]})
+    if re.search(r"^M: ", content, re.M):
+        items.append({"item": "M", "verdict": "supported", "reason": "matches", "absence": True, "support": []})
+    return {"verdicts": items}
 
 
 def is_check(body: dict) -> bool:
@@ -204,3 +211,10 @@ class Stub:
 
     def of(self, path: str) -> list[dict]:
         return [r for r in self.requests if r["path"].endswith(path)]
+
+    def writes(self) -> list[dict]:
+        """The chat calls that are not the meaning check: the writer's (and the router's)."""
+        return [r for r in self.of("/chat/completions") if not is_check(r["body"])]
+
+    def checks(self) -> list[dict]:
+        return [r for r in self.of("/chat/completions") if is_check(r["body"])]

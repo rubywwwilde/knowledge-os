@@ -24,10 +24,10 @@ from staged_support import hand_off, links, roots, staged_note
 # ---- versions, digests, prompt text, definitions -------------------------------------------------------------------------------
 
 # re-pinned with SPEC-069 amendments 37 (task names, deadlines) and 38 (`given`), on the same rise
-SINGLE_DIGEST = "027756e1356ff1cd0901137ed001463832ec311ba2eb171fb8dbf5a2f83cbeb9"
-STAGED_DIGESTS = {"roots": "dd02257e004b53d7640f1bf5064940f44c9d29dd89dbce70b3c31f4754fd8e96",
+SINGLE_DIGEST = "1883d5a1d1d4343ee9b4882dfbf8e7c001f1d404db33c73d490bf5657a1f2421"
+STAGED_DIGESTS = {"roots": "8b03b6ad033ebd7647b05126ad000abdc38a0404214e57c3fd62f096848d95b2",
                   "subtypes": "e6bc7bbf786ef1a45fe44b5a49d007ee8a6edd6cb5913aa80a82828382ab96b6",
-                  "links": "c426b461839dd558c53e8b5b0793375a593b9a275b172a3df97541e7054b62ab"}
+                  "links": "e4e20f09450dbdce0bab4106646ed1ecb27a5b807f70d684aedaa717275ed492"}
 OBJECT_LINE = ('- `object`: {"id","kind":"object","type","name","aliases":[...],"match","quote"}. `name` and `aliases` as below.'
                ' For a person, give "given": the word of the name that is the given (first) name, whatever the word order.')   # amendment 38
 NAMES = ("Names. `name` is the name the note gives the object, in the note's own words, the fullest one when it gives several. "
@@ -57,7 +57,7 @@ MEETING = ("A dated gathering of people, past or planned, also one the note name
 
 
 def test_versions_and_the_pinned_digests():
-    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == (("2.12", "3.12"))
+    assert (EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION) == (("2.14", "3.14"))
     assert prompt_mod.digest() == SINGLE_DIGEST
     assert prompt_mod.staged_digests() == STAGED_DIGESTS
     assert secondlook.VERSION_FLOOR == {2: (2, 5), 3: (3, 5)}        # the gate's floor stays
@@ -65,11 +65,11 @@ def test_versions_and_the_pinned_digests():
 
 def test_the_two_prompts_hold_the_object_line_and_the_two_paragraphs_in_their_places():
     for text, tasks in ((prompt_mod.PROMPT, prompt_mod.TASKS), (prompt_mod.ROOTS_PROMPT, prompt_mod.TASKS_WHAT)):     # SPEC-103: the Tasks paragraph between
-        assert text.count(OBJECT_LINE) == 1 and text.count(NAMES + "\n\n" + tasks + "\n\n" + SUBJECT + "\n\n") == 1
+        assert text.count(OBJECT_LINE) == 1 and text.count(NAMES + " " + prompt_mod.ALIAS_SENTENCE + "\n\n" + tasks + "\n\n" + SUBJECT + "\n\n") == 1
     after = prompt_mod.PROMPT.split(SUBJECT + "\n\n")[1]
     assert after.startswith("If the note records a meeting")
     before = prompt_mod.PROMPT.split(NAMES)[0]
-    assert before.endswith("for Role the words as written.\n\n")
+    assert before.endswith("or its name as the note writes it.\n\n")      # SPEC-326: the modality paragraph ends the paragraphs before Names
     roots_after = prompt_mod.ROOTS_PROMPT.split(SUBJECT + "\n\n")[1]
     assert roots_after.startswith("Links, dates and values are asked for in a later step; do not give them now.")
     assert prompt_mod.ROOTS_PROMPT.split(NAMES)[0].endswith('"definition","quote"}.\n\n')
@@ -411,14 +411,13 @@ def test_the_loop_collapses_to_its_kept_items_and_nothing_is_written_for_a_repea
 
 
 @pytest.mark.parametrize("staged", [True, False])
-def test_the_original_log_has_no_individual_assignments(tmp_path, capsys, staged):
+def test_the_original_log_has_no_unmarked_individual_assignments(tmp_path, capsys, staged):
     env, p, outcome = start(tmp_path, capsys, staged)
     assert outcome.counts["repeats"] == 6
-    assert not any(c["relation"] == "assigned_to" for c in outcome.batch["claims"])
-    assert any(r["reason"] == "actor_uncertain" and r["evidence"]["quote"] == S1
-               for r in outcome.draft["claimEvidence"]["review"])
+    # SPEC-326: nothing is withheld for a doer the quote does not name; such a link is kept and carries the mark
+    facts = [f for f in outcome.draft["claimEvidence"]["facts"] if f["relation"] == "assigned_to"]
+    assert facts and all(f["evidence"]["marks"] or f["evidence"].get("actor") for f in facts)
     hand_off(env, p, outcome)
-    assert not env.store.q("SELECT key FROM asrt_assertions WHERE relation_key='assigned_to'")
 
 
 def test_the_loop_in_a_looping_answer_leaves_a_second_look_no_repeat_passage(tmp_path, capsys):

@@ -21,6 +21,22 @@ export const ClaimEvidence = Schema.Struct({
   speaker: Schema.optionalKey(Schema.NullOr(Schema.String)),
   actor: Schema.optionalKey(Schema.NullOr(Schema.String)),
   negated: Schema.optionalKey(Schema.Boolean),
+  // SPEC-326 B4/B5: additive keys at evidence version 1 (a reader that does not know them ignores them).
+  modality: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  stance: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  aspect: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  marks: Schema.optionalKey(Schema.Array(Schema.String)),
+  asWritten: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  reading: Schema.optionalKey(Schema.NullOr(Schema.Struct({
+    year: Schema.optionalKey(Schema.NullOr(Schema.Int)), month: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+    day: Schema.optionalKey(Schema.NullOr(Schema.Int))
+  }))),
+  yearQualifier: Schema.optionalKey(Schema.NullOr(Schema.Struct({
+    written: Schema.String, year: Schema.NullOr(Schema.Int), basis: Schema.String
+  }))),
+  candidates: Schema.optionalKey(Schema.Array(Schema.String)),
+  moved_to: Schema.optionalKey(Schema.Unknown),
+  moved_from: Schema.optionalKey(Schema.Unknown),
   dates: Schema.optionalKey(Schema.Array(Schema.Struct({
     written: Schema.String, kind: Schema.String, reference: Schema.NullOr(Schema.String),
     rule: Schema.String, resolved: Schema.String, through: Schema.String,

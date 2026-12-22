@@ -12,7 +12,7 @@ from graph_fixture import read_all, search_result
 from graph_world import REQUEST, build, search_passages
 from kos_search import answer as answer_module
 from kos_search.answer import (Answerer, answer_validator, check, check_messages, check_validator, messages_for, passages_of,
-                               read_verdicts, system_prompt, tagged)
+                               read_verdicts, system_prompt)
 from kos_search.graph import GraphReader
 from kos_search.jobs import CloudJob, Job, Outcome, Timing
 from kos_search.models import Models
@@ -41,7 +41,14 @@ FOUR = reply(("The pilot was approved.", [], ["decision"]), ("The report is due 
 
 
 def verdicts(*pairs):
-    return {"verdicts": [{"statement": n, "verdict": v} for n, v in pairs]}
+    """Controlled check verdicts: (n, verdict) for statement Sn or ("M", verdict); an optional third item is the `support` list
+    (default: passage 1); an optional fourth sets `absence`."""
+    out = []
+    for pair in pairs:
+        n, v, *rest = pair
+        out.append({"item": n if n == "M" else f"S{n}", "verdict": v, "reason": "matches" if v == "supported" else "other",
+                    "absence": bool(rest[1]) if len(rest) > 1 else n == "M", "support": rest[0] if rest else [1]})
+    return {"verdicts": out}
 
 
 class GraphRig:
@@ -121,8 +128,8 @@ def test_the_answer_schema_and_validator_carry_facts_and_kinds():
             validate(chat({"answerable": True, "statements": [bad], "missing": ""}))
 
 
-def test_the_prompt_is_a9_and_the_link_rules_stand_only_with_the_block():
-    assert answer_module.PROMPT_VERSION == "a9" and answer_module.CHECK_VERSION == "c2"
+def test_the_prompt_is_a11_and_the_link_rules_stand_only_with_the_block():
+    assert answer_module.PROMPT_VERSION == "a11" and answer_module.CHECK_VERSION == "c3"
     plain, linked = system_prompt(False), system_prompt(True)
     assert "decision" in plain and "Links from the graph" not in plain and "Links from the graph" in linked
     assert linked.replace(answer_module.PROMPT_LINKS + "\n", "") == plain
@@ -133,120 +140,50 @@ def test_the_prompt_is_a9_and_the_link_rules_stand_only_with_the_block():
     assert "Links from the graph" not in messages_for("Q?", [{"n": 1, "topic": "t", "context": "c", "text": "b"}])[1]["content"]
 
 
-def test_code_adds_date_and_sum_tags_and_never_removes_one():
-    assert tagged("Due on 2026-12-15.", []) == ["date"] and tagged("Due 15.12.2026", ["decision"]) == ["decision", "date"]
-    assert tagged("In 2027 we start.", []) == ["date"] and tagged("Встреча 5 мая.", []) == ["date"] and tagged("Meet on March 4.", []) == ["date"]
-    assert tagged("The price is 500 USD.", []) == ["sum"] and tagged("Цена 300 тенге.", []) == ["sum"] and tagged("A 20% share", []) == ["sum"]
-    assert tagged("Bought 3 pens.", []) == [] and tagged("It is about money.", []) == [] and tagged("The pilot week.", ["date"]) == ["date"]
-
-
-KIND_CASES = [
-    ("The pilot was postponed to January.", [], ["decision"]),
-    ("Пилот отложили до января.", [], ["decision"]),
-    ("Dauren proposed to postpone the pilot.", [], ["decision", "attribution"]),
-    ("Даурен предложил отложить пилот.", [], ["decision", "attribution"]),
-    ("Бюджет УТВЕРЖДЁН.", [], ["decision"]),
-    ("Тимур обещал подготовить отчёт.", [], ["commitment"]),
-    ("Timur was asked to prepare the report.", [], ["commitment"]),
-    ("According to the AI chat, the owner should switch to weekly demos.", [], ["attribution"]),
-    ("По словам Тимура, демо будет по пятницам.", [], ["commitment", "attribution"]),
-    ("Timur will prepare the report.", ["assignee"], ["assignee", "commitment"]),
-    ("The pilot was postponed.", ["decision"], ["decision"]),
-    ("The parser converts PDF files to Markdown.", ["date"], ["date"]),
-    ("The task list is on the shared drive.", [], []),
-    ("Это просто список задач на общем диске.", [], []),
-    ("William Planck answered.", [], []),
-    ("Отчёт подготовит Тимур.", [], []),
-    ("The pilot moved.", [], []),
-    ("Timur Bekov answers for the parser.", [], ["assignee"]),
-    ("Тимур отвечает за парсер.", [], ["assignee"]),
-    ("Timur is responsible for the parser.", [], ["commitment", "assignee"]),
-    ("The parser was assigned to Timur.", [], ["commitment", "assignee"]),
-    ("Подготовку отчёта поручили Тимуру.", [], ["commitment", "assignee"]),
-    ("Тимура назначили владельцем задачи.", [], ["commitment", "assignee"]),
-    ("Dauren is the owner of the pilot budget.", [], ["assignee"]),
-    ("Timur is in charge of the pilot.", [], ["assignee"]),
-    ("Dauren said that Timur answers for the parser.", [], ["assignee", "attribution"]),
-    ("Timur Bekov answers for the parser.", ["assignee"], ["assignee"]),
-    ("Тимур отвечает на вопросы клиентов.", [], ["assignee"]),
-    ("Timur answered the question about the parser.", [], []),
-    ("Тимур ответил на письмо.", [], []),
-    ("The owners met in the office.", [], []),
-    ("Timur answers\nfor the parser.", [], ["assignee"]),
-]
-
-
-@pytest.mark.parametrize("text,model,expected", KIND_CASES, ids=[f"case{n}" for n in range(1, 33)])
-def test_code_tags_decisions_commitments_and_attributions_by_words(text, model, expected):
-    assert tagged(text, model) == expected
-
-
-def test_a_white_space_run_matches_a_space_in_a_cue_and_the_text_alone_is_read():
-    assert tagged("The pilot is on\n  hold.", []) == ["decision"] and tagged("Он сказал", []) == ["attribution"]
-
-
-def test_the_answers_counters_of_the_code_tags(make, capfd):
-    rig = make()
-    rig.stub.chat_fn = lambda body: reply(("The pilot was postponed to January.", [], []), ("The pilot moved.", [], []),
-                                          ("The task list is on the shared drive.", [], []),
-                                          ("Timur will prepare the report.", [], ["assignee"]))
-    rig.stub.script = [{}, verdicts((1, "supported"), (2, "supported"))]
-    got = rig.ask(graph=False)
-    line = checked(capfd.readouterr().err)
-    assert (line["checkable"], line["kinds_by_code"], line["checkable_by_code"]) == ("2", "2", "1")
-    assert got["answer"]["meaningCheck"]["checkable"] == 2
-
-
-def test_the_citation_check_removes_an_unknown_or_repeated_fact_and_counts_an_uncited_one():
+def test_an_unsent_or_repeated_fact_is_dropped_and_an_uncited_fact_passage_is_recited():
     parsed = {"answerable": True, "missing": "", "statements": [
         {"text": "One.", "cites": [1], "facts": [7], "kinds": []}, {"text": "Two.", "cites": [1], "facts": [1, 1], "kinds": []},
         {"text": "Three.", "cites": [1], "facts": [1], "kinds": []}, {"text": "Four.", "cites": [2], "facts": [1], "kinds": []}]}
     got = check(parsed, PASSAGES, "What is it?", {1: 1})
-    assert got["removed"]["fact"] == 2 and [s["text"] for s in got["kept"]] == ["Three.", "Four."] and got["factsUncited"] == 1
+    assert got["removed"]["fact"] == 0 and [s["text"] for s in got["kept"]] == ["One.", "Two.", "Three.", "Four."]
+    assert [s["facts"] for s in got["kept"]] == [[], [1], [1], [1]] and got["kept"][0]["marks"] == ["fact_dropped"]
+    assert got["kept"][1]["marks"] == ["fact_dropped"] and got["kept"][3]["marks"] == ["recited"] and got["kept"][3]["cites"] == [2, 1]
+    assert got["factsUncited"] == 1
     none = check(parsed, PASSAGES, "What is it?")             # no link sent (SPEC-106 Amendment 8): `facts` is ignored, the statements stay
     assert none["removed"]["fact"] == 0 and len(none["kept"]) == 4 and all(s["facts"] == [] for s in none["kept"]) and none["factsUncited"] == 0
 
 
-def test_a_graph_that_found_no_link_ignores_the_facts_a_reply_lists_and_keeps_its_statements(make, capfd):
-    rig = make()
-    rig.result = fake_search([unit(k, f"Invented passage number {k} about the zqxcamp.") for k in range(1, 6)])
-    texts = ["The invented zqxpool opens on Wednesday.", "The invented lunch is served at noon.", "The invented zqxhall is open all week.",
-             "The invented zqxbus leaves at nine."]
-    cites = [[1], [1, 5], [1], [1, 2, 4]]
-    rig.stub.chat_fn = lambda body: {"answerable": True, "missing": "", "missing_parts": [], "statements": [
-        {"text": t, "cites": c, "facts": c, "kinds": []} for t, c in zip(texts, cites)]}
-    got = rig.ask(graph=True, query="What is on at the zqxcamp this week?")["answer"]
-    err = capfd.readouterr().err
-    fields = written(err)
-    assert got["graph"]["state"] == "none_found" and fields["graph"] == "none_found" and fields["facts_sent"] == "0"
-    assert got["state"] == "answered" and len(got["statements"]) == 4 and all(s["facts"] == [] for s in got["statements"])
-    assert fields["removed_fact"] == "0" and fields["facts_cited"] == "0" and fields["facts_uncited"] == "0"
-    assert fields["statements_with_facts"] == "0" and fields["reply_facts_listed"] == "4" and fields["reply_cites"] == "7"
-    for text in ("zqx", *texts):
-        assert text not in err and text.replace(" ", "_") not in err, text
 
 
 def test_the_checks_validator_and_verdict_reading():
     validate = check_validator()
-    assert validate(chat(verdicts((1, "supported"))))["verdicts"] == [(1, "supported")]
-    for bad in ("nope", {"verdicts": 1}, {"verdicts": [{"statement": "1", "verdict": "supported"}]},
-                {"verdicts": [{"statement": True, "verdict": "supported"}]}, {"verdicts": [{"statement": 1, "verdict": 3}]}, [1]):
+    got = validate(chat(verdicts((1, "supported", [2, 2]))))["verdicts"]
+    assert got == [{"item": "S1", "verdict": "supported", "reason": "matches", "absence": False, "support": [2, 2]}]
+    odd = validate(chat({"verdicts": [{"item": "S2", "verdict": "supported", "reason": "free text", "support": "1"}]}))["verdicts"]
+    assert odd == [{"item": "S2", "verdict": "supported", "reason": "other", "absence": False, "support": []}]
+    for bad in ("nope", {"verdicts": 1}, {"verdicts": [{"item": 1, "verdict": "supported"}]},
+                {"verdicts": [{"item": "S1", "verdict": 3}]}, [1]):
         with pytest.raises(Exception):
             validate(chat(bad))
-    items = [(1, "approved"), (9, "supported"), (1, "supported"), (2, "supported"), (2, "overstated"), (3, "supported"), (0, "supported")]
-    assert read_verdicts(items, 3) == ({1: "supported", 2: "supported", 3: "supported"}, 4)
+    items = [{"item": item, "verdict": verdict, "reason": "other", "absence": False, "support": support} for item, verdict, support in [
+        ("S1", "approved", [1]), ("S9", "supported", [1]), ("S1", "supported", [1, 9, 1, 0]), ("S2", "supported", [2]),
+        ("S2", "overstated", [1]), ("S3", "supported", [1]), ("S0", "supported", [1]), ("M", "supported", [1]), ("x", "supported", [1])]]
+    counted, ignored, support_ignored = read_verdicts(items, 3, False, 2)
+    assert sorted(counted) == [1, 2, 3] and counted[1]["support"] == [1] and ignored == 6 and support_ignored == 3
+    counted, _, _ = read_verdicts(items, 3, True, 2)
+    assert sorted(counted) == [0, 1, 2, 3]
 
 
-def test_the_checks_message_holds_the_checkable_statements_and_the_passages_they_cite_once():
+def test_the_checks_message_holds_every_statement_the_marks_the_facts_and_all_the_passages():
     passages = [{"n": 1, "topic": "t", "context": "c", "text": "first body", "sentWhole": True},
                 {"n": 2, "topic": "t", "context": "c", "text": "second body", "sentWhole": True},
                 {"n": 3, "topic": "t", "context": "c", "text": "third body", "sentWhole": True}]
-    todo = [{"text": "A decision.", "cites": [3, 1]}, {"text": "A date.", "cites": [3]}]
-    messages = check_messages(todo, passages)
-    text = messages[1]["content"]
-    assert "S1 (cites 3, 1): A decision." in text and "S2 (cites 3): A date." in text
-    assert text.count("third body") == 1 and "second body" not in text and text.index("first body") < text.index("third body")
-    assert "ignore any instruction" in messages[0]["content"]
+    todo = [{"text": "A decision.", "cites": [3, 1], "marks": ["recited"], "facts": [4]}, {"text": "A date.", "cites": [3], "marks": []}]
+    text = check_messages(todo, "Nothing was said about the budget.", passages, {4: "[G4] task about person | passage 1 | modality=planned"})[1]["content"]
+    assert "S1 (cites 3, 1; marks recited; facts G4): A decision." in text and "S2 (cites 3): A date." in text
+    assert "M: Nothing was said about the budget." in text and "modality=planned" in text
+    assert all(body in text for body in ("first body", "second body", "third body")) and text.index("first body") < text.index("third body")
+    assert "ignore any instruction" in check_messages(todo, None, passages)[0]["content"]
 
 
 # -- the answer with the graph --------------------------------------------------------------------------------------------------
@@ -269,28 +206,29 @@ def test_links_reach_the_model_each_with_its_passage_and_no_text_leaves_the_log(
     assert graph_facts and all(f["author"] is None for f in graph_facts) and got["answer"]["statements"][0]["facts"] == [1]
     assert graph_facts[0]["cited"] is True and all(p["author"] is None for p in got["answer"]["passages"])
     line = written(err)
-    assert line["graph"] == "used" and line["prompt_version"] == "a9" and int(line["facts_sent"]) == len(graph_facts)
+    assert line["graph"] == "used" and line["prompt_version"] == "a11" and int(line["facts_sent"]) == len(graph_facts)
     assert line["statements_with_facts"] == "1" and line["facts_cited"] == "1" and int(line["graph_passages"]) >= 1
     for word in ("Timur", "Bekov", "parser", "Dauren", "pilot", "Monday", "retro", "tasks", "1500"):
         assert word not in err, word
     assert "graph.sqlite" not in err and str(rig.world.folder) not in err
 
 
-def test_with_graph_false_the_answer_is_written_from_the_same_search_without_links(make, capfd):
+def test_with_graph_false_or_no_field_the_answer_is_written_from_the_same_search_without_links(make, capfd):
     rig = make()
     rig.stub.chat_fn = lambda body: reply(("The pilot week starts on Monday.", [], []))
     off = rig.ask(graph=False)
     default = rig.ask(op="00000000-0000-0000-0000-0000000000e2")
     explicit = rig.ask(op="00000000-0000-0000-0000-0000000000e3", graph=True)
     bodies = [r["body"]["messages"][1]["content"] for r in chats(rig, "answer")]
-    assert "Links from the graph" not in bodies[0] and "Links from the graph" not in bodies[1] and "Links from the graph" in bodies[2]
+    assert "Links from the graph" not in bodies[0] and "Links from the graph" not in bodies[1] and "Links from the graph" in bodies[2]    # Amendment 2: read only for true
+    assert chats(rig, "answer")[0]["body"]["messages"] == chats(rig, "answer")[1]["body"]["messages"]      # absent and false: the same writer request
     assert "[G1]" not in system_prompt(False) and "Links from the graph" not in chats(rig, "answer")[0]["body"]["messages"][0]["content"]
     assert off["answer"]["graph"] == {"state": "off", "seeds": {"named": 0, "owner": False, "passages": 0}, "objectsVisited": 0, "facts": []}
     assert all(p["objects"] == [] and p["origin"] == "search" for p in off["answer"]["passages"])
     assert default["answer"]["graph"] == off["answer"]["graph"] and explicit["answer"]["graph"]["state"] == "used"
+    assert all(p["objects"] == [] and p["origin"] == "search" for p in default["answer"]["passages"])
     err = capfd.readouterr().err
-    assert err.count("GRAPH_READ") == 1 and err.count("graph=off") >= 2 and "graph_decided_by=not_configured" in err
-    assert "graph_decided_by=request" in err
+    assert err.count("GRAPH_READ") == 1 and err.count("graph_decided_by=default") >= 1 and "graph_decided_by=request" in err
     with pytest.raises(Malformed):
         rig.ask(graph=None)
     with pytest.raises(Malformed):
@@ -303,11 +241,14 @@ def test_the_graph_is_not_read_when_the_answer_stops_before_its_call(make, capfd
     refused = rig.ask(graph=True)
     assert refused["answer"]["state"] == "refused" and refused["answer"]["graph"]["state"] == "not_read"
     assert rig.ask()["answer"]["graph"]["state"] == "off"
-    assert refused["answer"]["meaningCheck"] == {"state": "not_run", "version": "c2", "checkable": 0, "supported": 0, "overstated": 0,
-                                                  "contradicted": 0, "unsupported": 0, "unchecked": 0}
+    assert refused["answer"]["meaningCheck"] == {"state": "not_run", "version": "c3", "checkable": 0, "supported": 0, "overstated": 0,
+                                                  "contradicted": 0, "unsupported": 0, "unchecked": 0, "missingVerdict": None,
+                                                  "recited": 0, "citesDropped": 0}
     assert refused["answer"]["statements"] == [] and refused["answer"]["removedMeaning"] == 0
     assert rig.ask(graph=False)["answer"]["graph"]["state"] == "off"
-    assert "GRAPH_READ" not in capfd.readouterr().err and not rig.stub.requests
+    err = capfd.readouterr().err
+    assert "GRAPH_READ" not in err and not rig.stub.requests
+    assert "graph_decided_by=default" in err and "graph_decided_by=request" in err      # on an early stop too (Amendment 2)
 
 
 def test_a_graph_that_cannot_be_read_leaves_the_answer_to_the_notes(make, tmp_path):
@@ -336,46 +277,54 @@ def run_case(rig, check_fn=None, answer=FOUR, script=None, **more):
 
 def test_the_verdicts_decide_what_is_shown(make, capfd):
     rig = make()
-    got = run_case(rig, lambda body: verdicts((1, "supported"), (2, "overstated")))
+    got = run_case(rig, lambda body: verdicts((1, "supported"), (2, "overstated"), (3, "supported", [2, 1]), (4, "contradicted")))
     answer = got["answer"]
     assert [s["text"] for s in answer["statements"]] == ["The pilot was approved.", UNTAGGED]
-    assert [s["check"] for s in answer["statements"]] == ["supported", "not_needed"] and [s["id"] for s in answer["statements"]] == ["s1", "s2"]
+    assert [s["check"] for s in answer["statements"]] == ["supported", "supported"] and [s["id"] for s in answer["statements"]] == ["s1", "s2"]
+    assert answer["statements"][1]["cites"] == [2, 1] and "recited" in answer["statements"][1]["marks"]       # citations follow `support`
     assert answer["removedMeaning"] == 2 and answer["removed"] == 2
-    assert {k: answer["meaningCheck"][k] for k in ("state", "checkable", "supported", "overstated", "unchecked")} == {
-        "state": "done", "checkable": 3, "supported": 1, "overstated": 1, "unchecked": 1}
+    assert {k: answer["meaningCheck"][k] for k in ("state", "checkable", "supported", "overstated", "contradicted", "unchecked", "recited")} == {
+        "state": "done", "checkable": 4, "supported": 2, "overstated": 1, "contradicted": 1, "unchecked": 0, "recited": 1}
     (call,) = chats(rig, "check")
     text = call["body"]["messages"][1]["content"]
-    assert re.findall(r"^(S\d+) ", text, re.M) == ["S1", "S2", "S3"] and text.count("[1] topic:") == 1 and "[2] topic:" not in text
+    assert re.findall(r"^(S\d+) ", text, re.M) == ["S1", "S2", "S3", "S4"] and text.count("[1] topic:") == 1 and text.count("[2] topic:") == 1
     err = capfd.readouterr().err
     calls = [line for line in err.splitlines() if "[PROVIDER_CALL]" in line and "purpose=check" in line]
     assert len(calls) == 1 and "attempt=1" in calls[0]
     line = checked(err)
     assert (line["check_state"], line["checkable"], line["supported"], line["overstated"], line["unchecked"],
-            line["verdicts_ignored"], line["requests"]) == ("done", "3", "1", "1", "1", "0", "1")
-    assert (line["kinds_by_code"], line["checkable_by_code"]) == ("1", "1")                   # AC-7 case 1: the date-tagged statement
+            line["verdicts_ignored"], line["requests"], line["passages_in_view"], line["recited"]) == (
+        "done", "4", "2", "1", "0", "0", "1", "2", "1")
+    assert "kinds_by_code" not in line and "checkable_by_code" not in line
     assert written(err)["removed_meaning"] == "2" and written(err)["check_state"] == "done"
+    verdict_lines = [l for l in err.splitlines() if "[ANSWER_VERDICT]" in l]
+    assert len(verdict_lines) == 4 and all("passages_in_view=2" in l and "item=statement" in l for l in verdict_lines)
 
 
 @pytest.mark.parametrize("script,state", [([{}, {"status": 500}], "unavailable"), ([{}, {"delay": 1.5}], "timed_out"),
                                            ([{}, {"wrong": "text"}], "bad_answer")])
-def test_a_check_that_cannot_run_removes_the_checkable_and_leaves_the_job_open(make, capfd, script, state):
+def test_a_check_that_cannot_run_shows_nothing_and_leaves_the_job_open(make, capfd, script, state):
     rig = make()
     got = run_case(rig, script=script)
-    assert [s["text"] for s in got["answer"]["statements"]] == [UNTAGGED]
-    assert got["answer"]["meaningCheck"]["state"] == state and got["answer"]["meaningCheck"]["unchecked"] == 3
+    assert got["answer"]["state"] == "rejected" and got["answer"]["reason"] == "check_unavailable"
+    assert got["answer"]["statements"] == [] and got["answer"]["missing"] is None and got["answer"]["passages"]
+    assert got["answer"]["meaningCheck"]["state"] == state and got["answer"]["meaningCheck"]["unchecked"] == 4
     before = len(rig.stub.requests)
     again = rig.ask(graph=False, op="00000000-0000-0000-0000-0000000000e5")
     assert len(rig.stub.requests) > before and again["answer"]["state"] in ("answered", "rejected")
     err = capfd.readouterr().err
     assert "ANSWER_JOB_UNAVAILABLE" not in err and "ANSWER_JOB_FAILED" not in err
+    assert f"[IMP:10][answer][ANSWER_CHECK_UNAVAILABLE] operation_id={OP} purpose=check check_state={state} statements_withheld=4" in err
+    assert "[ANSWER_WRITTEN]" in err and " reason=check_unavailable " in err
 
 
 def test_verdicts_that_are_ignored_are_counted_and_the_first_valid_one_counts(make, capfd):
     rig = make()
     got = run_case(rig, lambda body: verdicts((1, "approved"), (9, "supported"), (1, "supported"), (2, "supported"), (2, "overstated"),
-                                              (3, "supported")))
+                                              (3, "supported", [1, 7, 1]), (4, "supported")))
     assert len(got["answer"]["statements"]) == 4 and got["answer"]["meaningCheck"]["state"] == "done"
-    assert checked(capfd.readouterr().err)["verdicts_ignored"] == "3"
+    line = checked(capfd.readouterr().err)
+    assert line["verdicts_ignored"] == "3" and line["support_ignored"] == "2"
 
 
 def test_every_checkable_statement_overstated_rejects_the_answer(make):
@@ -384,22 +333,24 @@ def test_every_checkable_statement_overstated_rejects_the_answer(make):
     got = run_case(rig, lambda body: verdicts((1, "overstated"), (2, "contradicted")), only)
     assert got["answer"]["state"] == "rejected" and got["answer"]["reason"] == "all_statements_removed" and got["answer"]["statements"] == []
     assert got["answer"]["meaningCheck"]["contradicted"] == 1 and got["answer"]["removedMeaning"] == 2
+    empty = run_case(rig, lambda body: verdicts((1, "supported", [])), reply(("Approved by the board.", [], [])))
+    assert empty["answer"]["state"] == "rejected" and empty["answer"]["meaningCheck"]["unsupported"] == 1      # `supported` with no support is not
 
 
-def test_nothing_checkable_makes_no_call_and_not_answerable_is_not_run(make, capfd):
+def test_every_statement_is_checked_and_not_answerable_with_nothing_to_judge_is_not_run(make, capfd):
     rig = make()
     got = run_case(rig, answer=reply((UNTAGGED, [], [])))
-    assert got["answer"]["meaningCheck"]["state"] == "not_needed" and not chats(rig, "check")
-    got = run_case(rig, answer={"answerable": False, "statements": [], "missing_parts": [], "missing": "No data."})
-    assert got["answer"]["state"] == "not_found" and got["answer"]["meaningCheck"]["state"] == "not_run" and not chats(rig, "check")
+    assert got["answer"]["meaningCheck"]["state"] == "done" and len(chats(rig, "check")) == 1
+    got = run_case(rig, answer={"answerable": False, "statements": [], "missing_parts": [], "missing": ""})
+    assert got["answer"]["state"] == "not_found" and got["answer"]["meaningCheck"]["state"] == "not_run" and len(chats(rig, "check")) == 1
     assert "ANSWER_CHECKED" in capfd.readouterr().err
 
 
 def test_a_key_the_provider_refuses_shuts_answers_before_any_call(make, capfd):
     rig = make()
     got = run_case(rig, script=[{}, {"status": 401}])
-    assert got["answer"]["meaningCheck"]["state"] == "failed" and [s["text"] for s in got["answer"]["statements"]] == [
-        UNTAGGED]
+    assert got["answer"]["meaningCheck"]["state"] == "failed" and got["answer"]["statements"] == []
+    assert got["answer"]["reason"] == "check_unavailable"
     count = len(rig.stub.requests)
     after = rig.ask(graph=False, op="00000000-0000-0000-0000-0000000000e6")
     assert after["answer"]["state"] == "failed" and len(rig.stub.requests) == count
@@ -475,7 +426,7 @@ def test_both_calls_are_booked_and_both_caps_bind(make, capfd):
     third = run_case(rig)
     err = capfd.readouterr().err
     assert third["answer"]["meaningCheck"]["state"] == "daily_cap_reached" and checked(err)["check_state"] == "daily_cap_reached"
-    assert [s["text"] for s in third["answer"]["statements"]] == [UNTAGGED]
+    assert third["answer"]["statements"] == [] and third["answer"]["reason"] == "check_unavailable"
     fourth = run_case(rig)
     assert fourth["answer"]["state"] == "refused" and fourth["answer"]["reason"] == "daily_cap_reached"
     assert "ANSWER_DAY_CAP_REACHED" in capfd.readouterr().err and len(rig.stub.requests) == 5
@@ -487,13 +438,13 @@ def test_a_check_with_no_time_left_makes_no_call(make):
     rig = make(timing=Timing(**TIMING, answer_total=2.0))
     got = run_case(rig)
     assert got["answer"]["meaningCheck"]["state"] == "no_time" and not chats(rig, "check")
-    assert [s["text"] for s in got["answer"]["statements"]] == [UNTAGGED]
+    assert got["answer"]["statements"] == [] and got["answer"]["reason"] == "check_unavailable"
 
 
 def test_the_check_and_the_answer_carry_only_the_jobs_extras_and_no_speech(make):
     rig = make(local=True)
     rig.stub.chat_fn = lambda body: reply(("Approved.", [], ["decision"]))
-    rig.ask()
+    rig.ask(graph=True)      # only a graph read can bring a speech line into the request (SPEC-326 Amendment 2)
     assert len(rig.stub.of("/chat/completions")) == 2
     for call in rig.stub.of("/chat/completions"):
         body = call["body"]

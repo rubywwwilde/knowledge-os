@@ -150,36 +150,17 @@ spend_cap_per_answer = 0.02
 spend_cap_per_day = 1.00
 
 [jobs.answer.request]
-reasoning = { effort = "low" }
-
-# The question's router (SPEC-106): a small, fast chat model that reads only the question and answers `graph` or `search`,
-# deciding whether the answer also reads the graph. It sends the question and nothing else (config check reports it as
-# "route_question sends only the question"). It has no caps of its own: its calls are booked under the answer's per-answer
-# and per-day caps. A cloud model needs the same rule as the answer's below (material text, transcripts and queries,
-# `sources = "all"`, the router's model named, this layer), and a `customer` instance refuses a cloud model; a local model on
-# loopback needs no rule. Without this section the graph is used only when a request asks for it. A model that reasons needs
-# its reasoning turned off in `request` (the child allows 16 tokens of reply, or 1,024 when `request` sets reasoning itself).
-[jobs.route_question]
-use = ["openrouter:deepseek/deepseek-v4.1-flash"]
-
-[jobs.route_question.request]
+# `reasoning_effort = "none"` switches reasoning off on every provider that reads this top-level key, OpenCode Go included. The OpenRouter
+# form `reasoning = { effort = "low" }` is ignored there: the model then reasons inside the answer's 1,200 output tokens, the answer is cut
+# at the length limit, and the statements are lost (T-399: 170 of 252 answers unusable, against 0 of 332 calls with "none"). The meaning
+# check sends this same request, so it is switched off too.
 reasoning_effort = "none"
 
-# ---- open-weight models on this Mac for the router and the reranker (SPEC-106) ----------------------------------
-# A local server (for example llama.cpp or vLLM) on loopback, declared `local`, serves each. Nothing leaves this Mac for them.
-# The router needs no rule; its `request` turns reasoning off in the server's own way. A local reranker is run by search
+# ---- an open-weight reranker on this Mac (SPEC-106) ----------------------------------
+# A local server (for example llama.cpp or vLLM) on loopback, declared `local`, serves it. Nothing leaves this Mac for it.
+# A local reranker is run by search
 # only with a rule that names `transcripts` to it (speech passages go to it); without that rule the job stays not run with
-# `transcripts_not_allowed`. Use these blocks in place of the cloud `route_question` and `rerank` jobs above.
-#
-# [providers.local_router]
-# protocol = "chat-completions"
-# locality = "local"
-# base_url = "http://127.0.0.1:9011/v1"
-#
-# [jobs.route_question]
-# use = ["local_router:your-open-weight-chat-model"]
-# [jobs.route_question.request]
-# chat_template_kwargs = { enable_thinking = false }
+# `transcripts_not_allowed`. Use this block in place of the cloud `rerank` job above. The graph is read only for an answer asked with `graph: true` (SPEC-326 Amendment 2); there is no router job.
 #
 # [providers.local_reranker]
 # protocol = "rerank"

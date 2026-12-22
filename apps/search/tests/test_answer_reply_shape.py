@@ -192,7 +192,7 @@ def test_a_hedged_call_whose_first_attempt_was_refused_and_whose_second_is_valid
     got = made.ask()["answer"]
     err = capfd.readouterr().err
     fields = written(err)
-    assert got["state"] == "answered" and len(stub.of("/chat/completions")) == 2 and fields["requests"] == "2"
+    assert got["state"] == "answered" and len(stub.writes()) == 2 and fields["requests"] == "2"
     assert fields["reply_error"] == "-" and shape_of(fields) == {
         "reply_answerable": "true", "reply_facts_listed": "0", "reply_cites": "1", "reply_statement_chars": str(len(reply["statements"][0]["text"])),
         "reply_missing_chars": "0"}

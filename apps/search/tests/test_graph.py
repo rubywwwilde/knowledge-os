@@ -57,7 +57,7 @@ def test_the_join_sends_current_facts_with_the_passage_that_holds_their_quote(wo
     # one step from the seeds: Timur Bekov (named), and the owner for the `assigned_to` relation the question's word "задачи" cues
     assert c["facts_stale_epoch"] == 1 and c["join_none"] == 1 and c["facts_no_source"] == 1 and c["facts_trashed"] == 1
     assert c["facts_not_allowed"] == 2 and c["facts_withheld"] == 1 and c["join_quote"] == 1 and c["facts_beyond_text"] == 1
-    assert c["facts_duplicate"] == 1 and c["facts_sent"] == 3 and c["depth"] == 1 and c["seeds_passage"] == 0
+    assert c["facts_duplicate"] == 1 and c["facts_sent"] == 4 and c["depth"] == 1
     terminals = ("facts_trashed", "facts_kind_other", "facts_no_source", "facts_not_allowed", "join_none", "facts_withheld",
                  "facts_duplicate", "facts_beyond_text", "facts_name_withheld", "facts_value_withheld", "facts_not_selected",
                  "facts_capped", "facts_sent")
@@ -82,17 +82,15 @@ def test_a_transcript_fact_is_sent_when_transcripts_may_go(world):
     assert out.counters["facts_withheld"] == 0 and any(f["assertion"] == world.keys["speech"] for f in out.facts)
 
 
-def test_seeds_are_the_named_objects_and_the_owner_for_the_cued_relations_only(world):
+def test_seeds_are_the_named_objects_then_the_passage_objects_and_the_owner_last(world):
     out, _ = read(world)
-    assert out.counters["seeds_named"] == 1 and out.owner_seed is True and out.counters["seeds_passage"] == 0
-    assert out.counters["depth"] == 1 and len(out.facts) <= 12 and len(out.passages) <= 6
+    c = out.counters
+    assert c["seeds_named"] == 1 and out.owner_seed is True and c["seeds_owner"] == 1
+    assert c["depth"] == 1 and len(out.facts) <= 12 and len(out.passages) <= 6
     none, _ = read(world, query="Что говорится про team?")
-    assert none.counters["seeds_named"] == 0 and none.owner_seed is False        # "team" is held by nine objects
-    assert (none.state, none.reason) == ("none_found", "no_seeds")
+    assert none.counters["seeds_named"] == 0 and none.counters["seeds_owner"] == 1        # "team" is held by nine objects
     nobody, _ = read(world, query="Какая погода?")
-    assert nobody.counters["seeds_named"] == 0 and nobody.owner_seed is False and nobody.reason == "no_seeds"
-    mine, _ = read(world, query="Какие у меня задачи?")
-    assert mine.owner_seed is True and mine.counters["seeds_named"] == 0
+    assert nobody.counters["seeds_named"] == 0 and nobody.counters["seeds_prefix"] == 0 and nobody.owner_seed is True
 
 
 def test_the_example_key_of_the_question_matches_the_alias():
@@ -403,13 +401,13 @@ def test_a_graph_state_that_is_not_used_carries_no_objects(tmp_path, index):
     assert allowed.state == "used" and allowed.objects[passages[0]["n"]]
 
 
-def test_the_owner_is_a_seed_only_when_it_is_among_the_seeds_used_and_a_cue_stands(tmp_path, index):
+def test_the_owner_is_the_last_seed_and_never_pushes_out_a_named_one(tmp_path, index):
     names = ["Kestrel", "Marlow", "Tundra", "Vellum", "Quorum", "Sable", "Pylon", "Ember"]
     reader, _ = small_world(tmp_path, index, [*names, "Dauren Alzhanov"], owner="Dauren Alzhanov")
     request = {"versions": "all", "filters": {}}
     eight = read_all(reader, OP, "Kestrel Marlow Tundra Vellum Quorum Sable Pylon Ember my tasks", [], index, request, False)
-    assert eight.counters["seeds_named"] == 8 and eight.owner_seed is False
-    seven = read_all(reader, OP, "Kestrel Marlow Tundra Vellum Quorum Sable Pylon my tasks", [], index, request, False)
+    assert eight.counters["seeds_named"] == 8 and eight.owner_seed is True          # the owner is always the last seed (B2)
+    seven = read_all(reader, OP, "Kestrel Marlow Tundra Vellum Quorum Sable Pylon", [], index, request, False)
     assert seven.counters["seeds_named"] == 7 and seven.owner_seed is True
 
 
@@ -752,7 +750,7 @@ def test_withheld_objects_are_skipped_before_the_cap_of_twelve(tmp_path, index):
     assert out.state == "used" and out.counters["facts_name_withheld"] == 1 and out.counters["objects_name_withheld"] == 1
     names = [o["name"] for o in out.objects[1]]
     assert len(names) == 12 and "Aigerim Sadykova" not in names                  # 13 candidates, one withheld: 12 listed
-    assert out.counters["seeds_passage"] == 0 and out.counters["seeds_named"] == 1
+    assert out.counters["seeds_named"] == 1
 
 
 def test_objects_name_withheld_is_counted_when_no_fact_is_sent(tmp_path, index):
@@ -928,3 +926,59 @@ def moment_world(tmp_path, index, *, kind="media", link=False, valid_from="Aiger
         g.value(task, "remark", "text", "budget", **more)
     g.close()
     return GraphReader(str(tmp_path / "graph"))
+
+
+# -- dates that disagree (SPEC-326 B5): a rival counts only if a fact of it could be shown ---------------------------------------------
+
+
+def due_dates(tmp_path, index, *, second_in_trash=False, second_epoch=1):
+    from graph_fixture import range_of
+    first, second = cid("rival-a" + str(tmp_path)), cid("rival-b" + str(tmp_path))
+    text = "Aigerim hands over the pilot report."
+    sp1 = add_note(index, first, [{"id": "d1", "anchor": "x-f1", "text": text}])
+    sp2 = add_note(index, second, [{"id": "d1", "anchor": "x-f1", "text": text}], in_trash=second_in_trash)
+    g = Fixture(tmp_path / "graph")
+    person = g.obj("Aigerim Omarova", aliases=("Aigerim",))
+    for content, spans, day, epoch in ((first, sp1, "2026-02-20", 1), (second, sp2, "2026-02-27", second_epoch)):
+        g.value(person, "due_date", "date", day, content=content, unit="fragment:1", byte_range=range_of(spans, "d1", text),
+                quote=text, epoch=epoch)
+    g.close()
+    return read_all(GraphReader(str(tmp_path / "graph")), OP, "Aigerim", [], index, {"versions": "all", "filters": {}}, False)
+
+
+def conflicts_of(out):
+    return [f for f in out.facts if "date_conflict" in f.get("marks", [])]
+
+
+def test_two_visible_dates_that_differ_are_a_conflict_with_both_values(tmp_path, index):
+    out = due_dates(tmp_path, index)
+    shown_conflicts = conflicts_of(out)
+    assert shown_conflicts and {alt["value"] for alt in shown_conflicts[0]["alternatives"]} == {"2026-02-20", "2026-02-27"}
+
+
+def test_a_date_of_a_note_that_is_not_shown_makes_no_conflict_and_is_not_listed(tmp_path, index):
+    out = due_dates(tmp_path, index, second_in_trash=True)
+    assert not conflicts_of(out)
+    assert "2026-02-27" not in json.dumps([f.get("alternatives") for f in out.facts])
+
+
+def test_a_date_of_an_earlier_epoch_of_a_note_is_no_rival(tmp_path, index):
+    out = due_dates(tmp_path, index, second_epoch=0)
+    assert not conflicts_of(out)
+
+
+# -- names that differ by one letter are not the same name; only a change of script is a transliteration (SPEC-326 B1) ----------------
+
+@pytest.mark.parametrize("name, asked", [("Анна", "Ана"), ("Ана", "Анна"), ("Anna", "Ana"), ("Ana", "Anna"),
+                                          ("Mary", "Mari"), ("Mari", "Mary"), ("Ella", "Ela"), ("Ela", "Ella"),
+                                          ("Билл", "Бил"), ("Бил", "Билл")])
+def test_names_one_letter_apart_in_one_script_seed_nothing(tmp_path, index, name, asked):
+    reader, _ = small_world(tmp_path, index, [name, "Dauren Alzhanov"], owner="Dauren Alzhanov")
+    out = read_all(reader, OP, f"Что делает {asked}?", [], index, {"versions": "all", "filters": {}}, False)
+    assert out.counters["seeds_named"] == 0
+
+
+def test_a_name_in_another_script_is_a_transliteration_match(tmp_path, index):
+    reader, _ = small_world(tmp_path, index, ["Erlan", "Dauren Alzhanov"], owner="Dauren Alzhanov")
+    out = read_all(reader, OP, "Что с Эрланом?", [], index, {"versions": "all", "filters": {}}, False)
+    assert out.counters["seeds_named"] == 1

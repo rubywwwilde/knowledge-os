@@ -147,7 +147,7 @@ def test_the_body_to_a_declared_recipient_names_its_model_and_has_no_provider_ta
 
 def test_the_passes_digest_of_the_run_fingerprint_is_unchanged():
     from kos_graph.harness import passes
-    assert passes.passes_digest() == "184c5e2c7c8622a86fda3e1bb3b2ac9382b8ebc2287f7cac64e259af1fac0f1e"
+    assert passes.passes_digest() == "900d919eac8e4d2a34e869c33862a1a1b384794198d9d0dcad1a8281e928203c"
 
 
 # AC-33 · the graph's broker on a recipient without the upstream pin -------------------------------------------------------

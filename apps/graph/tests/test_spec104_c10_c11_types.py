@@ -197,5 +197,5 @@ def test_39_the_versions_and_the_prompt_digest_do_not_change(env):
     assert outcome.draft["prompt_digest"] == PINNED_DIGEST and outcome.draft["extractor_version"] == PINNED_VERSIONS[1]
 
 
-PINNED_VERSIONS = ("2.12", "3.12", "3.12.8")
-PINNED_DIGEST = "16f1923a5ca0fddf41f2150eb44ad3af24ae4a8421dd2059879adc76e870e3f3"
+PINNED_VERSIONS = ("2.14", "3.14", "3.14.9")
+PINNED_DIGEST = "4264b270da55810c07a0c96153712188ebe4027227ed23f3ed11c69c1b3a7d54"

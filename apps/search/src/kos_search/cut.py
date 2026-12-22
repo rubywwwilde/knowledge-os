@@ -1,8 +1,9 @@
 """Cutting a note into units and cards (SPEC-063, "Cutting a note into units"). No model call, no network.
 
-A unit is an exact byte range of the note (`note_start`, `note_end`) of at most 2,000 characters. The cutting is deterministic:
-the same note bytes give the same units and the same unit IDs. A note whose reader refuses it, or that has no reader, is cut
-by its headings.
+A unit is an exact byte range of the note (`note_start`, `note_end`) whose `text` is at most `UNIT_BYTES` (2,000) UTF-8 bytes,
+so 8 units fit the answer's budget (`answer.PASSAGES_BYTES`) and each reaches the answer writer whole. The bound is on the text:
+a speech unit's range may be longer, as its note writes characters as `&#NN;`. The cutting is deterministic: the same note bytes
+give the same units and the same unit IDs. A note whose reader refuses it, or that has no reader, is cut by its headings.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import yaml
 from html import unescape
 
 from kos_search import readers, semantic
-from kos_search.semantic import BR, SourceContentMismatch, cell_text
+from kos_search.semantic import BR, UNIT_BYTES, SourceContentMismatch, cell_text, fit_end, soft_end
 from kos_search.textproc import normalize_term
 
 LIMIT = 2000
@@ -439,30 +440,37 @@ def decoding_for(kind: str | None) -> str:
     return "backslash"
 
 
-def pack(lines: list[Line], limit: int = LIMIT) -> list[tuple[int, int]]:
-    """Pieces of at most `limit` characters over a run of contiguous lines, as byte ranges. The cut falls on blank lines first,
-    then on line ends, and finally on a character boundary. A line holding only the pipeline's markup counts as a blank line."""
+def line_pieces(text: str, limit: int = UNIT_BYTES) -> list[tuple[int, int]]:
+    """Character ranges of one line of at most `limit` UTF-8 bytes each, cut where `semantic.soft_end` says."""
+    pieces, start = [], 0
+    while start < len(text):
+        stop = fit_end(text, start, len(text), limit)
+        if stop < len(text):
+            stop = soft_end(text, start, stop)
+        pieces.append((start, stop))
+        start = stop
+    return pieces
+
+
+def pack(lines: list[Line], limit: int = UNIT_BYTES) -> list[tuple[int, int]]:
+    """Pieces of at most `limit` bytes of the note over a run of contiguous lines, as byte ranges. The cut falls on blank lines
+    first, then on line ends, then inside a line where `semantic.soft_end` says, and finally on a character boundary. A line
+    holding only the pipeline's markup counts as a blank line. The bound is in bytes, the answer's own measure (`UNIT_BYTES`), so
+    a unit of any script reaches the answer writer whole; at one byte a character it is `LIMIT`."""
     if not lines:
         return []
-    chars = [len(line.t) for line in lines]
-    start_char = []
-    total = 0
-    for length in chars:
-        start_char.append(total)
-        total += length + 1
-    atoms: list[tuple[int, int, int, int]] = []   # (byte start, byte end, char start, char end)
+    atoms: list[tuple[int, int]] = []   # (byte start, byte end)
 
     def line_atoms(i: int, j: int) -> None:
         for k in range(i, j + 1):
-            if chars[k] <= limit:
-                atoms.append((lines[k].s, lines[k].e, start_char[k], start_char[k] + chars[k]))
+            if lines[k].e - lines[k].s <= limit:
+                atoms.append((lines[k].s, lines[k].e))
                 continue
             text = lines[k].t
             offset = lines[k].s
-            for a in range(0, len(text), limit):
-                b = min(len(text), a + limit)
+            for a, b in line_pieces(text, limit):
                 width = len(text[a:b].encode())
-                atoms.append((offset, offset + width, start_char[k] + a, start_char[k] + b))
+                atoms.append((offset, offset + width))
                 offset += width
 
     i = 0
@@ -474,20 +482,20 @@ def pack(lines: list[Line], limit: int = LIMIT) -> list[tuple[int, int]]:
         j = i
         while j + 1 < n and visible(lines[j + 1].t):
             j += 1
-        if start_char[j] + chars[j] - start_char[i] <= limit:
-            atoms.append((lines[i].s, lines[j].e, start_char[i], start_char[j] + chars[j]))
+        if lines[j].e - lines[i].s <= limit:
+            atoms.append((lines[i].s, lines[j].e))
         else:
             line_atoms(i, j)
         i = j + 1
     pieces: list[tuple[int, int]] = []
-    current: list[int] | None = None   # [byte start, byte end, char start, char end]
+    current: list[int] | None = None   # [byte start, byte end]
     for atom in atoms:
-        if current is not None and atom[3] - current[2] <= limit:
-            current[1], current[3] = atom[1], atom[3]
+        if current is not None and atom[1] - current[0] <= limit:
+            current[1] = atom[1]
             continue
         if current is not None:
             pieces.append((current[0], current[1]))
-        current = [atom[0], atom[1], atom[2], atom[3]]
+        current = [atom[0], atom[1]]
     if current is not None:
         pieces.append((current[0], current[1]))
     return pieces
@@ -870,7 +878,7 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
         start, stop = fragments[index]["source_start_byte"], fragments[index]["source_end_byte"]
         fragment_text = source[start:stop].decode()
         out, consumed = [], 0
-        cuts = list(semantic.split_fragment(fragment_text, LIMIT))
+        cuts = list(semantic.split_fragment(fragment_text, LIMIT, UNIT_BYTES))
         if speech and len(cuts) > 1:
             inside = [match.span() for match in ENTITY.finditer(fragment_text)]
             for k in range(len(cuts) - 1):
@@ -1225,7 +1233,6 @@ def office_units(raw: bytes, lines: list[Line], base: str, decoding: str, scope:
     units: list[Unit] = []
     counters: dict[str, int] = {}
     n = len(lines)
-    sizes = [len(line.t) for line in lines]
 
     def prefix() -> str:
         return ".".join(part for part in (base, f"{scope.kind}{scope.number}" if scope else "") if part)
@@ -1262,7 +1269,7 @@ def office_units(raw: bytes, lines: list[Line], base: str, decoding: str, scope:
             j = i + 2
             while j < n and lines[j].t.startswith("|"):
                 j += 1
-            table_units(raw, lines, i, j, prefix(), decoding, fill, units, sizes, kind, fences)
+            table_units(raw, lines, i, j, prefix(), decoding, fill, units, kind, fences)
             run = i = j
             continue
         i += 1
@@ -1270,13 +1277,13 @@ def office_units(raw: bytes, lines: list[Line], base: str, decoding: str, scope:
     return units
 
 
-def table_units(raw, lines, head, stop, key, decoding, fill, units, chars, kind=None, fences=NO_FENCES) -> None:
+def table_units(raw, lines, head, stop, key, decoding, fill, units, kind=None, fences=NO_FENCES) -> None:
     """Row blocks of one table: lines[head] and lines[head + 1] are the header and its rule, lines[head + 2:stop] the rows."""
     columns = header_columns(lines[head].t)
     rows = list(range(head + 2, stop))
 
-    def span(i: int, j: int) -> int:
-        return sum(chars[i:j + 1]) + (j - i)
+    def span(i: int, j: int) -> int:   # bytes of the note, the answer's measure (`UNIT_BYTES`)
+        return lines[j].e - lines[i].s
 
     def make(a: int, b: int, first: int | None, last: int | None, lead_in: str) -> None:
         name = ".".join(part for part in (key, f"c{columns}" if columns else "",
@@ -1296,7 +1303,7 @@ def table_units(raw, lines, head, stop, key, decoding, fill, units, chars, kind=
         count = 0
         while position + count < len(rows):
             candidate = rows[position + count]
-            if span(start_line, candidate) > LIMIT:
+            if span(start_line, candidate) > UNIT_BYTES:
                 break
             end_line = candidate
             count += 1
@@ -1566,20 +1573,20 @@ def cut_speech(raw: bytes, header: dict, body_start: int, meta: Meta) -> tuple[l
     i = 1
     while i <= count:
         j = i
-        size = len(texts[i - 1])
+        size = len(texts[i - 1].encode())   # bytes, the answer's measure (`UNIT_BYTES`)
         while j + 1 <= count:
             span = timeline[j + 1][1] - timeline[i][0]
-            if span > WINDOW_MS or size + 1 + len(texts[j]) > LIMIT:
+            if span > WINDOW_MS or size + 1 + len(texts[j].encode()) > UNIT_BYTES:
                 break
-            size += 1 + len(texts[j])
+            size += 1 + len(texts[j].encode())
             j += 1
         titles = [row["visible"].get("title") for row in topics if set(row["reached"]) & set(range(i, j + 1))]
         context = joined(meta.topic, *titles[:3])
         common = dict(family="speech", anchor=f"speech-s{i}", decoding="entities", start_ms=timeline[i][0],
                       end_ms=timeline[j][1], segment_first=i, segment_last=j, context=context)
-        if i == j and len(texts[i - 1]) > LIMIT:
+        if i == j and len(texts[i - 1].encode()) > UNIT_BYTES:
             text = texts[i - 1]
-            pieces = [(a, min(len(text), a + LIMIT)) for a in range(0, len(text), LIMIT)]
+            pieces = line_pieces(text)
             note_at, source_at = rows[i - 1][0], timeline[i][2]
             for unit_id, (a, b) in zip(ids_for(f"w{i}-{j}", len(pieces)), pieces):
                 wide, narrow = len(entity_encode(text[a:b]).encode()), len(text[a:b].encode())

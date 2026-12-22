@@ -38,8 +38,10 @@ export function OriginalFragment(props: {
           </For></>
       case "page":
       case "frame": {
-        const label = (preview.kind === "page" ? "Region on page " : "Frame ") + preview.number
-        return <><p>{label}</p><img data-citation={preview.kind} data-page={preview.number} alt={label}
+        const label = (preview.kind === "page" ? (preview.precision === "page" ? "Page " : "Region on page ") : "Frame ") + preview.number
+        return <><p>{label}</p>
+          {preview.precision === "page" && <p role="note">The exact place is not marked. The whole page is shown.</p>}
+          {preview.precision === "passage" && <p role="note">The statement does not single out one line, so the whole passage is marked.</p>}<img data-citation={preview.kind} data-page={preview.number} alt={label}
           style={{ "max-width": "100%", "max-height": "55vh", "object-fit": "contain" }}
           src={"data:image/png;base64," + preview.data}
           onError={() => finish(false, "preview_error")}
@@ -48,7 +50,9 @@ export function OriginalFragment(props: {
       case "paragraph":
       case "text":
         return <div style={{ "white-space": "pre-wrap", "overflow-wrap": "anywhere" }}>
-          {preview.kind === "paragraph" && <><p>Paragraph {preview.paragraph}</p><p>{preview.before}</p></>}
+          {preview.kind === "paragraph" && <><p>{preview.last ? "Paragraphs " + preview.paragraph + "–" + preview.last : "Paragraph " + preview.paragraph}</p>
+            {preview.precision === "passage" && <p role="note">The statement does not single out one line, so the whole passage is marked.</p>}
+            <p>{preview.before}</p></>}
           <mark data-citation={preview.kind} class="kos-original-mark"
             data-paragraph={preview.kind === "paragraph" ? preview.paragraph : undefined}>{preview.text}</mark>
           {preview.kind === "paragraph" && <p>{preview.after}</p>}

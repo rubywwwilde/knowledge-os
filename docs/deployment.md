@@ -121,6 +121,8 @@ rm -f "<DATA_DIR>/search/index.sqlite3" "<DATA_DIR>/search/index.sqlite3-wal" "<
 
 Deleting only the database keeps `answer_spend.sqlite3`, the answer's spend ledger of the day. Until `index.complete` is true, results may miss notes, as after any rebuild. Only the embedding is paid: measured on a small stand, about USD 0.0064 per 1,000 passages on DeepInfra at USD 0.01 per million tokens, more for longer passages or many cards; no ceiling is claimed. Count the passages with `index.units` of the `search` answer, and the real charge as the sum of `cost` on the fill's `PROVIDER_CALL job=embed purpose=fill` lines.
 
+**An update that changes how notes are cut empties the index.** The module records its cut version in the index. When it changes, the first start after the update empties the index and rebuilds it: every note is cut again and the whole corpus is embedded again, once. With a cloud `embed` job that costs embedding calls for every passage, priced as above. With a local model it costs time, at the rate given above. Until `index.complete` is true, results may miss notes. Cut version 15 is such an update: a passage now holds at most 2,000 bytes of text, so the short answer gets every passage whole.
+
 ### The graph run
 
 **Optional local schedule.** Leave `MEMORY_OS_GRAPH_INTERVAL_MINUTES` unset to keep scheduling off.

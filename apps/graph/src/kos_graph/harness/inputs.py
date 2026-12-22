@@ -385,11 +385,23 @@ def build_base(read, *, header: dict, registry: str, candidates: str, label_map:
                 label_map.total, known_cut, candidate_count)
 
 
+def compact(item: dict) -> dict:
+    """SPEC-326 A3: an item as the model is asked to write it: an optional field that holds its default (`modality` asserted, no `speaker`,
+    `aspect`, `doer_text`, `context_quote`, `reading`, `change` or `previous_as_written`) is left out."""
+    if not isinstance(item, dict):
+        return item
+    drop = {k for k in ("aspect", "speaker", "doer_text", "context_quote", "reading", "change", "previous_as_written")
+            if k in item and item[k] in (None, "", [], {})}
+    if item.get("modality") == "asserted":
+        drop.add("modality")
+    return {k: v for k, v in item.items() if k not in drop}
+
+
 def previous_file(items: list) -> bytes:
-    """`PREVIOUS.json` (layout `harness-passes-3`): one item on each line, no indentation."""
+    """`PREVIOUS.json` (layout `harness-passes-3`): one item on each line, no indentation, in the compact form."""
     if not items:
         return b'{"items": []}\n'
-    lines = [json.dumps(item, ensure_ascii=False, default=str) for item in items]
+    lines = [json.dumps(compact(item), ensure_ascii=False, default=str) for item in items]
     return ('{"items": [\n' + ",\n".join(lines) + "\n]}\n").encode("utf-8")
 
 

@@ -23,6 +23,7 @@ class A:
     entry: int = 0
     status: str = "current"
     extra: dict = field(default_factory=dict)
+    date_class: bool = False   # the relation's class holds dates (value kind `dates`): the loaders set it from the registry
 
 
 def lo(a: A) -> dt.date:
@@ -49,6 +50,20 @@ def known(a: A, day: dt.date) -> bool:
     return lo(a) <= day
 
 
+def unresolved(a: A) -> bool:
+    """A value whose validity is unknown (the mark `date_unresolved`: a date as written that names no single day, kept with no reference date to
+    read it against): a text in a relation whose class holds dates, with no validity at all. Any other assertion without validity fields, from
+    another writer or in another relation, competes as before. It holds at no day, so it never outranks a value that has one; alone it is the value, shown as written."""
+    return a.date_class and a.value[0] == "text" and a.vf is None and a.vt is None and a.kind == "holds_at"
+
+
+def pool(asr: list[A], day: dt.date) -> list[A]:
+    """The assertions known at `day`, less the unresolved ones whenever any has a day."""
+    now = [a for a in asr if known(a, day)]
+    dated = [a for a in now if not unresolved(a)]
+    return dated or now
+
+
 def anchor(a: A, day: dt.date) -> dt.date:
     return lo(a) if a.kind == "starts" else min(hi(a), day)
 
@@ -59,7 +74,7 @@ def order_key(a: A, day: dt.date) -> tuple:
 
 
 def winner(asr: list[A], day: dt.date) -> A | None:
-    candidates = [a for a in asr if known(a, day)]
+    candidates = pool(asr, day)
     return max(candidates, key=lambda a: order_key(a, day)) if candidates else None
 
 
@@ -77,14 +92,14 @@ def support(asr: list[A], day: dt.date, w: A | None = None) -> list[A]:
     w = w or winner(asr, day)
     if w is None:
         return []
-    known_now = [a for a in asr if known(a, day)]
+    known_now = pool(asr, day)
     others = [anchor(a, day) for a in known_now if a.value != w.value]
     floor = max(others) if others else None
     return [a for a in known_now if a.value == w.value and (floor is None or anchor(a, day) >= floor)]
 
 
 def contradicts(a: A, b: A) -> bool:
-    if a.value == b.value:
+    if a.value == b.value or unresolved(a) or unresolved(b):      # an unknown validity overlaps nothing it can be told from
         return False
     a0, a1 = span(a)
     b0, b1 = span(b)
