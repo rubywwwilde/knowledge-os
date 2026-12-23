@@ -144,9 +144,10 @@ export const AnswerStatement = Schema.Struct({
     description: "The kinds the writer tagged the statement with: decision, commitment, date, sum, assignee, attribution. The writer's own words, shown for the reader; no check depends on them."
   }),
   marks: Schema.Array(Schema.Literals([
-    "quote_not_verbatim", "number_not_in_cited", "year_inferred", "recited", "fact_dropped", "scope_passages_found"
+    "quote_not_verbatim", "number_not_in_cited", "year_inferred", "recited", "fact_dropped", "scope_passages_found",
+    "speaker_not_marked"
   ])).annotate({
-    description: "What code noticed and the meaning check judged: quote_not_verbatim (a quoted span is not in the cited passages), number_not_in_cited (a figure is not in them in this notation, or a year stands beside a day that no cited line puts together), year_inferred (see yearQualifier), recited (a passage was added to cites because a graph fact used by the statement or the checker's support named it), fact_dropped (a fact number was not sent or repeated), scope_passages_found (the statement says something is not given: it holds in the passages found, not beyond them)."
+    description: "What code noticed and the meaning check judged: quote_not_verbatim (a quoted span is not in the cited passages), number_not_in_cited (a figure is not in them in this notation, or a year stands beside a day that no cited line puts together), year_inferred (see yearQualifier), recited (a passage was added to cites because a graph fact used by the statement or the checker's support named it), fact_dropped (a fact number was not sent or repeated), scope_passages_found (the statement says something is not given: it holds in the passages found, not beyond them), speaker_not_marked (a cited passage is the transcript of a recording, which does not show who is speaking: a name given to a speaker may be inferred, so do not report it as established)."
   }),
   overflow: Schema.Boolean.annotate({
     description: "True for a statement past the eighth or past 1,200 characters of shown text. It is supported like the others; Web collapses it under 'more in the sources'."

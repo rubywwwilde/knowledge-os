@@ -386,7 +386,7 @@ const traceNumbers = new Set([
 ])
 const traceFlags = new Set(["absence", "missing_checked", "missing_withheld", "local_cancel", "body_complete", "dispatched", "selected", "sent_whole", "stale", "verified", "current"])
 const traceIds = new Set(["request_id", "attempt_id", "parent_attempt_id", "winner_id", "check_request_id", "check_attempt_id", "repair_of", "retry_of"])
-const traceMarks = new Set(["quote_not_verbatim", "number_not_in_cited", "year_inferred", "recited", "fact_dropped", "scope_passages_found"])
+const traceMarks = new Set(["quote_not_verbatim", "number_not_in_cited", "year_inferred", "recited", "fact_dropped", "scope_passages_found", "speaker_not_marked"])
 const traceUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 
 /**

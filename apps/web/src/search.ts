@@ -601,6 +601,11 @@ export const linksOf = (written: Written): number | undefined =>
 // The marks of one statement, plain text: through the graph, and checked against its source.
 export const joinedWords = "joined through the graph"
 export const checkedWords = "checked against the source"
+// SPEC-338: a cited passage is the transcript of a recording, which does not show who is speaking.
+export const transcriptWords = "checked against the transcript"
+export const speakerWords = "The transcript of a recording does not show who is speaking. A name given to a speaker may be a guess: listen to the place."
+export const speakerUnmarked = (written: Written): boolean =>
+  written.answer.statements.some((s) => s.marks?.includes("speaker_not_marked") === true)
 // SPEC-326 Amendment 2: the mark `number_not_in_cited` says only that a number was not matched in the cited passages (SPEC-325 B1.4
 // decides the mark, also for "3" against "03"); it never says that the number is absent or wrong. SPEC-330: it is also set when a year
 // stands beside a day that no cited line puts together. The server sets it again from the final citations, so it is shown beside `recited` too.
@@ -616,7 +621,7 @@ export const marksOf = (statement: Written["answer"]["statements"][number]): Rea
   ...(statement.check === "unavailable" ? [proofWords(statement.evidenceStatus)] : []),
   ...(statement.check === "unresolved" || statement.qualifier
     ? [statement.qualifier ? "Unresolved date · " + statement.qualifier.alternatives.join(" / ") : "Unresolved date"]
-    : statement.check === "supported" ? [checkedWords] : [])
+    : statement.check === "supported" ? [statement.marks?.includes("speaker_not_marked") ? transcriptWords : checkedWords] : [])
 ]
 
 // What a state of the answer says in the block, or undefined when it says nothing (and the Try again button, when it shows).

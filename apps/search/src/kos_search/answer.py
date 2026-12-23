@@ -1406,6 +1406,10 @@ class Answerer:
                                      cites_dropped=len(dropped))
             elif verdict == "supported":
                 shown["marks"].append("scope_passages_found")
+            if verdict == "supported" and any(passages[c - 1].get("kind") == "media" for c in shown["cites"]):
+                shown["marks"].append("speaker_not_marked")      # SPEC-338: set after the check's request was built; no model sees it
+                if writer:
+                    writer.event("ANSWER_MARKED", item["_ordinal"], importance=7, marks=",".join(shown["marks"]))
             event(item["_ordinal"], number, "statement", entry, verdict)
             if verdict == "supported":
                 result.append({**shown, "check": "supported"})

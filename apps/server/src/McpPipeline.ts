@@ -16,6 +16,7 @@
 // digests and sizes, never a path, a file name, note text or an error's message.
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import * as Queries from "@knowledge-os/lake/queries"
+import { describesRecording } from "@knowledge-os/lake/Speakers"
 import { Cause, Clock, Context, Effect, Layer, Schema, Semaphore } from "effect"
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import { randomUUID } from "node:crypto"
@@ -410,7 +411,9 @@ const readNoteDescription = "Read the Markdown note the pipeline made of a file'
   "(the content was processed again, or the file has a new version) the call is refused, and you start again from " +
   "offset 0. A note with final false may still change. Without a note the JSON says found false and why " +
   "(processing tells where the pipeline stands). In a note whose header says enrich_format_version 2, an item's at lists " +
-  "the byte ranges of its quotes in the source, and its anchors name the fragments that hold them. It changes nothing."
+  "the byte ranges of its quotes in the source, and its anchors name the fragments that hold them. It changes nothing. " +
+  "speakers \"not_marked\", on every page of the note of a described recording, says its transcript does not show who is speaking: " +
+  "a name given to a speaker may be inferred, so do not report it as established."
 
 const refused = (message: string) => new McpSchema.CallToolResult({ isError: true, content: [{ type: "text", text: message }] })
 
@@ -547,6 +550,7 @@ export const ReadNoteTool = Layer.effectDiscard(Effect.gen(function*() {
             ...(result.why === undefined ? {} : { why: result.why }),
             final: result.final,
             describe: stageOf(note.describe),
+            ...(describesRecording(note.markdown) ? { speakers: "not_marked" } : {}),
             page: { offset, bytes: end - offset, next }
           }),
           { type: "text" as const, text: bytes.subarray(offset, end).toString("utf8") }

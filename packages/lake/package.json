@@ -13,6 +13,7 @@
     "./MediaType": "./src/MediaType.ts",
     "./Schema": "./src/Schema.ts",
     "./DateBasis": "./src/DateBasis.ts",
+    "./Speakers": "./src/Speakers.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {

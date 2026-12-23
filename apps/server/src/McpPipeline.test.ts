@@ -839,6 +839,22 @@ describe("read_note", () => {
       )
     })), 60_000)
 
+  it.live("says on every page of a described recording's note that no speaker is marked, and on no other note (SPEC-338)", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const note = (header: string) => `---\n${header}\n---\n\n${"Spoken words. ".repeat(120)}\n`
+      const bodies: Record<string, string> = {
+        a: note("kind: media\nenrich_format_version: 2"), b: note("kind: media"), c: note("kind: pdf\nenrich_format_version: 2")
+      }
+      pipeline.note = (contentId) => Effect.succeed(noteRead(bodies[contentId.slice(7, 8)]!))
+      const h = yield* harness(pipeline)
+      const first = (yield* h.readNote({ contentId: idOf("a"), maxBytes: 1_024 })).json
+      assert.isNumber(first.page.next)
+      const second = (yield* h.readNote({ contentId: idOf("a"), maxBytes: 1_024, offset: first.page.next, noteContentId: first.note.contentId })).json
+      assert.deepStrictEqual([first.speakers, second.speakers], ["not_marked", "not_marked"])
+      for (const letter of ["b", "c"]) assert.notProperty((yield* h.readNote({ contentId: idOf(letter) })).json, "speakers")
+    })), 60_000)
+
   it.live("reads the note of a file's current version, an upload's included, and of an earlier version by its content ID", () =>
     live(Effect.gen(function*() {
       const pipeline = fake()

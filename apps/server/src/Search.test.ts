@@ -1407,7 +1407,7 @@ describe("the child's lines", () => {
   it("keeps the marks, the recitation and the per-item verdict lines of the meaning check and only their vocabulary (SPEC-325)", () => {
     const core = `${op} request_id=00000000-0000-4000-8000-000000000002 attempt_id=00000000-0000-4000-8000-000000000003 writer_round=1`
     const { kept, dropped } = relay(
-      `[search_trace][ANSWER_MARKED] ${core} candidate=1 marks=quote_not_verbatim,year_inferred,number_not_in_cited years_apart=2`,
+      `[search_trace][ANSWER_MARKED] ${core} candidate=1 marks=quote_not_verbatim,year_inferred,number_not_in_cited,speaker_not_marked years_apart=2`,
       `[search_trace][ANSWER_RECITED] ${core} candidate=1 via=support cites_added=1 cites_dropped=0`,
       `[search_trace][ANSWER_VERDICT] ${core} candidate=1 check_ordinal=1 item=statement verdict=supported reason_code=matches absence=false support_count=2 passages_in_view=5 check_state=done`,
       `[search_trace][ANSWER_VERDICT] ${core} candidate=0 check_ordinal=0 item=missing verdict=supported reason_code=missing_given absence=true support_count=0 passages_in_view=5 check_state=done`,

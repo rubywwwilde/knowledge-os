@@ -33,7 +33,7 @@ const passage = {
   range: { offset: 120, bytes: 480 }, fileIds: ["file-1"], kind: "pdf", topic: "A topic", context: "A topic", text: "the words",
   truncated: false, sentBytes: 9, sentWhole: true, origin: "search", objects: [object], author: null
 }
-const statement = { id: "s1", text: "A statement.", cites: [1], facts: [1], kinds: ["decision"], marks: [], overflow: false, check: "supported", links: null }
+const statement = { id: "s1", text: "A statement.", cites: [1], facts: [1], kinds: ["decision"], marks: ["speaker_not_marked"], overflow: false, check: "supported", links: null }
 const fact = {
   n: 1, subject: object, relation: "assigned_to", object: { objectId: "o-2", name: "agree the schedule", type: "task" }, value: null,
   valueKind: "object", validFrom: null, validTo: null, timeKind: "none", current: true, passage: 1, quote: "Dauren takes it.", assertion: "a-1",

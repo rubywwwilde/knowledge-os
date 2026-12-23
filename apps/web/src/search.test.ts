@@ -29,6 +29,7 @@ import {
   wrongLanguageWords,
   linksOf,
   marksOf,
+  speakerUnmarked,
   passageKey,
   readWritten,
   removedByCitations,
@@ -617,6 +618,14 @@ describe("the written answer", () => {
     const { origin: _o, ...bareFrom } = passage()
     assert.isTrue(Option.isNone(readWritten(written("answered", { passages: [bareFrom] }))))
     assert.isTrue(Option.isNone(readWritten(written("answered", { statements: [statement({ check: "unchecked" })] }))))
+  })
+
+  it("says \"checked against the transcript\" for a recording's mark, and warns once when any statement has it (SPEC-338)", () => {
+    const marked = statement({ check: "supported", marks: ["speaker_not_marked"] })
+    assert.deepStrictEqual(marksOf(marked as any), ["checked against the transcript"])
+    assert.deepStrictEqual(marksOf(statement({ check: "supported", marks: ["recited"] }) as any), ["checked against the source"])
+    assert.isTrue(speakerUnmarked(written("answered", { statements: [statement(), marked] })))
+    assert.isFalse(speakerUnmarked(written("answered", { statements: [statement()] })))
   })
 
   it("marks a statement joined through the graph and one checked against its source, in plain text (SPEC-105 AC-5)", () => {

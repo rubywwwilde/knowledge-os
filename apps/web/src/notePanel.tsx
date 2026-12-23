@@ -6,6 +6,7 @@
 // the note is shown, marks the passage or says why it can't (SPEC-066, section 5).
 import type { FileFacts } from "@knowledge-os/lake/queries"
 import * as Queries from "@knowledge-os/lake/queries"
+import { describesRecording, speakersWords } from "@knowledge-os/lake/Speakers"
 import { createEffect, createMemo, createResource, createSignal, type JSX, Match, onCleanup, Show, Switch } from "solid-js"
 import { live } from "./lake/live.ts"
 import { noteContents } from "./noteContents.ts"
@@ -228,6 +229,7 @@ function NoteOf(props: {
                 <Show when={navigation()} keyed>
                   {(rows) => <NoteNavigation rows={rows} root={() => section?.querySelector<HTMLElement>('[aria-label="Note"]') ?? undefined} />}
                 </Show>
+                <Show when={describesRecording(markdown())}><p class="kos-file-note">{speakersWords}</p></Show>
                 <div class="kos-file-show">
                   <Show when={contents()} keyed fallback={
                     <pre class="kos-file-text" aria-label="Note" tabindex="0">{cut().text}</pre>
