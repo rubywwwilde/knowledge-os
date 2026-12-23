@@ -19,7 +19,7 @@ describe("what to change", () => {
   it("names only controls and places that exist in the page", () => {
     const page = readFileSync(new URL("./workspaceHealth.tsx", import.meta.url), "utf8")
     const models = readFileSync(new URL("./modelsPage.tsx", import.meta.url), "utf8")
-    const buttons = new Set([...page.matchAll(/>([A-Z][A-Za-z ]+)<\/button>/gu)].map((match) => match[1]!.trim()))
+    const buttons = new Set([...page.matchAll(/>([A-Z][A-Za-z ]+)<\/[Bb]utton>/gu)].map((match) => match[1]!.trim()))
     assert.include([...buttons], "Retry now")
     for (const [code, words] of Object.entries(toChange)) {
       if (code.includes("_")) assert.notInclude(words, code, code)         // a sentence, never only the code

@@ -2,6 +2,7 @@ import { createSignal, For, onMount, Show } from "solid-js"
 import type { Health } from "./models.ts"
 import { api } from "./workspace.ts"
 import { pressAnswer, readOperationsAnswer, toChange, unreadLines, updateWords, vectorWords } from "./operationsWords.ts"
+import { Button } from "./ui/button.tsx"
 import "./workspaceHealth.css"
 
 const words = (code: string | null) => code?.replaceAll("_", " ") ?? ""
@@ -175,11 +176,11 @@ export function OperationsPanel(props: { readonly changed?: () => void | Promise
     </Show>
     <For each={Object.entries(data().services).filter(([, service]) => service.stopped)}>{([name, service]) =>
       <p role="alert">{name} stopped {(service.failures ?? 2) > 1 ? "after repeating failures" : "at its first failure"} ({words(service.code ?? null)}).
-        {" "}<button type="button" onClick={() => void post("/operations/resume", { service: name })}>Resume service</button></p>
+        {" "}<Button type="button" variant="outline" size="sm" class="ml-2" onClick={() => void post("/operations/resume", { service: name })}>Resume service</Button></p>
     }</For>
     <For each={data().groups.filter(retryable)}>{(group) =>
       <p>{group.count === null ? "The number of notes left is not known" : group.count === 0 ? "No note counted as waiting" : group.count} · {group.stage} · {words(group.reason)}{group.check ? " · " + words(group.check) : ""} · {words(group.class)} <Show when={group.startsUsed !== null}> · starts {group.startsUsed}<Show when={group.startsLimit}>{(limit) => <> of {limit()}</>}</Show></Show>
-        {" "}<button type="button" onClick={() => void post("/operations/retry", { stage: group.stage, reason: group.reason })}>Retry now</button>
+        {" "}<Button type="button" variant="outline" size="sm" class="ml-2" onClick={() => void post("/operations/retry", { stage: group.stage, reason: group.reason })}>Retry now</Button>
         <Show when={changeWords(group)}>{(text) => <span class="kos-hint"> · {text()}</span>}</Show></p>
     }</For>
     <p><a href={api("/operations/diagnostics")} download="diagnostics.json">Save diagnostics</a></p>
