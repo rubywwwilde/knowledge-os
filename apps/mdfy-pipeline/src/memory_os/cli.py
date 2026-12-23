@@ -70,8 +70,8 @@ def _instance_lock(instance: Path) -> int:
 def _watch_host(stop) -> None:
     """With `MEMORY_OS_EXIT_WITH_HOST=1`, end the service when its stdin closes, as the host's death closes it.
 
-    The host keeps a pipe on this stdin, never writes to it and never closes it while it lives; the end of that pipe is the
-    same request to stop as SIGTERM. Without the variable nothing is read, so a run from a terminal is not affected.
+    The host keeps a pipe on this stdin, never writes to it and never closes it while it lives; the end of that pipe ends the
+    service like SIGTERM, but is not a request: the start in hand stays counted. Without the variable nothing is read, so a run from a terminal is not affected.
     """
     if os.environ.get("MEMORY_OS_EXIT_WITH_HOST") != "1":
         return
@@ -116,8 +116,20 @@ def serve(instance: Path, port: int, operation: str, *, hooks: DoorHooks | None 
     logger.info("[IMP:9][serve][INSTANCE_LOCKED] operation=%s", operation)
     previous_signals = {}
 
+    asked = False
+    asked_event = threading.Event()
+
     def request_stop(_signal, _frame):
-        # A signal can interrupt the main thread at any time, including while it owns a lock.
+        # A signal can interrupt the main thread at any time, including while it owns a lock. Only SIGINT and SIGTERM are a request:
+        # the host sends SIGTERM to the worker's group before its own end closes the pipe, so an orderly stop is always asked first.
+        nonlocal stop_requested, asked
+        stop_requested = True
+        asked = True
+        asked_event.set()
+
+    def host_gone(_signal, _frame):
+        # The host's death closes the pipe without a signal. The service ends, but the start in hand stays counted: a unit that
+        # brings the host down must not be given back for ever (SPEC-324, Amendment 1, rule 7).
         nonlocal stop_requested
         stop_requested = True
 
@@ -127,7 +139,7 @@ def serve(instance: Path, port: int, operation: str, *, hooks: DoorHooks | None 
     try:
         for signum in (signal.SIGINT, signal.SIGTERM):
             previous_signals[signum] = signal.signal(signum, request_stop)
-        _watch_host(request_stop)
+        _watch_host(host_gone)
         if not (instance / DATABASE_NAME).is_file() and any(instance.iterdir()):
             raise StartupRefused(2, "invalid_instance")
         try:
@@ -152,15 +164,27 @@ def serve(instance: Path, port: int, operation: str, *, hooks: DoorHooks | None 
                                   "pid": os.getpid(), "contract": CONTRACT}), flush=True)
                 while not stopping() and not door.aborted:
                     server.handle_request()
-                if not door.aborted:
+                if not door.aborted and asked:
                     # Recorded before the drain, so that a kill after the grace cannot turn it into an attempt.
                     door.request_stop()
             finally:
                 stop_requested = True
                 logger.info("[IMP:8][serve][STOPPING] operation=%s", operation)
+                closed = threading.Event()
+                if not asked and not door.aborted:
+                    # The pipe closed first and a SIGTERM may still come during the drain: that order is a request too (C1). A thread
+                    # records it, never the signal handler, which may have interrupted the owner of a lock.
+                    def late() -> None:
+                        if asked_event.wait() and not closed.is_set():
+                            try:
+                                door.request_stop()
+                            except Exception:   # noqa: BLE001  the store may be closed already: the drain was over
+                                pass
+                    threading.Thread(target=late, name="late-stop", daemon=True).start()
                 door.stop()
                 server.drain()
                 door.close()
+                closed.set()
     finally:
         for signum, handler in previous_signals.items():
             signal.signal(signum, handler)

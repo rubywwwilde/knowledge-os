@@ -15,6 +15,20 @@ export interface StepExtras {
   readonly envNames?: ReadonlyArray<string> | undefined
 }
 
+/**
+ * SPEC-327 B1: the one setting that forbids every cloud recipient. It is read from the process environment by the models loader,
+ * which refuses a value other than `1`, so it is passed as typed (an empty or wrong value included) to every child that loads
+ * the models file, and to none that does not.
+ */
+export const localModelsOnlyName = "KOS_LOCAL_MODELS_ONLY"
+/** The value for the children: as typed when the server was given one, else `1` for an installed profile (`KWIZ_PROFILE`), else none. */
+export const localModelsOnlyOf = (source: NodeJS.ProcessEnv): string | undefined =>
+  source[localModelsOnlyName] ?? (source["KWIZ_PROFILE"] ? "1" : undefined)
+export const takeLocalModelsOnly = (source: NodeJS.ProcessEnv, env: Record<string, string | undefined>) => {
+  const value = localModelsOnlyOf(source)
+  if (value !== undefined) env[localModelsOnlyName] = value
+}
+
 const baseNames = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"]
 const installNames = [
   "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
@@ -60,13 +74,14 @@ export function stepEnvironment(
   if (step === "config_check" || step === "serve") {
     if (extras.configPath !== undefined) env.KOS_MODELS_CONFIG = extras.configPath
     for (const name of Object.keys(source)) if (isPipelineSetting(name)) take(name)
+    takeLocalModelsOnly(source, env)
   }
   if (step === "serve") {
     if (extras.doorToken !== undefined) env.MEMORY_OS_DOOR_TOKEN = extras.doorToken
     take("HF_HUB_CACHE")
-    // SPEC-324: the retry settings the worker reads, and the Docker client's configuration folder: its current context is
+    // SPEC-324: the retry settings the worker reads, how long a description waits for its pictures (SPEC-327), and the Docker client's configuration folder: its current context is
     // how the worker finds the container runtime, so a private folder reaches the worker's own checks unchanged.
-    for (const name of ["KWIZ_RETRY_FIRST_MS", "KWIZ_RETRY_SECOND_MS", "KWIZ_DEPENDENCY_RECHECK_MS", "DOCKER_CONFIG"]) take(name)
+    for (const name of ["KWIZ_RETRY_FIRST_MS", "KWIZ_RETRY_SECOND_MS", "KWIZ_DEPENDENCY_RECHECK_MS", "KWIZ_PICTURES_WAIT_MS", "DOCKER_CONFIG"]) take(name)
     // The update pause marker: the profile refuses any `MEMORY_OS_*` name in the server's own environment, so the server derives the
     // worker's variable from the updater state folder it was given (`KWIZ_UPDATER_STATE`).
     const updaterState = source.KWIZ_UPDATER_STATE
@@ -105,5 +120,6 @@ export function graphEnvironment(
   env.PYTHONDONTWRITEBYTECODE = "1"
   env.PYTHONPATH = extras.pythonPath
   env.KOS_MODELS_CONFIG = extras.configPath
+  takeLocalModelsOnly(source, env)
   return { env, names: Object.keys(env).sort() }
 }

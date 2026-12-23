@@ -351,10 +351,12 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       finish(result) {
         if (finished) return
         finished = true
-        if (!result.ok && result.waiting && request.kind === "watch") {
+        if (!result.ok && result.waiting) {
           // Release only the observation slot. Nothing is reported as a
           // terminal outcome, so a later reconciliation can verify it again.
           trace("OBSERVATION_HELD", { operationId, digest, request, baseline }, { epoch: result.epoch, reason: result.reason })
+          // Who asked for a restart is told that it was taken and that its result comes later; a watch has nobody to tell.
+          if (request.kind !== "watch") complete(result)
           return
         }
         // A failure that is only the host's loss of sight (a transport failure, a passed limit) leaves the version

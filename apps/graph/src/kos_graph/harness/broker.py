@@ -74,6 +74,11 @@ CONTEXT_REFUSAL = "context_length_exceeded"     # R6: what the pinned adapter ma
 CONTEXT_WORDS = ("context_length_exceeded", "context length", "context window", "context_length")
 PROVIDERS = {"wafer", "deepinfra"}
 MAX_IO_SECONDS = 45
+# SPEC-327 B0: the wait for the next byte from a local recipient (loopback, `free`) once the connection is made, the same number as the
+# pipeline's broker (a test compares them). Not a setting; connecting keeps MAX_IO_SECONDS.
+LOCAL_WAIT_SECONDS = 285
+LOCAL_PASS_CEILING_SECONDS = 1800
+CLOUD_PASS_CEILING_SECONDS = 720
 CUT_RETRY_TEMPERATURE = 100         # SPEC-104 C12.2: B's sampling (hundredths), for the one request that asks a cut reply again
 CUT_RETRY_TOP_P = 95
 CUT_RETRIES = 1                     # per pass: the first cut is asked again, the next one stops the pass
@@ -561,11 +566,29 @@ class DeadlineExpired(RuntimeError):
     pass
 
 
-def _remaining(deadline):
+class UpstreamSilent(TimeoutError):
+    """A local recipient let its wait pass without a byte, after the connection was made (SPEC-327 B0)."""
+
+
+def _remaining(deadline, limit=None):
     amount = deadline - time.monotonic()
     if amount <= 0:
         raise DeadlineExpired("timeout")
-    return min(MAX_IO_SECONDS, amount)
+    return min(MAX_IO_SECONDS if limit is None else limit, amount)
+
+
+def _silent(deadline):
+    """Whether a timeout of a local wait was the model's silence: the wait passed in full. Near the end of a pass the wait is shortened to the time
+    left, and running out of that is the pass's own end, never a latched `upstream_silent`."""
+    return deadline - time.monotonic() > 1.0
+
+
+def _arm(connection, deadline):
+    """Give the connected socket of a local recipient the long wait, never past the end of the pass."""
+    try:
+        connection.sock.settimeout(_remaining(deadline, LOCAL_WAIT_SECONDS))
+    except AttributeError:
+        pass
 
 
 def _request(call):
@@ -576,6 +599,7 @@ def _request(call):
     # host (SPEC-064 seventh amendment); the container's own 127.0.0.1 is not the Mac's.
     host = DOCKER_HOST_NAME if recipient.get("free") else recipient["host"]
     connection = cls(host, recipient["port"], timeout=_remaining(deadline))
+    local = False
     headers = {
         "Authorization": "Bearer " + key,
         "Content-Type": "application/json",
@@ -603,8 +627,11 @@ def _request(call):
                 call.skipped = True
                 raise ConnectionAbortedError
             call.budget.sending += 1
+        local = recipient.get("free") is True
         try:
             _remaining(deadline)
+            if local:
+                _arm(connection, deadline)
             if (trace := getattr(call, "trace", None)) is not None:
                 trace.dispatch(call)
             connection.request("POST", recipient["path"], raw, headers)
@@ -614,8 +641,10 @@ def _request(call):
                 if call.budget.closed and not call.budget.sending:
                     _record("closed")
         return connection, connection.getresponse()
-    except BaseException:
+    except BaseException as error:
         connection.close()
+        if local and isinstance(error, TimeoutError) and not isinstance(error, UpstreamSilent) and not call.skipped and _silent(deadline):
+            raise UpstreamSilent from None
         raise
 
 
@@ -862,6 +891,7 @@ class Call:
             self.skipped = True
             raise
         self.status = response.status
+        self.connection = connection
         if self.trace and self.status != 200:
             self.trace.finish("refused" if 400 <= self.status < 500 else "failed", "http_status")
         return connection, response
@@ -1192,6 +1222,12 @@ class Handler(BaseHTTPRequestHandler):
         except DeadlineExpired:
             self.trace.finish("timeout", "timeout")
             return self._reply(408, "timeout", record=False)
+        except UpstreamSilent:
+            # SPEC-327 B0: the first silent request ends the pass. It is latched like a refusal: no later request is forwarded.
+            self.server.latch_once((504, "upstream_silent", "-"))
+            self.trace.finish("timeout", "timeout")
+            _record("denied", reason="upstream_silent", status=504, permanent=True)
+            return self._reply(504, "upstream_silent", record=False)
         except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
             if isinstance(error, TimeoutError):
                 self.trace.finish("timeout", "timeout")
@@ -1219,7 +1255,10 @@ class Handler(BaseHTTPRequestHandler):
         call.delivered = "ok" if ok else "closed"
         if not ok:
             self.trace.finish("cancelled", "worker_closed")
-        if failure is not None:
+        if isinstance(failure, UpstreamSilent):
+            self.server.latch_once((504, "upstream_silent", "-"))
+            _record("denied", reason="upstream_silent", status=504, permanent=True)
+        elif failure is not None:
             if str(failure) == "provider":
                 _record("denied", reason="provider", status=502)
             # a stream past MAX_STREAM has its own reason, so that the log tells it from a broken stream (F12)
@@ -1286,7 +1325,7 @@ class Handler(BaseHTTPRequestHandler):
     def _latched(self):
         """A request after a latched refusal: refused as the latch says, before its reservation, with its own `denied` row."""
         status, reason, cause = self.server.latched()
-        _record("denied", reason=reason, status={"provider_refused": 403, "key_refused": 401}.get(reason, 429), permanent=True, cause=cause)
+        _record("denied", reason=reason, status={"provider_refused": 403, "key_refused": 401, "upstream_silent": 504}.get(reason, 429), permanent=True, cause=cause)
         return self._reply(status, reason, record=False, kind="authentication_error" if reason == "key_refused" else "api_error")
 
     def _refusal(self, call, response):
@@ -1333,7 +1372,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             while total <= bound:
                 _remaining(call.deadline)
-                line = response.readline(min(65537, bound + 1 - total))
+                if local and getattr(call, "connection", None) is not None:
+                    _arm(call.connection, call.deadline)
+                try:
+                    line = response.readline(min(65537, bound + 1 - total))
+                except TimeoutError:
+                    if local and _silent(call.deadline):
+                        raise UpstreamSilent from None
+                    raise
                 if not line:
                     break
                 total += len(line)
@@ -1479,9 +1525,9 @@ def _bootstrap(argv):
         raise RuntimeError("input")
     if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,512}", key):
         raise RuntimeError("key")
-    if type(seconds) not in (int, float) or not 0 < seconds <= 720:
-        raise RuntimeError("timeout")
     recipient = _recipient(control.get("recipient"))
+    if type(seconds) not in (int, float) or not 0 < seconds <= (LOCAL_PASS_CEILING_SECONDS if recipient["free"] else CLOUD_PASS_CEILING_SECONDS):
+        raise RuntimeError("timeout")
     session = control.get("session")
     if not isinstance(session, str) or not SESSION_FORM.fullmatch(session):
         raise RuntimeError("input")

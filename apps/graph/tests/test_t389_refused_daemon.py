@@ -15,7 +15,7 @@ REFUSAL = "cannot connect to the Docker daemon. Is 'docker daemon' running on th
 FAKE = r'''#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_LOG"
 case "$1" in
-  version) exit 0 ;;
+  version) echo 27.0.0; exit 0 ;;
   rm) exit 0 ;;
 esac
 n=$(cat "$FAKE_COUNT" 2>/dev/null || echo 0)

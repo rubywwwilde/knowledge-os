@@ -25,7 +25,7 @@ from kos_graph.harness.sampling import Sampling
 
 INFRASTRUCTURE = runner_mod.INFRASTRUCTURE + ("harness_budget", "harness_key_refused")     # reasons that end the note run and start no further one (a key is the command's, m1.3)
 HOST_PIPE_ENV = "KOS_GRAPH_HOST_PIPE"             # SPEC-096 amendment (m), m2.6: `1` when the server keeps this process's standard input open as a pipe
-UPSTREAM = ("harness_upstream", "harness_provider")
+UPSTREAM = ("harness_upstream", "harness_provider", "harness_upstream_silent")
 _PROCESS_START = []
 
 
@@ -247,7 +247,7 @@ class HarnessRoute:
             review = kept is not None
             try:
                 result, record, call, passed = self._one_pass(params, run, task, number, kept, review, budget,
-                                                              min(pins.PASS_SECONDS, left), left, carried, term)
+                                                              pins.pass_seconds(bool((self.setup.recipient or {}).get("free")), left), left, carried, term)
             except runner_mod.InfraError as error:           # no Docker, or a sandbox that cannot be set up, in this pass: the earlier passes still count
                 if self.cancel_requested:
                     self.end()
@@ -280,6 +280,9 @@ class HarnessRoute:
                 raise error
             if record.outcome == "described":
                 kept = passed
+            if result.reason == "harness_upstream_silent":   # SPEC-327 B0: no further pass; an earlier kept pass is published, else the note is unavailable
+                stop = "upstream_silent"
+                break
             if result.reason == "harness_input_limit":       # a review file past its bound ends the note's passes: the same kept answer would fail again
                 break
             if result.reason in ("harness_broker_unavailable", "harness_cancelled"):   # the worker's place is gone: no further pass or note run

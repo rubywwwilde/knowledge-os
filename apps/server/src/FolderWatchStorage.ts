@@ -2,6 +2,7 @@
 // Check the whole root before opening a watch and again before listing. Only a
 // confirmed conflict at startup skips a watch until the next restart.
 import { Config, Crypto, Effect, Path } from "effect"
+import { readFileSync } from "node:fs"
 import * as fs from "node:fs/promises"
 import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
@@ -9,6 +10,22 @@ import { isInside, overlaps } from "./Inside.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 import { attempt, Unreadable } from "./Unreadable.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
+
+// SPEC-329: the folders of the updater's own store handling are never watched: the folder of the copies, its state folder and the
+// stores it keeps: every one that `stores.json` names, not only the one before, except the one in use. Read by name, never created.
+const updaterFolders = (state: string): ReadonlyArray<string> => {
+  if (!state) return []
+  const read = (name: string): Record<string, unknown> | undefined => {
+    try { return JSON.parse(readFileSync(state + "/" + name, "utf8")) as Record<string, unknown> } catch { return undefined }
+  }
+  const setup = read("setup.json")
+  const pointer = read("generation.json") as { roots?: Record<string, unknown>; previous?: { roots?: Record<string, unknown> } | null } | undefined
+  const strings = (value: Record<string, unknown> | undefined) => Object.values(value ?? {}).filter((item): item is string => typeof item === "string")
+  const known = (read("stores.json") as { stores?: ReadonlyArray<{ roots?: Record<string, unknown> }> } | undefined)?.stores
+  const inUse = new Set(strings(pointer?.roots))
+  const kept = (Array.isArray(known) ? known : []).flatMap((store) => strings(store?.roots)).filter((root) => !inUse.has(root))
+  return [state, ...(typeof setup?.backups === "string" ? [setup.backups] : []), ...strings(pointer?.previous?.roots ?? undefined), ...new Set(kept)]
+}
 
 // One policy for admission, resumption, native watch setup and each scan.
 export const storageConflict = Effect.fnUntraced(function*(root: string, mode: "admission" | "automatic") {
@@ -30,6 +47,9 @@ export const storageConflict = Effect.fnUntraced(function*(root: string, mode: "
   // As in GraphRun, a relative setting cannot designate a graph store.
   if ((graph === "" || path.isAbsolute(graph)) && (yield* overlaps(root, graphStore))) return "graph_overlap" as const
   if (mode === "automatic" && (yield* holdsData)) return "data_overlap" as const
+  for (const other of updaterFolders(yield* Config.String("KWIZ_UPDATER_STATE").pipe(Config.withDefault("")))) {
+    if (yield* overlaps(root, other)) return "backup_overlap" as const
+  }
   for (const other of (yield* CurrentWorkspace).apart) {
     if (yield* overlaps(root, other)) return "workspace_overlap" as const
   }

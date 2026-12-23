@@ -65,7 +65,11 @@ def request(endpoint, timeout=30, **extra):
     (completion("content_filter"), {"error": "model_refused"}),
     (completion("tool_calls"), {"error": "model_refused"}),
     (completion("stop", refusal="no"), {"error": "model_refused"}),
-    ((503, {"error": "busy"}), {"error": "model_refused"}),
+    ((503, {"error": "busy"}), {"error": "model_unavailable"}),     # SPEC-327 B2: an outage is not a refusal
+    ((500, {"error": "failing"}), {"error": "model_unavailable"}),
+    ((429, {"error": "slow down"}), {"error": "model_unavailable"}),
+    ((400, {"error": "bad request"}), {"error": "model_refused"}),
+    ((404, {"error": "no such model"}), {"error": "model_refused"}),
 ])
 def test_the_reply_is_mapped_to_a_stable_code(reply, expected):
     with stub(reply) as endpoint:
@@ -106,6 +110,9 @@ def test_a_complete_answer_survives_a_1_ms_timer_in_300_of_300_calls():
 
 def test_a_stable_error_result_is_also_written_with_status_0():
     with stub((503, {})) as endpoint:
+        done = child(endpoint)
+    assert done.returncode == 0 and json.loads(done.stdout) == {"error": "model_unavailable"}
+    with stub((400, {})) as endpoint:
         done = child(endpoint)
     assert done.returncode == 0 and json.loads(done.stdout) == {"error": "model_refused"}
 

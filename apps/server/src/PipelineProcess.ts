@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { Schema } from "effect"
-import { checkOutputLimit, decodeModelConfigCheck, type ExtractGraphJob, type ModelsCheck } from "./ModelConfigCheck.ts"
+import { checkOutputLimit, type ConfigRefusal, decodeModelConfigCheck, decodeRefusals, type ExtractGraphJob, type ModelsCheck } from "./ModelConfigCheck.ts"
 import { stepEnvironment, type Step, type StepExtras } from "./PipelineEnvironment.ts"
 import { conversionRestartPrefix } from "./PipelineView.ts"
 import type { Conversion } from "./KwizConversion.ts"
@@ -69,6 +69,8 @@ const calendarFields = new Set(["operation_id", "sha256", "reader", "events", "o
 const counters = new Set([
   // SPEC-324: scheduled retries and held units.
   "used", "delay_s", "recheck_s", "in_seconds", "held", "roles", "reported",
+  // SPEC-327 B2: a later reading of pictures, by its number, and how many were unread before it.
+  "reading", "unread_before", "gained", "lost",
   "local_lines", "scan_lines", "paired", "paired_local", "paired_scan", "retained", "alignment_limited",
   "events",
   "call", "window", "candidates", "sections", "total_sections", "source_characters", "stream_start", "stream_end", "assets", "chunks",
@@ -169,6 +171,8 @@ const counters = new Set([
   "names", "name_quotes",
   // The description's spend cap (SPEC-095 amendment of 2026-12-09): whether a permanent budget refusal ended the pass.
   "budget_permanent", "map_refused",
+  // The setting that forbids every cloud recipient (SPEC-327 B1): 1 when it was in force; the count only.
+  "local_only",
   // The guard on a large body, the process's peak memory and the language remark (SPEC-095 part I): counts only.
   "parse_skipped", "peak_rss_mib", "language_remark",
   // The Granite reading of scans and pictures (SPEC-115): counts only, never a word of a page.
@@ -178,7 +182,7 @@ const counters = new Set([
   // A picture's frame read at a lower OCR scale (SPEC-118): how far the largest side of those frames reached, in pixels.
   "largest_side_px"
 ])
-const codes = new Set(["last_reason", "dependency", "harness_phase", "changed", "address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient", "hint", "map",
+const codes = new Set(["last_reason", "old_check", "dependency", "harness_phase", "changed", "address", "error_class", "kind", "outcome", "reader", "reason", "route", "stage", "step", "worker", "phase", "check", "field", "rule", "child_end", "transport_error", "language", "cause", "block_type", "mode", "role", "recipient", "hint", "map",
   // The guard's reason and the two languages of the check (SPEC-095 part I): codes only.
   "parse_skip", "source_language", "description_language",
   // Where the summary's found quotes are (SPEC-113): text, name or none.
@@ -207,9 +211,12 @@ const codes = new Set(["last_reason", "dependency", "harness_phase", "changed", 
   // What a re-check made of a refusal (SPEC-081 amendment 6): none, confirmed, overturned or failed.
   "recheck"
 ])
-const flags = new Set(["permanent", "long_source", "output_capped", "lead_output_capped", "final", "more", "recovering", "page_configured", "text_configured", "describe_due", "text_hint", "promoted", "recovered", "voiced", "key_sent", "released"])
+const flags = new Set(["permanent", "long_source", "output_capped", "lead_output_capped", "final", "more", "recovering", "page_configured", "text_configured", "describe_due", "text_hint", "promoted", "recovered", "voiced", "key_sent", "released", "counted"])
 // Keys of the five formats whose values have a form of their own (SPEC-022): each is matched in full.
 const keyForms: Readonly<Record<string, RegExp>> = {
+  // The dependencies of the worker's register (SPEC-324, Amendment 1, C1): a closed form, because a model endpoint's name carries its job's
+  // name and is longer than the limit of a code. Another name is still relayed by the rule of a code.
+  dependency: /^(?:container_runtime|docling_runtime|speech_weights|model_endpoint_(?:harness_generate|harness_review|extract_graph|read_pages))$/,
   declared_matches: /^(?:0|1|none)$/,
   encoding: /^(?:utf-8|utf-8-bom|utf-16-le|utf-16-be|windows-1251|windows-1252)$/,
   media_type: /^(?:[a-z0-9][a-z0-9.+-]{0,60}\/[a-z0-9][a-z0-9.+-]{0,60}|other)$/,
@@ -308,7 +315,7 @@ const providerReasons = new Set([
   "model_refused", "model_not_configured", "model_budget", "source_not_authorized", "page_not_authorized",
   "visual_unit_not_authorized", "model_request_invalid", "model_timeout", "model_answer_truncated",
   "egress_not_allowed", "model_abstained", "native_text_repeated", "model_output_limit", "invalid_page_answer",
-  "model_answer_invalid", "model_unreachable", "model_response_limit", "receipt_missing", "receipt_invalid"
+  "model_answer_invalid", "model_unreachable", "model_unavailable", "model_response_limit", "receipt_missing", "receipt_invalid"
 ])
 const providerFields: Readonly<Record<string, RegExp>> = {
   request_id: providerId,
@@ -877,17 +884,31 @@ export function runSetupGraph(input: string): string {
   })
 }
 
-// Isolated rendering for an already validated citation. Use the installed interpreter,
-// a fixed module path and the caller's cancellation signal. Return no raw worker error.
-export function runCitationPreview(request: object, bytes: Buffer, path: string | undefined, signal: AbortSignal) {
+// Isolated rendering for an already validated citation (SPEC-328, B1). The request alone is on the worker's standard input; the
+// original is the verified descriptor, given as number 3 and read-only, so what was hashed is what is read. A clip needs more time
+// than a page, a picture or a paragraph. The caller's cancellation signal ends the worker with SIGTERM, and the worker ends ffmpeg.
+export const citationSeconds = { media: 25, other: 8 } as const
+export function runCitationPreview<R extends { readonly kind: string }>(request: R, original: number | undefined, path: string | undefined, signal: AbortSignal) {
   const script = join(moduleDir, "src/memory_os/citation.py")
+  const stdio: Array<"pipe" | "ignore" | number> = ["pipe", "pipe", "ignore"]
+  if (original !== undefined) stdio.push(original)
   return new Promise<string | undefined>((resolve) => {
-    const worker = execFile(installedPython, [...isolated, script],
-      { signal, timeout: 8_000, maxBuffer: 6_000_000, env: { PATH: path }, encoding: "utf8" },
-      (error, output) => resolve(error ? undefined : output))
-    worker.stdin?.on("error", () => resolve(undefined))
-    worker.stdin?.write(JSON.stringify(request) + "\n")
-    worker.stdin?.end(bytes)
+    const seconds = request.kind === "media" ? citationSeconds.media : citationSeconds.other
+    let output = ""
+    let over = false
+    const worker = spawn(installedPython, [...isolated, script], { signal, timeout: seconds * 1000, env: { PATH: path }, stdio })
+    worker.stdout!.setEncoding("utf8")
+    worker.stdout!.on("data", (chunk: string) => {
+      output += chunk
+      if (output.length > 6_000_000 && !over) {
+        over = true
+        worker.kill("SIGTERM")
+      }
+    })
+    worker.on("error", () => resolve(undefined))
+    worker.on("close", (code) => resolve(code === 0 && !over ? output : undefined))
+    worker.stdin!.on("error", () => resolve(undefined))
+    worker.stdin!.end(JSON.stringify(request) + "\n")
   })
 }
 
@@ -919,8 +940,9 @@ export function startPipelineProcess(options: StartLaunch & {
     }
   ) => void
   /** The check failed, or a start was refused after it (a key variable missing): the Models page says `check_failed` (SPEC-092). */
-  readonly checkFailed?: (reason: "invalid_model_config" | "model_config_check_failed", at: Date) => void
-  readonly migration?: (instance: string, capabilities: string | undefined) => Promise<readonly [string, ...Array<string>]>
+  readonly checkFailed?: (reason: "invalid_model_config" | "model_config_check_failed", at: Date, refusals?: ReadonlyArray<ConfigRefusal>) => void
+  /** `capabilities`: what the program said of itself; `undefined` when it was not asked, `null` when the question failed or timed out (not known). */
+  readonly migration?: (instance: string, capabilities: string | undefined | null) => Promise<readonly [string, ...Array<string>]>
   readonly ready: (ready: ReadyPipeline) => void
   /** The worker is gone: it exited after it was ready, or it failed to start. A restart follows. */
   readonly exited: (reason: string) => void
@@ -1183,7 +1205,8 @@ export function startPipelineProcess(options: StartLaunch & {
         if (checking.failed !== undefined) {
           reason = checking.failed
           exitedWith = checking.exit
-          options.checkFailed?.(reason === "invalid_model_config" ? "invalid_model_config" : "model_config_check_failed", new Date())
+          if (reason === "invalid_model_config") options.checkFailed?.(reason, new Date(), decodeRefusals(checking.stdout))
+          else options.checkFailed?.("model_config_check_failed", new Date())
           throw new Error(reason)
         }
         const checked = decodeModelConfigCheck(checking.stdout)
@@ -1209,20 +1232,20 @@ export function startPipelineProcess(options: StartLaunch & {
         const missing = checked.envNames.find((name) => (hostEnvironment[name] ?? "") === "")
         if (missing !== undefined) {
           reason = "invalid_model_config"
-          options.checkFailed?.(reason === "invalid_model_config" ? "invalid_model_config" : "model_config_check_failed", new Date())
+          options.checkFailed?.("invalid_model_config", new Date(), [{ reason: "key_missing", provider: null }])
           trace("MODEL_CONFIG_REFUSED", { reason: "key_missing", variable: missing }, 10)
           throw new Error(reason)
         }
       }
       // The store's migration, outside the service's window. A failure or timeout is this start's failure, with the
       // exit of the migrate process.
-      let capabilities: string | undefined
+      let capabilities: string | undefined | null
       if (options.migration !== undefined && launch.capabilities !== undefined) {
         const probe = await runStep({
           command: launch.capabilities, limitMs: 10_000, name: "CAPABILITIES", done: "CAPABILITIES_READ",
           env: environment("migrate"), capture: true, failed: "capabilities_unavailable", timedOut: "capabilities_unavailable"
         })
-        if (probe.failed === undefined) capabilities = probe.stdout
+        capabilities = probe.failed === undefined ? probe.stdout : null
       }
       stop.signal.throwIfAborted()
       verify("migrate")
@@ -1357,7 +1380,6 @@ export function startPipelineProcess(options: StartLaunch & {
   // Start, and start again after every failed start or exit, with a wait that doubles up to a limit.
   const supervise = async () => {
     let wait = backoff.firstMs
-    let failures = 0
     while (!stopping) {
       starts += 1
       trace("START_BEGUN", { start: starts })
@@ -1373,19 +1395,28 @@ export function startPipelineProcess(options: StartLaunch & {
       }
       if (stopping) return
       if (readyFor !== undefined && readyFor >= backoff.stableMs) {
-        failures = 0
         wait = backoff.firstMs
         counter.reset()
         resumed = false
-      } else failures++
+      }
       if (readyFor !== undefined) resumed = false
-      if (!conversion && !(readyFor !== undefined && readyFor >= backoff.stableMs)) {
+      if (!(readyFor !== undefined && readyFor >= backoff.stableMs)) {
         const code = phase.state === "down" ? phase.reason : "child_exited"
-        if (counter.failed(code, now()) || resumed) {
-          stoppedAt = { code, failedStarts: Math.max(counter.count(), 1), at: new Date().toISOString() }
-          phase = { state: "down", reason: "repeating_failure" }
-          trace("SERVICE_STOPPED_REPEATING", { code, failed_starts: stoppedAt.failedStarts }, 10)
-          note("start_failed", { reason: "repeating_failure" })
+        // SPEC-324, Amendment 1, C4: a protected profile stops and resumes like any install. A refusal of the binding or
+        // policy stops at once, whatever the count (a resume verifies again); any other failed start is counted.
+        const refused = conversion !== undefined && policyRefused
+        if (counter.failed(code, now()) || resumed || refused) {
+          stoppedAt = { code, failedStarts: refused ? 1 : Math.max(counter.count(), 1), at: new Date().toISOString() }
+          if (refused) {
+            phase = { state: "down", reason: conversionRestartPrefix + code }
+            trace("CONVERSION_STOPPED", {
+              reason: code, recovery: "Restore the installed worker and matching store, then press Resume service. A policy file or store put back as a new file fails its identity check: use the documented restore."
+            }, 10)
+          } else {
+            phase = { state: "down", reason: "repeating_failure" }
+            trace("SERVICE_STOPPED_REPEATING", { code, failed_starts: stoppedAt.failedStarts }, 10)
+          }
+          note("start_failed", { reason: refused ? conversionRestartPrefix + code : "repeating_failure" })
           options.stoppedRepeating?.(stoppedAt)
           await new Promise<void>((resolve) => {
             resumeWake = resolve
@@ -1396,21 +1427,12 @@ export function startPipelineProcess(options: StartLaunch & {
           stoppedAt = null
           counter.reset()
           resumed = true
+          policyRefused = false   // the one start after a resume verifies again
           wait = backoff.firstMs
           phase = { state: "starting" }
           trace("SERVICE_RESUMED", { start: starts + 1 }, 9)
           continue
         }
-      }
-      if (conversion && (policyRefused || failures >= 3)) {
-        const reason = phase.state === "down" ? phase.reason : "child_exited"
-        phase = { state: "down", reason: conversionRestartPrefix + reason }
-        trace("CONVERSION_STOPPED", {
-          reason, failures, policy_refused: policyRefused, recovery: "Restore the installed worker and matching store, then restart the app."
-        }, 10)
-        // The stop leaves a retained record like the repeating stop of the other modes (SPEC-324, B3).
-        options.stoppedRepeating?.({ code: reason, failedStarts: Math.max(failures, 1), at: new Date().toISOString() })
-        return
       }
       trace("CHILD_RESTART_SCHEDULED", { delay_ms: wait, start: starts })
       try {

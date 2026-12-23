@@ -6,6 +6,9 @@
   (`START_REFUSED reason=update_incomplete`), runs recovery with the kept updater copy and starts the server only after
   it. A live updater (it holds the lock) is the one that started this launcher through `launchctl bootstrap`: the server
   starts beside it and the updater checks it (`START_DEFERRED`). A recovery that another process is running is waited for.
+- On an install that was set up (SPEC-329) it watches the command it started beside: when the lock is free and the marker still stands, the
+  command has died; the server is stopped and the launcher begins again, so the switch or the update is undone at once and not at the
+  next login, after days of work in a store that is going to be left.
 - It runs the server as its own child and forwards SIGTERM. A server that exits before it ever listened counts as a
   failed start in a private file; after the bound (5 with one reason within 30 minutes) the launcher writes
   `status.json` and exits 0, so that `KeepAlive` on a failed exit only stops restarting it.
@@ -36,7 +39,7 @@ logger = logging.getLogger("kwiz.launcher")
 
 
 def log(importance: int, block: str, **facts) -> None:
-    details = " ".join(f"{key}={value}" for key, value in facts.items())
+    details = " ".join(f"{key}={json.dumps(str(value), ensure_ascii=False) if ' ' in str(value) else value}" for key, value in facts.items())
     logger.info("[IMP:%d][launcher][%s] update=%s %s", importance, block, facts.get("update", "-"), details)
 
 
@@ -110,12 +113,27 @@ def lock_info(state: Path) -> dict | None:
         probe.close()
 
 
+def installed_commit(state: Path) -> str | None:
+    """The commit of the code in the clone, whoever put it there: a first install, `git` by hand or an update."""
+    try:
+        clone = json.loads((state / "launcher-config.json").read_text())["clone"]
+        done = subprocess.run(["git", "-C", str(clone), "rev-parse", "--verify", "HEAD"], capture_output=True, text=True, check=False, timeout=10,
+                              env={"PATH": os.environ.get("PATH", "") + ":/usr/bin:/bin", "HOME": os.environ.get("HOME", "/")})
+        return done.stdout.strip() if done.returncode == 0 else None
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+
+
 def read_release(state: Path) -> dict:
+    """The release that runs. `release.json` is the last update's: it gives the manifest digest while the code is still that update's, and
+    the commit only where the clone cannot be read. It is not written here: `store back` learns from it who last ran on a store."""
     try:
         value = json.loads((state / "release.json").read_text())
-        return value if isinstance(value, dict) else {}
+        value = value if isinstance(value, dict) else {}
     except (OSError, ValueError):
-        return {}
+        value = {}
+    commit = installed_commit(state)
+    return value if commit is None or commit == value.get("commit") else {"commit": commit}
 
 
 def record_stop(state: Path, env: dict, code: str, failed_starts: int) -> None:
@@ -142,9 +160,56 @@ def record_stop(state: Path, env: dict, code: str, failed_starts: int) -> None:
         pass
 
 
+def take_lock(state: Path, kind: str):
+    """The updater's lock for a recovery the launcher runs itself, or None. It goes with the process, or when the handle is closed."""
+    handle = open(state / "updater.lock", "a+")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    handle.seek(0)
+    handle.truncate()
+    handle.write(json.dumps({"pid": os.getpid(), "kind": kind}))
+    handle.flush()
+    return handle
+
+
+def open_operation(state: Path) -> tuple:
+    """What the marker names and how far it is: `("restore" | "update", stage or None)`."""
+    try:
+        name = (state / MARKER).read_text().strip()
+        if name.startswith("restore-"):
+            return "restore", json.loads((state / "restores" / (name[len("restore-"):] + ".json")).read_text()).get("stage")
+        return "update", json.loads((state / "updates" / name / "journal.json").read_text()).get("state")
+    except (OSError, ValueError, AttributeError):
+        return "restore" if (state / MARKER).exists() and (state / MARKER).read_text().startswith("restore-") else "update", None
+
+
+def notify(text: str) -> None:
+    subprocess.run(["osascript", "-e", f'display notification {json.dumps(text, ensure_ascii=False)} with title "Knowledge OS"'], capture_output=True, check=False)
+
+
 def run_recovery(state: Path) -> int:
     """Recovery with the kept updater copy of the interrupted update; the launcher's own agent is never booted out."""
     update_id = (state / MARKER).read_text().strip()
+    if update_id.startswith("restore-"):
+        # A cut store command has no kept updater copy: it is settled here, with the code beside the launcher (SPEC-329, AC-6).
+        lock = take_lock(state, "recover")
+        if lock is None:
+            return 3
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            import store_copy
+            settled = store_copy.recover_restore(state, update_id[len("restore-"):], store_copy.Quiet(), log)
+            if settled["left"]:
+                notify("The last change of the store was undone. What was entered meanwhile is kept in another folder: open Status.")
+            return 0
+        except Exception as error:   # noqa: BLE001 - no server on a store that could not be put right; Status shows it
+            log(10, "RECOVERY_FAILED", reason=type(error).__name__)
+            return 2
+        finally:
+            lock.close()
     copy = state / "updates" / update_id / "updater.py"
     config = state / "launcher-config.json"
     try:
@@ -159,9 +224,46 @@ def run_recovery(state: Path) -> int:
     return subprocess.run(command, check=False).returncode
 
 
+class PointerUnreadable(Exception):
+    """The pointer to the current data generation cannot be read (SPEC-329, D5): the server must not start on the first folders."""
+
+
+def read_pointer(state: Path) -> dict | None:
+    """The pointer, None when there is none and none is expected. A file that cannot be read, or lacks what it names, is
+    `PointerUnreadable`; on an install that was set up a missing file is unreadable too."""
+    set_up = (state / "setup.json").exists()
+    try:
+        pointer = json.loads((state / "generation.json").read_text())
+        if pointer.get("kind") == "ordinary":
+            roots = pointer["roots"]
+            if not all(isinstance(roots.get(role), str) and roots[role] for role in ("data", "blob", "graph")):
+                raise ValueError("roots")
+        else:
+            int(pointer["generation"])
+            Path(pointer["profile"])
+        return pointer
+    except FileNotFoundError:
+        if set_up:
+            raise PointerUnreadable("missing")
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise PointerUnreadable("unreadable")
+
+
+def moved_types_file(env: dict, roots: dict) -> str | None:
+    """The LaunchAgent's list of mention types at the same place in the store in use, when it lies in one of the LaunchAgent's own three
+    roots: that store may be another one since, and the first folders deleted. None when it stays as it is written."""
+    types, data = env.get("MEMORY_OS_MENTION_TYPES_FILE"), env.get("DATA_DIR", "").rstrip("/")
+    if not types or not data:
+        return None
+    import store_copy   # beside this file, on every install with an ordinary pointer
+    own = {"data": data, "blob": env.get("BLOB_DIR") or data + "/blobs", "graph": env.get("GRAPH_DATA_DIR") or data + "/graph"}
+    return store_copy.remap(types, own, roots)
+
+
 def generation_environment(state: Path) -> dict:
-    """The server's environment: the launch agent's own, with the three roots and the profile of the current data generation
-    when a restore has switched it (SPEC-324, B5). Nothing else changes."""
+    """The server's environment: the launch agent's own, with the three roots (and the profile, or the list of mention types that lies in
+    them) of the current data generation when a restore has switched it (SPEC-324, B5). A pointer that cannot be read raises `PointerUnreadable`."""
     env = dict(os.environ)
     release = read_release(state)
     if isinstance(release.get("commit"), str):
@@ -169,14 +271,78 @@ def generation_environment(state: Path) -> dict:
     if isinstance(release.get("manifest_digest"), str):
         env["KWIZ_RELEASE_MANIFEST_DIGEST"] = release["manifest_digest"]
     env["KWIZ_UPDATER_STATE"] = str(state)   # the server's Operations view and the update pause read it
+    pointer = read_pointer(state)
+    if pointer is None:
+        return env
+    if pointer.get("kind") == "ordinary":
+        roots = pointer["roots"]
+        types = moved_types_file(env, roots)
+        if types is not None:
+            env["MEMORY_OS_MENTION_TYPES_FILE"] = types
+        env.update(DATA_DIR=roots["data"], BLOB_DIR=roots["blob"], GRAPH_DATA_DIR=roots["graph"])
+        return env
     try:
-        pointer = json.loads((state / "generation.json").read_text())
         profile_path = Path(pointer["profile"])
         profile = json.loads(profile_path.read_text())
         env.update(KWIZ_PROFILE=str(profile_path), DATA_DIR=profile["data"], BLOB_DIR=profile["blob"], GRAPH_DATA_DIR=profile["graph"])
     except (OSError, ValueError, KeyError):
-        pass
+        raise PointerUnreadable("profile_unreadable")
     return env
+
+
+def missing_store_files(state: Path, pointer: dict | None, with_copies: bool = False) -> list:
+    """Set-up install: the store file of each root must be there and name this install (SPEC-329, B0). The paths that are not. With
+    `with_copies` the backup folder's file too: the recovery of an update needs the copy's disk as well (B4)."""
+    try:
+        setup = json.loads((state / "setup.json").read_text())
+    except (OSError, ValueError):
+        return []
+    if not pointer or pointer.get("kind") != "ordinary":
+        return []
+    places = [(role, Path(root)) for role, root in pointer["roots"].items()]
+    if with_copies and isinstance(setup.get("backups"), str):
+        places.append(("backup", Path(setup["backups"])))
+    found = []
+    for role, root in places:
+        try:
+            same = json.loads((root / "knowledge-os-store.json").read_text()) == {"format": 1, "install": setup.get("install"), "role": role}
+        except (OSError, ValueError):
+            same = False
+        if not same:
+            found.append(str(root / "knowledge-os-store.json"))
+    return found
+
+
+def disk_of(path: str) -> str:
+    """The disk a missing store file lies on, by the name Finder shows; the folder itself on the internal disk."""
+    parts = path.split("/")
+    return f"The disk {parts[2]}" if parts[1:2] == ["Volumes"] and len(parts) > 3 else "The folder " + str(Path(path).parent)
+
+
+def wait_for_store(state: Path, pointer: dict, look_s: float, stop, recovering: bool = False) -> bool:
+    """`store_missing`: no server, nothing created. Looks every `look_s` seconds, one notice for each path that is missing; True when the files are back,
+    False when asked to stop. Status names the missing path. `recovering`: the wait is for the recovery of an update, which also needs
+    the copy's disk, and it is logged as `RECOVERY_WAITING`."""
+    told = None
+    while True:
+        absent = missing_store_files(state, pointer, with_copies=recovering)
+        if not absent:
+            if told is not None:
+                (state / STATUS).unlink(missing_ok=True)
+                log(9, "STORE_RETURNED")
+            return True
+        if absent[0] != told:
+            told = absent[0]
+            log(10, "RECOVERY_WAITING" if recovering else "START_REFUSED", reason="store_missing", path=absent[0])
+            write_json(state / STATUS, {"stopped": True, "reason": "store_missing", "path": absent[0], "at": time.time()})
+            notify(disk_of(absent[0]) + " is not there; the app starts by itself when it is back.")
+        until = time.time() + look_s
+        while True:                  # in short steps: a command that closes the app does not wait for the next look
+            if stop():
+                return False
+            if time.time() >= until:
+                break
+            time.sleep(min(0.25, look_s))
 
 
 def trial(command: list[str], port: int, listen_wait: float, state: Path) -> int:
@@ -198,7 +364,7 @@ def trial(command: list[str], port: int, listen_wait: float, state: Path) -> int
     signal.signal(signal.SIGINT, forward)
     try:
         child = subprocess.Popen(command, env=generation_environment(state))
-    except OSError:
+    except (OSError, PointerUnreadable):
         log(10, "LAUNCHER_TRIAL", ok=False, reason="spawn_failed")
         return 1
     holder["child"] = child
@@ -239,28 +405,62 @@ def main(argv: list[str]) -> int:
     command = args.rest[1:] if args.rest[:1] == ["--"] else args.rest
     if args.trial:
         return trial(command, args.port, args.listen_wait, state)
-    if (state / MARKER).exists():
+    set_up = (state / "setup.json").exists()
+    asked = {"stop": False}
+    signal.signal(signal.SIGTERM, lambda *_: asked.update(stop=True))
+    signal.signal(signal.SIGINT, lambda *_: asked.update(stop=True))
+    look_s = float(os.environ.get("KWIZ_STORE_LOOK_S", "10"))
+    beside_a_command = False
+    deadline = time.time() + args.recovery_wait
+    while (state / MARKER).exists():
+        if asked["stop"]:
+            return 0
         update_id = (state / MARKER).read_text().strip()
-        deadline = time.time() + args.recovery_wait
-        while (state / MARKER).exists():
-            holder = lock_info(state)
-            if holder is not None and holder.get("kind") == "update":
-                # The updater that holds the lock started this launcher itself (`launchctl bootstrap`) and checks the server.
-                log(9, "START_DEFERRED", update=update_id, reason="update_running")
-                break
-            if holder is not None and time.time() < deadline:
-                time.sleep(1)    # another recovery is running; its end settles the marker
-                continue
-            log(10, "START_REFUSED", update=update_id, reason="update_incomplete")
-            code = run_recovery(state)
-            if code == 3 and time.time() < deadline:
-                continue
-            if code != 0 or (state / MARKER).exists():
-                log(10, "START_REFUSED", update=update_id, reason="recovery_failed")
-                write_json(state / STATUS, {"stopped": True, "reason": "update_incomplete", "at": time.time()})
-                # Exit 0: launchd must not restart a launcher that cannot start the server; "Status" shows why.
-                return 0
+        kind, stage = open_operation(state)
+        holder = lock_info(state)
+        if holder is not None and holder.get("kind") in ("update", "store") and stage != "rollback_failed":
+            # The updater (or a store command: a restore, `back`, `new-store`) that holds the lock started this launcher itself
+            # (`launchctl bootstrap`) and checks the server; its own recovery must not run beside it.
+            log(9, "START_DEFERRED", update=update_id, reason="update_running")
+            beside_a_command = True
             break
+        if holder is not None and time.time() < deadline:
+            time.sleep(1)    # another recovery is running, or an update that failed to return is ending
+            continue
+        if holder is None and set_up and kind == "update":
+            # The recovery of an update touches nothing until the store's disk and the copy's disk are both there (SPEC-329, B4, D6).
+            try:
+                waiting_pointer = read_pointer(state)
+            except PointerUnreadable:
+                waiting_pointer = None
+            if waiting_pointer is not None and missing_store_files(state, waiting_pointer, with_copies=True):
+                if not wait_for_store(state, waiting_pointer, look_s, lambda: asked["stop"], recovering=True):
+                    return 0
+                continue
+        log(10, "START_REFUSED", update=update_id, reason="update_incomplete")
+        code = run_recovery(state)
+        if code == 3 and time.time() < deadline:
+            time.sleep(1)
+            continue
+        if code == 0 and (not (state / MARKER).exists() or (state / MARKER).read_text().strip() != update_id):
+            continue         # settled; or a restore that was closing a failed update is undone, and that update is next
+        log(10, "START_REFUSED", update=update_id, reason="recovery_failed")
+        write_json(state / STATUS, {"stopped": True, "reason": "update_incomplete", "at": time.time()})
+        # Exit 0: launchd must not restart a launcher that cannot start the server; "Status" shows why.
+        return 0
+    try:
+        pointer = read_pointer(state)
+    except PointerUnreadable as problem:
+        log(10, "START_REFUSED", reason="pointer_unreadable", detail=str(problem))
+        write_json(state / STATUS, {"stopped": True, "reason": "pointer_unreadable", "at": time.time()})
+        return 0   # exit 0: launchd must not restart a launcher that cannot start the server; Status shows why
+    if pointer is not None and set_up:
+        if not wait_for_store(state, pointer, look_s, lambda: asked["stop"]):
+            return 0
+        try:
+            pointer = read_pointer(state)   # a restore may have switched the pointer while the disk was away
+        except PointerUnreadable:
+            return 0
     bound = args.bound
     previous = (state / STATUS)
     if previous.exists():
@@ -296,8 +496,31 @@ def main(argv: list[str]) -> int:
     holder["child"] = child
     if stopping:
         forward(signal.SIGTERM, None)
+    if asked["stop"]:
+        stopping = True
+        forward(signal.SIGTERM, None)
     ever_listened = False
+    dead_since, next_look = None, time.time() + 1
     while child.poll() is None:
+        if beside_a_command and set_up and not stopping and time.time() >= next_look:
+            next_look = time.time() + 1
+            if not (state / MARKER).exists():
+                beside_a_command = False                   # the command has ended well
+            elif lock_info(state) is not None:
+                dead_since = None
+            elif dead_since is None:
+                dead_since = time.time()
+            else:
+                log(10, "COMMAND_DIED", update=(state / MARKER).read_text().strip())
+                child.send_signal(signal.SIGTERM)
+                try:
+                    child.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+                if stopping:
+                    return 0
+                os.execv(sys.executable, [sys.executable, *sys.argv])   # the same process for launchd, from the top: it recovers, then starts
         if not ever_listened and listening(args.port):
             ever_listened = True
             clear_failures(state)

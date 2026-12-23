@@ -636,9 +636,11 @@ describe("the answer: the tool and POST /notes/answer", () => {
         assert.deepInclude(read[3], { fallback: false, fragment_sha256: sha256, fragment_bytes: bytes, original_offset: 0 })
         const original = h.lines.filter(line => line.preview_operation_id === readId && line.block.startsWith("ORIGINAL_"))
         assert.deepStrictEqual(original.map(line => line.block), ["ORIGINAL_STARTED", "ORIGINAL_FINISHED"])
-        for (const block of ["BLOB_OPENED", "BLOB_VERIFIED", "BLOB_CLOSED"]) {
+        // A preview opens the original once, hashes it once and asks `unchanged` once after rendering (SPEC-328, B1).
+        for (const block of ["BLOB_OPENED", "BLOB_VERIFIED", "BLOB_CLOSED", "BLOB_UNCHANGED"]) {
           const opens = h.lines.filter(line => line.preview_operation_id === readId && line.block === block)
-          assert.sameMembers(opens.map(line => line.open_ordinal), [1, 2])
+          assert.lengthOf(opens, 1, block)
+          assert.notProperty(opens[0], "open_ordinal")
         }
         assert.strictEqual(original[0]!.operation_id, original[1]!.operation_id)
         for (const line of original) assert.deepInclude(line, { channel, citation_id: issued.citation_id, answer_operation_id: answerId })

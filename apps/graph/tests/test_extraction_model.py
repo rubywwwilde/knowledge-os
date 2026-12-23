@@ -473,8 +473,18 @@ def test_locality_picks_the_host_rule(base, locality, refused):
         assert model_mod.configure({}, module=stubbed, prompt=PROMPT).host
 
 
-def test_a_keyless_local_provider_is_key_not_referenced(tmp_path):
-    assert reason(env(tmp_path, local_models(tmp_path, "http://127.0.0.1:9009/v1", with_key=False), key=None)) == "key_not_referenced"
+def test_a_keyless_local_provider_on_loopback_is_configured_without_a_key(tmp_path):
+    """SPEC-327 D7: it was `key_not_referenced`; a local server on loopback that takes no key now serves the direct route."""
+    setup = model_mod.configure(env(tmp_path, local_models(tmp_path, "http://127.0.0.1:9009/v1", with_key=False), key=None), prompt=PROMPT)
+    assert setup.key.value() is None and setup.host == "127.0.0.1"
+
+
+def test_a_keyless_local_provider_logs_key_none_and_a_keyed_one_key_found(tmp_path, capsys):
+    """SPEC-327 AC-5: `key=` follows the setup that decides whether an Authorization header is sent; no key, no name, no file is logged."""
+    setup = model_mod.configure(env(tmp_path, local_models(tmp_path, "http://127.0.0.1:9009/v1", with_key=False), key=None), prompt=PROMPT)
+    model_mod.log_configured(setup)
+    err = capsys.readouterr().err
+    assert "MODEL_CONFIGURED" in err and "key=none" in err and "key=found" not in err and "locality=local" in err
 
 
 def test_the_modules_loopback_equals_the_models_modules():

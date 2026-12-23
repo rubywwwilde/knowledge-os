@@ -290,7 +290,8 @@ export function makePipelineViewService(deps: ViewDeps) {
     ...(row.publication_seq === undefined ? {} : { publicationSeq: row.publication_seq }),
     ...(row.fragment_metadata_sha256 === undefined ? {} : { fragmentMetadataSha256: row.fragment_metadata_sha256 }),
     previousNote: row.previous_note,
-    refusal: row.refusal === null ? null : { reason: row.refusal.reason, ...(row.refusal.hint === undefined ? {} : { hint: row.refusal.hint }) }
+    refusal: row.refusal === null ? null : { reason: row.refusal.reason, ...(row.refusal.hint === undefined ? {} : { hint: row.refusal.hint }) },
+    ...(row.unread_pages === undefined ? {} : { unreadPages: row.unread_pages })
   })
 
   /** One row of a service answer, decoded on its own: `undefined` for a row that does not fit the contract. */
@@ -319,7 +320,8 @@ export function makePipelineViewService(deps: ViewDeps) {
     position: row.position,
     attempts: row.attempts,
     lost: row.lost,
-    previousNote: row.previous_note
+    previousNote: row.previous_note,
+    ...(row.unread_pages === undefined ? {} : { unreadPages: row.unread_pages })
   })
 
   const logFailure = (digest: string | undefined, failure: Failed) =>

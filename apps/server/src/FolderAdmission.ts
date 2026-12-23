@@ -20,7 +20,8 @@ const conflictMessages = {
   data_overlap: "This folder holds the server's data directory.",
   blob_overlap: "This folder overlaps the server's blob store.",
   graph_overlap: "This folder overlaps the server's graph store.",
-  workspace_overlap: "This folder overlaps the data of another workspace."
+  workspace_overlap: "This folder overlaps the data of another workspace.",
+  backup_overlap: "This folder overlaps the copies of the store, the updater's state or a store kept apart."
 }
 
 const failed = (step: string, error: Unreadable | { readonly _tag: "ConfigError" }, message: string) => {

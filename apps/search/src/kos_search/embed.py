@@ -75,6 +75,9 @@ def model_identity(folder: Path) -> str:
     return digest.hexdigest()[:16]
 
 
+RETRY_DELAYS = (60, 300, 900)      # a local model that failed is tried again after 1 minute, 5 minutes, then every 15 (SPEC-327 B4)
+
+
 class VectorEngine:
     def __init__(self, index: Index, model_path: str | None, cloud: CloudJob | None = None, local_job: Job | None = None,
                  start_state: tuple[str, str | None] | None = None) -> None:
@@ -98,6 +101,7 @@ class VectorEngine:
         self.queries_done = threading.Condition(self.queries_lock)
         self.seconds_per_char: float | None = None   # learnt while filling; sizes the batches
         self.wake = threading.Event()
+        self.retry = threading.Event()
         self.stopping = threading.Event()
         self.adopt_lock = threading.Lock()
         self.cache_lock = threading.Lock()
@@ -107,6 +111,7 @@ class VectorEngine:
         self.matrix = np.zeros((0, 0), dtype=np.float32)
         self.cache_count = 0
         self.thread: threading.Thread | None = None
+        self.attempt_reset = False                # set when a load succeeded: the next failure starts the delays over
         self.filler_stopped = threading.Event()   # set when the cloud filler has ended, however it ended
         self.upstream_word, self.unpinned_why = job_upstream(cloud.job) if cloud else ("unpinned", None)
         self.upstream_check: str | None = None    # SPEC-120: `pinned`, `unpinned` or `mismatch`; None for a local job or before the start check
@@ -146,12 +151,30 @@ class VectorEngine:
             fields = {"reason": self._reason} if self._reason else {}
             log.event(8, "model_state", "MODEL_NOT_CONFIGURED", operation_id=log.new_operation_id(), **fields)
             return
-        self.thread = threading.Thread(target=self._run, name="vectors", daemon=True)
+        self.thread = threading.Thread(target=self._supervise, name="vectors", daemon=True)
         self.thread.start()
+
+    def _supervise(self) -> None:
+        """The thread stays: after a failure of the folder, the load or the filling it waits (the delays above, or `retry_now`) and
+        reads the folder again before loading anything. A success starts the delays over."""
+        attempt = 0
+        while not self.stopping.is_set():
+            self._run()
+            if self.stopping.is_set():
+                return
+            delay = RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
+            attempt += 1
+            log.event(8, "model_load", "MODEL_RETRY_SCHEDULED", operation_id=log.new_operation_id(), reason=self._reason or "-",
+                      delay_seconds=int(delay))
+            self.retry.clear()
+            self.retry.wait(delay)          # only "Retry now" and the stop end it early: new notes do not
+            if self.attempt_reset:
+                attempt, self.attempt_reset = 0, False
 
     def stop(self) -> None:
         self.stopping.set()
         self.wake.set()
+        self.retry.set()
         if self.cloud:
             self.cloud.shutdown()
         if self.thread:
@@ -161,6 +184,7 @@ class VectorEngine:
         """The vector job's next probe is now (SPEC-324, A5): the filler goes on at once with what is pending."""
         changed = self.cloud.probe_now() if self.cloud else False
         self.wake.set()
+        self.retry.set()
         return changed
 
     def status(self) -> dict:
@@ -219,7 +243,7 @@ class VectorEngine:
         if self.index.meta("model_id") != identity or self.index.meta("dims") != str(dims):
             self.index.adopt_model(identity, dims)      # the name, the width and the emptying in one transaction
         self.model, self.model_id, self.dims, self.device = model, identity, dims, device
-        self.state = "ready"
+        self.state, self.reason, self.attempt_reset = "ready", None, True
         log.event(9, "model_load", "MODEL_READY", operation_id=operation,
                   provider=self.local_job.provider if self.local_job is not None else "local", locality="local",
                   model_id=identity, dims=dims, device=device, load_ms=int((time.monotonic() - started) * 1000))

@@ -166,7 +166,17 @@ export function DetailsPanel(props: {
             <A class="gv-open" href={objectPath(props.id)}>Open page</A>
             <Show when={current().dates.length > 0}>
               <p class="gv-dates-line">
-                {current().dates.join(", ")}
+                <For each={current().dates}>
+                  {(day, index) => (
+                    <>
+                      {index() > 0 ? ", " : ""}
+                      {day}
+                      <Show when={(current().dateWords?.[day] ?? []).length > 0}>
+                        <span class="gv-date-words"> · {(current().dateWords?.[day] ?? []).join(" · ")}</span>
+                      </Show>
+                    </>
+                  )}
+                </For>
                 <Show when={current().inDispute}>
                   <span class="gv-dispute"> in dispute</span>
                 </Show>
@@ -220,8 +230,18 @@ function HistoryLine(props: { readonly row: HistoryRow }): JSX.Element {
   return (
     <li class="gv-hist" data-status={props.row.status}>
       <span class="gv-hist-what">{props.row.what}</span>
-      <span class="gv-hist-value">{props.row.value}</span>
-      <span class="gv-hist-range">{dayRange(props.row.interval)}</span>
+      <span class="gv-hist-value">
+        {props.row.value}
+        <Show when={props.row.valueWords}>
+          <span class="gv-date-words"> · {props.row.valueWords}</span>
+        </Show>
+      </span>
+      <span class="gv-hist-range">
+        {dayRange(props.row.interval)}
+        <Show when={props.row.rangeWords}>
+          <span class="gv-date-words"> · {props.row.rangeWords}</span>
+        </Show>
+      </span>
       <span class="gv-hist-status">{props.row.status}</span>
     </li>
   )

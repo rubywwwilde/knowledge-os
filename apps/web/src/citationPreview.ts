@@ -36,6 +36,10 @@ const decode = Schema.decodeUnknownOption(Schema.Struct({
   fileId: Schema.String, contentId: Schema.String, noteContentId: Schema.String, epoch: Schema.Int, preview: Preview
 }))
 
+// The closed codes the server gives for a refusal (SPEC-328, B5). Any other word, and no answer, is the page's general sentence.
+const refusals = new Set(["reference_unavailable", "in_trash", "changed", "note_unavailable", "missing_original", "original_unreadable",
+  "original_timeout", "invalid_choice", "invalid_location"])
+
 export async function readPreview(c: Citation, signal: AbortSignal, choice?: number) {
   const headers: Record<string, string> = { "content-type": "application/json" }
   if (c.attemptId && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(c.attemptId)) {
@@ -46,7 +50,10 @@ export async function readPreview(c: Citation, signal: AbortSignal, choice?: num
     body: JSON.stringify({ reference: c.target.reference, choice })
   })
   const readId = response.headers.get("x-operation-id") ?? undefined
-  if (!response.ok) return { readId, reason: "reference_unavailable" } as const
+  if (!response.ok) {
+    const said = await response.json().then((body: unknown) => (body as { reason?: unknown } | null)?.reason, () => undefined)
+    return { readId, reason: typeof said === "string" && refusals.has(said) ? said : "unavailable" } as const
+  }
   const result = decode(await response.json())
   if (Option.isNone(result)) return { readId, reason: "invalid_preview" } as const
   const v = result.value

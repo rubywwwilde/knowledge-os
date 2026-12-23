@@ -65,7 +65,8 @@ After changing TypeScript code, run `pnpm check` and `pnpm test` from the root. 
 The server and its children write one JSON object per line to stderr (`timestamp`, `importance` 1 to 10, `function`, `block`, the
 operation identifier as `operation_id`, and safe facts). The Python modules write `[IMP:n][function][BLOCK] key=value` lines; the host relays
 the ones it knows. View them with `launchctl`'s log file for the installed agent, or in the terminal that started the server.
-Operations (SPEC-324) adds these blocks: `RETRY_SCHEDULED`, `RETRY_STARTED`, `DEPENDENCY_CHECKED`, `UNITS_HELD`, `UNITS_RELEASED`,
+Operations (SPEC-324) adds these blocks: `RETRY_SCHEDULED`, `RETRY_STARTED`, `DEPENDENCY_CHECKED` (cause `start`, `failure` or `recheck`), `UNITS_HELD` (once per unit and outage, `counted` says whether the start used an attempt), `UNITS_RELEASED`, `MODEL_ENDPOINT_CHECKED` (the graph module's own check that the extraction model's endpoint answers: job, cause `start` or `failure`, outcome `up` or `down`, reason), `HOLD_RESTORED` (a start of the service holds again a unit that was held on Docling, before any start), `UNIT_RECOVERED` (a description that an earlier release ended `image_missing` while Docker was down, opened again),
+`PAGES_READING_STARTED`, `PAGES_READ` and `PAGES_READING_ENDED` (SPEC-327: a later reading of pictures an outage left unread; `reading` is its number and the epoch it writes under, `unread_before` and `unread` count the pictures, `gained` and `lost` count the pictures won and lost against the stored note, `outcome` says why it was not published: `no_gain`, `loss`, `not_comparable`, `failed`, `other_reader`, `superseded` or `lost`, a reading that a crash ended), `PAGES_RECEIPT_READ` (what the stored receipt says of a candidate: `judged` or `not_comparable`); a description that waits for its pictures is `UNITS_HELD reason=pages_waiting`, once per file, and `UNITS_RELEASED` with the cause `read`, `no_reading_left` or `time`; a file the server lets go of while its description has not begun is `OBSERVATION_HELD reason=description_waiting`,
 `SERVICE_STOPPED_REPEATING`, `SERVICE_RESUMED`, `DIAGNOSTIC_RECORDED`, `DIAGNOSTICS_EXPORTED`, `CLEANUP_FINISHED`, `SHUTDOWN_STARTED`,
 `CONNECTIONS_CLOSED`, `SHUTDOWN_FINISHED` and `OPERATIONS_ACTION` (channel, action, confirmation).
 
@@ -75,5 +76,5 @@ The updater (`apps/updater/`) and its launcher write one line per event to `~/Li
 `UPDATE_CONFIRMED`, `LAUNCH_CONFIG_UPDATED`, `CLIENTS_CLOSED`, `SNAPSHOT_FINISHED`, `UPDATE_RECOVERY_STARTED`, `ROLLBACK_FINISHED`,
 `UPDATE_CHECK_FINISHED` on a pass (9); `SNAPSHOT_FAILED`, `START_REFUSED`, `ROLLBACK_FAILED`, `UPDATE_CHECK_FINISHED` on a failure (10).
 View it with `tail -f` on that file. The limits of the retries and stops are settings: `KWIZ_RETRY_FIRST_MS`, `KWIZ_RETRY_SECOND_MS`,
-`KWIZ_DEPENDENCY_RECHECK_MS`, `KWIZ_SUPERVISOR_FAILED_STARTS`, `KWIZ_SUPERVISOR_WINDOW_MS`, `KWIZ_GRAPH_FAILURE_BOUND`,
+`KWIZ_DEPENDENCY_RECHECK_MS`, `KWIZ_PICTURES_WAIT_MS` (how long a description waits for its pictures; a day when left out), `KWIZ_SUPERVISOR_FAILED_STARTS`, `KWIZ_SUPERVISOR_WINDOW_MS`, `KWIZ_GRAPH_FAILURE_BOUND`,
 `KWIZ_SHUTDOWN_GRACE_MS`, `KWIZ_DIAGNOSTICS_MAX_RECORDS` and `KWIZ_DIAGNOSTICS_MAX_BYTES`.

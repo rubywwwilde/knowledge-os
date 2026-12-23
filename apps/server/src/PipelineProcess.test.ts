@@ -116,7 +116,7 @@ const handClock = () => {
 const begin = (over: {
   launch?: Launch; backoff?: Backoff; stopAfter: number; ready?: (ready: ReadyPipeline) => void; exited?: (reason: string) => void
   now?: () => number; stopBound?: { failedStarts: number; windowMs: number }; configured?: (modelsConfigured: boolean, graph?: any) => void; env?: NodeJS.ProcessEnv
-  checkFailed?: (reason: "invalid_model_config" | "model_config_check_failed", at: Date) => void
+  checkFailed?: (reason: "invalid_model_config" | "model_config_check_failed", at: Date, refusals?: ReadonlyArray<{ reason: string; provider: string | null }>) => void
 }) => {
   const waits = sleeper(over.stopAfter)
   const ready: Array<ReadyPipeline> = []
@@ -209,19 +209,64 @@ describe("a supervisor that stops for a repeating failure (SPEC-324, B3)", () =>
   })
 })
 
-describe("a conversion-mode stop (SPEC-324, B3)", () => {
-  it("hands its stop to the recorder: the worker cannot start three times", async () => {
+describe("the protected profile stops and resumes like any install (SPEC-324, Amendment 1, C4)", () => {
+  // A start that fails the way an ordinary one can, before any worker runs: the blob store sits where the instance would be.
+  const failing = (over: { verify?: () => void; stopBound?: { failedStarts: number; windowMs: number } } = {}) => {
     const recorded: Array<string> = []
     const child = startPipelineProcess({
-      dataDir: join(directory, "data"), blobDir: join(directory, "blobs"),
+      dataDir: join(directory, "data"), blobDir: join(directory, "data"),
       ready: () => {}, exited: () => {},
-      conversion: { config: join(directory, "missing.toml"), hash: "0".repeat(64), verify: () => {} },
+      conversion: { config: join(directory, "missing.toml"), hash: "0".repeat(64), verify: over.verify ?? (() => {}) },
       launch: launch({}), backoff: defaultBackoff, sleep: sleeper(100).sleep,
-      stopBound: { failedStarts: 5, windowMs: 60_000 },
+      stopBound: over.stopBound ?? { failedStarts: 2, windowMs: 60_000 },
       stoppedRepeating: (stopped) => { recorded.push(stopped.code) }
     })
-    await wait(() => blocks("CONVERSION_STOPPED").length === 1, "the conversion stop")
-    expect(recorded).toHaveLength(1)
+    return { child, recorded }
+  }
+
+  it("stops at the bound as `repeating_failure`, with no private limit of three, and makes one start for each resume", async () => {
+    const { child, recorded } = failing({ stopBound: { failedStarts: 5, windowMs: 60_000 } })
+    await wait(() => child.stopped?.() !== null && child.stopped?.() !== undefined, "the stop")
+    expect(blocks("START_BEGUN")).toHaveLength(5)
+    expect(child.phase()).toEqual({ state: "down", reason: "repeating_failure" })
+    expect(child.stopped?.()).toMatchObject({ code: "overlapping_storage", failedStarts: 5 })
+    expect(blocks("SERVICE_STOPPED_REPEATING")).toHaveLength(1)
+    expect(blocks("CONVERSION_STOPPED")).toHaveLength(0)
+    expect(recorded).toEqual(["overlapping_storage"])
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(blocks("START_BEGUN")).toHaveLength(5)
+    expect(child.resume?.()).toBe(true)
+    await wait(() => blocks("SERVICE_STOPPED_REPEATING").length === 2, "the second stop")
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(blocks("START_BEGUN")).toHaveLength(6)
+    expect(blocks("SERVICE_RESUMED")).toHaveLength(1)
+    await child.close()
+  }, 60_000)
+
+  it("stops a refusal of the binding or policy at once, shows it as stopped with that code, and lets a resume verify again", async () => {
+    let refuse = true
+    const { child, recorded } = failing({ verify: () => { if (refuse) throw new Error("binding") }, stopBound: { failedStarts: 5, windowMs: 60_000 } })
+    await wait(() => child.stopped?.() !== null && child.stopped?.() !== undefined, "the refusal stop")
+    expect(blocks("START_BEGUN")).toHaveLength(1)
+    expect(child.stopped?.()).toMatchObject({ code: "worker_binding", failedStarts: 1 })
+    expect(child.phase()).toEqual({ state: "down", reason: "conversion_restart_required_worker_binding" })
+    expect(blocks("CONVERSION_STOPPED")).toHaveLength(1)
+    expect(blocks("SERVICE_STOPPED_REPEATING")).toHaveLength(0)
+    expect(recorded).toEqual(["worker_binding"])
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(blocks("START_BEGUN")).toHaveLength(1)
+    // The resume starts once and verifies again: a refusal that is still there stops it at once, with no second start.
+    expect(child.resume?.()).toBe(true)
+    await wait(() => blocks("CONVERSION_STOPPED").length === 2, "the second refusal")
+    expect(blocks("START_BEGUN")).toHaveLength(2)
+    expect(child.stopped?.()).toMatchObject({ code: "worker_binding" })
+    // Put right, the next resume passes the check; a failed start after a resume stops the service again at once.
+    refuse = false
+    expect(child.resume?.()).toBe(true)
+    await wait(() => blocks("SERVICE_STOPPED_REPEATING").length === 1, "the stop after the passed check")
+    expect(blocks("START_BEGUN")).toHaveLength(3)
+    expect(child.stopped?.()).toMatchObject({ code: "overlapping_storage" })
+    expect(child.phase()).toEqual({ state: "down", reason: "repeating_failure" })
     await child.close()
   }, 60_000)
 })
@@ -876,6 +921,20 @@ describe("the step that reads the models file (SPEC-064)", () => {
     await wait(() => garbled.delays.length >= 1, "a garbled check")
     await garbled.child.close()
     expect(failed).toEqual(["invalid_model_config", "model_config_check_failed"])
+  }, 30_000)
+
+  it("tells the page why the file was refused: each code with its provider, and nothing that is not a code or a name (SPEC-327 B1)", async () => {
+    const errors = [
+      { reason: "cloud_forbidden", path: "providers.cloudy", variable: null, line: null, provider: "cloudy" },
+      { reason: "config_unparsable", path: null, variable: null, line: 3 },
+      { reason: "An invented sentence", provider: "/an/invented/path" }, "x"
+    ]
+    const program = `process.stdout.write(${JSON.stringify(JSON.stringify({ version: 1, valid: false, errors }))}); process.exitCode = 2`
+    const seen: Array<unknown> = []
+    const run = begin({ launch: launch({ check: ["node", "-e", program] }), stopAfter: 1, checkFailed: (reason, _at, refusals) => seen.push([reason, refusals]) })
+    await wait(() => run.delays.length >= 1, "a refusal")
+    await run.child.close()
+    expect(seen).toEqual([["invalid_model_config", [{ reason: "cloud_forbidden", provider: "cloudy" }, { reason: "config_unparsable", provider: null }]]])
   }, 30_000)
 
   it("reads exit 2 as invalid_model_config, starts no migration and no service, and tries again after the backoff", async () => {

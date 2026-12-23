@@ -141,3 +141,34 @@ def put_writes(store, run: str, batch_digest: str, batch: dict, refs: dict, answ
         "INSERT INTO run_writes (run, batch_digest, batch_json, refs_json, answers_json, made_by_run, at) VALUES (?,?,?,?,?,?,?)",
         (run, batch_digest, json.dumps(batch, ensure_ascii=False, sort_keys=True), json.dumps(refs, sort_keys=True),
          json.dumps(answers, ensure_ascii=False, sort_keys=True), made_by_run, now_iso()))
+
+
+# SPEC-324, Amendment 1, C2: a scheduled run leaves a note with this many failures of its own since it last finished or a person ran it.
+SCHEDULED_NOTE_LIMIT = 3
+BAD_ANSWERS = ("schema_failed", "answer_cut", "part_invalid", "none_kept", "check_failed")
+
+
+def scheduled_failures(store, content_id: str, note_content_id: str | None, extractor_version: str) -> int:
+    """The failures of a note in scheduled runs, newest first until a run that finished it or a person's run, for the same note content and
+    extractor version: a bad answer, or `model_unavailable` in a run that finished another note (the model worked, so the failure is the
+    note's). `model_unavailable` in a run that finished nothing is the endpoint's and counts for no note. A skip counts for nothing."""
+    count = 0
+    for row in store.q("SELECT run_id, trigger, result, reason FROM run_runs WHERE source_content_id=? AND note_content_id IS ? "
+                       "AND extractor_version=? ORDER BY started_at DESC, rowid DESC", (content_id, note_content_id, extractor_version)):
+        if row["trigger"] != "scheduled" or row["result"] == "done":
+            break
+        if row["result"] != "not_done":
+            continue
+        if row["reason"] in BAD_ANSWERS:
+            count += 1
+        elif row["reason"] == "model_unavailable" and store.one(
+                "SELECT 1 AS found FROM run_runs WHERE run_id=? AND result='done' LIMIT 1", (row["run_id"],)):
+            count += 1
+    return count
+
+
+def last_scheduled_unavailable(store, content_id: str) -> bool:
+    """Whether the note's last scheduled run ended `model_unavailable`: a scheduled run takes such a note after all others."""
+    row = store.one("SELECT result, reason FROM run_runs WHERE source_content_id=? AND trigger='scheduled' "
+                    "ORDER BY started_at DESC, rowid DESC LIMIT 1", (content_id,))
+    return bool(row) and row["result"] == "not_done" and row["reason"] == "model_unavailable"

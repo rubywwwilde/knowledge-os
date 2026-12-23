@@ -143,7 +143,7 @@ export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const post = Effect.fnUntraced(function*<A>(
     operationId: string,
     decode: (json: unknown, bytes: number) => Effect.Effect<A, Refusal>,
-    run: (input: A) => Effect.Effect<{ readonly _tag: "Success"; readonly success: unknown } | { readonly _tag: "Failure"; readonly failure: { readonly message: string; readonly kind: "request" | "module" | "missing" } }>
+    run: (input: A) => Effect.Effect<{ readonly _tag: "Success"; readonly success: unknown } | { readonly _tag: "Failure"; readonly failure: { readonly message: string; readonly kind: "request" | "module" | "missing"; readonly reason?: string } }>
   ) {
     const request = yield* HttpServerRequest.HttpServerRequest
     if (!isJson(request.headers["content-type"])) {
@@ -162,7 +162,7 @@ export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     const answered = yield* run(input)
     if (answered._tag === "Success") return reply(operationId, answered.success)
     const failure = answered.failure
-    return reply(operationId, { message: failure.message, operationId }, failure.kind === "request" ? 400 : failure.kind === "missing" ? 404 : 502)
+    return reply(operationId, { message: failure.message, operationId, ...(failure.reason === undefined ? {} : { reason: failure.reason }) }, failure.kind === "request" ? 400 : failure.kind === "missing" ? 404 : 502)
   })
 
   // Strict, as the tool decodes its arguments: an unknown field, at any level, is a refusal.
@@ -226,7 +226,7 @@ export const SearchRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
         reading = true
         return readCitation(operationId, input, "http").pipe(Effect.map((result) =>
           "preview" in result ? { _tag: "Success" as const, success: result } :
-            { _tag: "Failure" as const, failure: { kind: "request" as const, message: result.message } }))
+            { _tag: "Failure" as const, failure: { kind: "request" as const, message: result.message, reason: result.reason } }))
       }
     ).pipe(
       Effect.onInterrupt(() => Effect.sync(() => {

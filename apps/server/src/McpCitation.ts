@@ -18,7 +18,8 @@ export const ReadCitationTool = Layer.effectDiscard(Effect.gen(function*() {
         "A JSON text item gives the location or fallback. preview.precision says how exactly the place is marked: line (the cited line), " +
         "passage (the lines of the passage together, because the statement did not single one out) or page (the page opens, nothing is marked). " +
         "An image frame, PDF crop or speech clip follows as image or audio. " +
-        "Only when choices are offered, repeat with the one-based choice. Request a fresh answer if unavailable.",
+        "Only when choices are offered, repeat with the one-based choice. A refusal carries a reason and a sentence that says what happened: " +
+        "ask the question again only for reference_unavailable and changed; for the others the sentence says what to do.",
       inputSchema: Schema.toJsonSchemaDocument(CitationInput, { onExcessProperty: "error" }).schema as McpSchema.ToolJson,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     }),

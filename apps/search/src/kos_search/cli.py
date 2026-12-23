@@ -113,12 +113,14 @@ def kind_cloud(job) -> bool:
     return job is not None and not isinstance(job, str) and job.locality == "cloud"
 
 
-def prepare(directory: Path, publisher_id: str | None = None) -> int:
-    from kos_search.store import Index, IndexBusy
+def prepare(directory: Path, publisher_id: str | None = None, keep_publisher: bool = False) -> int:
+    """Opens the index for the pipeline's stream `publisher_id` (None: the pipeline has none). `keep_publisher` is for a pipeline whose ID
+    could not be read: the store's own ID stays, nothing is emptied for it (SPEC-324, C3a)."""
+    from kos_search.store import KEEP_PUBLISHER, Index, IndexBusy
 
     operation = log.new_operation_id()
     try:
-        index = Index(directory).open(publisher_id=publisher_id)
+        index = Index(directory).open(publisher_id=KEEP_PUBLISHER if keep_publisher else publisher_id)
     except IndexBusy:
         log.event(10, "prepare", "INDEX_BUSY", operation_id=operation)
         return 3
@@ -222,6 +224,7 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--port", type=int, default=0)
         else:
             command.add_argument("--publisher-id")
+            command.add_argument("--keep-publisher", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "capabilities":
         from kos_search.server import capabilities
@@ -233,7 +236,9 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.publisher_id is not None and not PUBLISHER_ID.fullmatch(args.publisher_id):
             parser.error("invalid publisher identity")
-        return prepare(args.index, args.publisher_id)
+        if args.keep_publisher and args.publisher_id is not None:
+            parser.error("--keep-publisher and --publisher-id exclude each other")
+        return prepare(args.index, args.publisher_id, args.keep_publisher)
     return serve(args.index, args.port)
 
 

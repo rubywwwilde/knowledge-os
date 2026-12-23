@@ -7,7 +7,7 @@ A personal knowledge system for one person's files. Every file in a watched fold
 | You want to | Read |
 |---|---|
 | Install it on a Mac from scratch | [docs/install.md](docs/install.md) |
-| Run, update or move an installed copy | [docs/deployment.md](docs/deployment.md) |
+| Run, update or move an installed copy | [docs/deployment.md](docs/deployment.md) and [docs/operations.md](docs/operations.md) |
 | Develop it | [docs/development.md](docs/development.md) and [AGENTS.md](AGENTS.md) |
 | Understand what it holds | [docs/concept-of-use.md](docs/concept-of-use.md), [docs/model.md](docs/model.md), [docs/ontology.md](docs/ontology.md) |
 | See how it is built | [docs/architecture.md](docs/architecture.md) |

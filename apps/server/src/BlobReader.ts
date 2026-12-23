@@ -31,6 +31,12 @@ export const readChunk = Effect.fnUntraced(function*(
 const systemCode = (code: string | null) =>
   code === "EACCES" || code === "EPERM" || code === "EIO" || code === "EMFILE" ? code : "UNREADABLE"
 
+const refused = (op: OriginalRead, error: Unreadable) => {
+  const code = error.code ?? "UNREADABLE"
+  if (code === systemCode(code) || code === "BLOB_READ_FAILED") op.failure(code, "Unreadable", "BLOB_REFUSED")
+  else op.log("BLOB_REFUSED", { reason: code, code, error_class: "Unreadable" })
+}
+
 export const makeReader = Effect.fnUntraced(function*(root: string, pathOf: (id: string) => string | undefined) {
   const expected = yield* directory(root).pipe(Effect.orElseSucceed(() => undefined))
   const checkRoot = Effect.fnUntraced(function*() {
@@ -78,20 +84,25 @@ export const makeReader = Effect.fnUntraced(function*(root: string, pathOf: (id:
       offset += chunk.length
     }
     if (hash.digest("hex") !== contentHash(id)) return yield* unavailable("DIGEST_MISMATCH")
-    op.step("directory_after_hash")
-    yield* checkRoot()
-    op.step("entry_after_hash")
-    const after = yield* attempt(() => fs.lstat(blob, { bigint: true })).pipe(
-      Effect.mapError((e) => unavailable(e.code === "ENOENT" ? "BLOB_MISSING" : systemCode(e.code)))
-    )
-    if (!after.isFile() || before.dev !== after.dev || !Look.same(Look.of(before), Look.of(after))) {
-      return yield* unavailable("BLOB_CHANGED")
-    }
+    // The same comparison after the hash and, for a reader that renders from the descriptor, after the rendering (`unchanged`): the
+    // directory, the entry's device and inode, its size and both times are those from before the hash. A write in place moves the change time.
+    const same = Effect.fnUntraced(function*(stage: string) {
+      op.step("directory_" + stage)
+      yield* checkRoot()
+      op.step("entry_" + stage)
+      const after = yield* attempt(() => fs.lstat(blob, { bigint: true })).pipe(
+        Effect.mapError((e) => unavailable(e.code === "ENOENT" ? "BLOB_MISSING" : systemCode(e.code)))
+      )
+      if (!after.isFile() || before.dev !== after.dev || !Look.same(Look.of(before), Look.of(after))) {
+        return yield* unavailable("BLOB_CHANGED")
+      }
+    })
+    yield* same("after_hash")
     op.log("BLOB_VERIFIED", { size })
-    return { handle, size, bytes }
-  }, (effect, _, op, _maxSize) => effect.pipe(Effect.tapError((error) => Effect.sync(() => {
-    const code = error.code ?? "UNREADABLE"
-    if (code === systemCode(code) || code === "BLOB_READ_FAILED") op.failure(code, "Unreadable", "BLOB_REFUSED")
-    else op.log("BLOB_REFUSED", { reason: code, code, error_class: "Unreadable" })
-  }))))
+    const unchanged = same("after_render").pipe(
+      Effect.tap(() => Effect.sync(() => op.log("BLOB_UNCHANGED", { size }))),
+      Effect.tapError((error) => Effect.sync(() => refused(op, error)))
+    )
+    return { handle, size, bytes, unchanged }
+  }, (effect, _, op, _maxSize) => effect.pipe(Effect.tapError((error) => Effect.sync(() => refused(op, error)))))
 })

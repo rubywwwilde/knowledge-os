@@ -652,8 +652,14 @@ def test_a_name_row_with_no_run_or_a_run_the_store_does_not_list_may_go(tmp_path
 
 
 def test_a_name_read_from_a_recording_and_also_from_text_may_go(tmp_path, index):
-    reader, passages = named_world(tmp_path, index, rows=[("Aigerim Sadykova", "run-text")])
+    other = cid("the-other-text")
+    add_note(index, other, [{"id": "o1", "anchor": "o-f1", "text": "Aigerim Sadykova is here."}], file_ids=("file-o",))
+    reader, passages = named_world(tmp_path, index, runs=(("run-rec", REC, "transcripts"), ("run-other", other, "text")),
+                                   rows=[("Aigerim Sadykova", "run-other")])
     assert_goes(read_named(reader, passages, index))
+    # the graph's model gave it to a text whose note does not hold it: it was not read from there (SPEC-327, B5)
+    unheld = read_named(*named_world(tmp_path / "unheld", index, rows=[("Aigerim Sadykova", "run-text")]), index)
+    assert unheld.counters["facts_name_withheld"] == 1 and not her(unheld) and "Aigerim" not in shown(unheld)
     only_alias = named_world(tmp_path / "alias", index, rows=[("Aigerim", "run-text")])
     out = read_named(*only_alias[:1], only_alias[1], index)
     assert_withheld(out)                          # an alias of another norm_key is not a row of the name

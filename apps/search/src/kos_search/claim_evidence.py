@@ -159,6 +159,45 @@ def number_missing(text, sources, skip=frozenset()):
     return False
 
 
+_ALL_DIGIT_DATE = re.compile(r"(?<!\d)(\d+)([./-])(\d+)\2(\d+)(?!\d)")
+
+
+def year_day_pairs(line):
+    """The `(year, day)` pairs a line puts side by side, by digits and position only (SPEC-330, point 2). A year is a four-digit run
+    from 1900 to 2099, a day a run of one or two digits from 1 to 31. They stand beside each other when no digit run and at most one
+    word lie between them, on either side; in an all-digit date (three runs joined by the same `.`, `/` or `-`) the year stands beside
+    both other runs. No month word, no language rule."""
+    def year(run):
+        return len(run) == 4 and 1900 <= int(run) <= 2099
+
+    def day(run):
+        return len(run) <= 2 and 1 <= int(run) <= 31
+
+    runs = [(m.start(), m.end(), _digits(m[0])) for m in re.finditer(r"\d+", line)]
+    pairs = set()
+    for before, after in zip(runs, runs[1:]):
+        if len(re.findall(r"[^\W\d_]+", line[before[1]:after[0]])) > 1:
+            continue
+        for first, second in ((before[2], after[2]), (after[2], before[2])):
+            if year(first) and day(second):
+                pairs.add((int(first), int(second)))
+    for found in _ALL_DIGIT_DATE.finditer(line):
+        parts = [_digits(found[i]) for i in (1, 3, 4)]
+        for at, run in enumerate(parts):
+            if year(run):
+                pairs.update((int(run), int(other)) for to, other in enumerate(parts) if to != at and day(other))
+    return pairs
+
+
+def years_apart(text, lines, skip=frozenset()):
+    """How many `(year, day)` pairs of the statement `text` no line of `lines` (the cited passages' text lines and context lines, each
+    in check form) puts side by side. A year in `skip` (the year shown with its qualifier) is not looked at (SPEC-330, point 2)."""
+    have = set()
+    for line in lines:
+        have |= year_day_pairs(line)
+    return sum(1 for pair in year_day_pairs(text) if str(pair[0]) not in skip and pair not in have)
+
+
 def _year_with_date(line, written, year):
     """True when `line` writes `year` as part of the date `written`: the digit run next to a place where the date stands, on
     either side, with no other digit run and at most one word between them. A year that belongs to another date on the line does

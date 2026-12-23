@@ -32,6 +32,8 @@ export const ProcessingAnswer = Schema.Struct({
   descriptionAttempts: Schema.optionalKey(Schema.Struct({ epoch: Schema.Int, count: Schema.Int })),
   // What the conversion did not read, by job and reason (SPEC-111 W2): no stricter than the server's output.
   notRead: Schema.optionalKey(Schema.Array(Schema.Struct({ job: Schema.String, reason: Schema.String, units: Schema.Number }))),
+  // Present (true) while the pictures left out will be read by themselves when reading works again: the page model on this computer and Docling both up (SPEC-327 B2.6).
+  readLater: Schema.optionalKey(Schema.Boolean),
   // Present (true) only when the version's description failed or hit its spend cap and can be run again (SPEC-114).
   enrichAgain: Schema.optionalKey(Schema.Boolean),
   // With `enrichAgain` on a capped description of a recording (SPEC-114): the tooltip does not promise a plain base.
@@ -198,6 +200,7 @@ const pageWords: Readonly<Record<string, string>> = {
   model_refused: "the model refused",
   model_timeout: "it took too long",
   model_unreachable: "the model couldn't be reached",
+  model_unavailable: "the model was busy or failing",
   no_ocr: "no text was recognised",
   frame_limit: "the file has more than 16 pages",
   frame_bytes_limit: "the file's pages are too large to read together",
@@ -216,7 +219,19 @@ const losses: ReadonlyArray<string> = [
   "frame_bytes_limit",
   "frame_time_limit"
 ]
-const isLoss = (entry: NotRead): boolean => losses.includes(entry.reason)
+// SPEC-327 B2: the reasons that are the owner's choice, or lose nothing, so a note with only these is "Ready". Every other reason of the
+// page-reading job is a loss, an unknown one included: the list of what is a loss was closed before, and an unknown reason looked "Ready".
+const ownerChoice: ReadonlyArray<string> = [
+  "model_not_configured",
+  "egress_not_allowed",
+  "source_not_authorized",
+  "page_not_authorized",
+  "visual_unit_not_authorized",
+  "native_text_repeated",
+  "no_ocr"
+]
+const isLoss = (entry: NotRead): boolean =>
+  losses.includes(entry.reason) || (entry.job === "read_pages" && !ownerChoice.includes(entry.reason))
 
 const sentenceOf = (entry: NotRead): string => {
   const n = entry.units
@@ -239,6 +254,7 @@ const sentenceOf = (entry: NotRead): string => {
 
 // One sentence per entry: the losses first (text_incomplete, picture_beside, then the frame limits), then the others in
 // the service's order.
+const firstLosses: ReadonlyArray<string> = ["text_incomplete", "picture_beside", "frame_limit", "frame_bytes_limit", "frame_time_limit"]
 const notReadSentences = (list: Processing["notRead"]): string | undefined => {
   if (list === undefined || list.length === 0) return undefined
   const ordered = [
@@ -247,10 +263,22 @@ const notReadSentences = (list: Processing["notRead"]): string | undefined => {
     ...list.filter((entry) => entry.reason === "frame_limit"),
     ...list.filter((entry) => entry.reason === "frame_bytes_limit"),
     ...list.filter((entry) => entry.reason === "frame_time_limit"),
-    ...list.filter((entry) => !isLoss(entry))
+    ...list.filter((entry) => !firstLosses.includes(entry.reason))
   ]
   return ordered.map(sentenceOf).join(" ")
 }
+
+const readLaterWords = "It will be read by itself when reading works again."
+
+/** The sentences for a file whose description waits for its pictures (SPEC-327 B2.6), or undefined for any other. */
+const waitingForPictures = (processing: Processing): string | undefined =>
+  processing.state !== "enriching" || processing.running === true || processing.readLater !== true ? undefined : [
+    "The text is ready.", ...[notReadSentences(countable(processing.notRead))].filter((words) => words !== undefined),
+    "Pictures will be read by themselves when reading works again. The description follows then, or after the longest wait, by default a day."
+  ].join(" ")
+
+// The answer decodes loosely; a sentence is built only from an entry that counts a whole, positive number of units.
+const countable = (list: Processing["notRead"]) => list?.filter((entry) => Number.isInteger(entry.units) && entry.units > 0)
 
 const keyRefusedTitle =
   "Enrichment failed (the model provider did not accept the key). Check the key the models file names for the enrichment jobs. The note without enrichment is shown."
@@ -258,10 +286,12 @@ const keyRefusedTitle =
 export const describeProcessing = (processing: Processing, pipeline?: Availability): Described => {
   const described = describeState(processing, pipeline)
   const { state, why } = processing
+  const waiting = waitingForPictures(processing)
+  if (waiting !== undefined) return { label: "Partly read", title: waiting, tone: "warn", notRead: waiting }
   if (state !== "ready" && state !== "ready_base") return described
-  // The answer decodes loosely; a sentence is built only from an entry that counts a whole, positive number of units.
-  const notRead = processing.notRead?.filter((entry) => Number.isInteger(entry.units) && entry.units > 0)
-  const sentences = notReadSentences(notRead)
+  const notRead = countable(processing.notRead)
+  const listed = notReadSentences(notRead)
+  const sentences = listed !== undefined && processing.readLater === true ? `${listed} ${readLaterWords}` : listed
   const partly = notRead?.some(isLoss) === true
   const keyRefused = state === "ready_base" && why === "model_key_refused"
   const title = keyRefused ? keyRefusedTitle : described.title
@@ -300,7 +330,7 @@ const describeState = (processing: Processing, pipeline?: Availability): Describ
         if (reason?.startsWith(stopped)) {
           return {
             label: "Conversion stopped",
-            title: `Conversion stopped (${reason.slice(stopped.length)}). Restore the installed worker, matching policy and store, then restart the app.`,
+            title: `Conversion stopped (${reason.slice(stopped.length)}). Restore the installed worker, matching policy and store, then press Resume service in Operations: it allows one start that checks them again.`,
             tone: "warn"
           }
         }

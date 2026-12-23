@@ -113,7 +113,11 @@ const VersionAnswer = Schema.Struct({
   notRead: Schema.optionalKey(Schema.Array(Schema.Struct({
     job: Schema.String, reason: Schema.String, units: Schema.Int
   })).annotate({
-    description: "Pictures or pages the conversion did not read, by job and reason; present only on ready and ready_base."
+    description: "Pictures or pages the conversion did not read, by job and reason; present on ready and ready_base, and on enriching while the description waits for them."
+  })),
+  readLater: Schema.optionalKey(Schema.Boolean.annotate({
+    description: "Present, and true, only while the pictures in notRead will be read by themselves when the page model answers again. " +
+      "On enriching the description waits for them, at most a day by default; the text is there now."
   })),
   descriptionAttempts: Schema.optionalKey(Schema.Struct({ epoch: Schema.Int, count: Schema.Int }).annotate({
     description: "Counted description starts in the reported service epoch, excluding conversion and released starts. " +
@@ -208,6 +212,7 @@ const versionAnswer = (fileId: string, view: VersionView, result: Processing): t
     final: result.final,
     running: result.running === true,
     ...(result.notRead === undefined ? {} : { notRead: result.notRead }),
+    ...(result.readLater === true ? { readLater: true } : {}),
     ...(result.descriptionAttempts === undefined ? {} : { descriptionAttempts: result.descriptionAttempts }),
     ...(result.enrichAgain === true ? { enrichAgain: true } : {}),
     // `note` is given exactly when the column says the pipeline holds one, with the column's digest.

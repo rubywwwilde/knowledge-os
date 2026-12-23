@@ -19,6 +19,7 @@ import { ArrowUpToLine, Plus, Trash2, X } from "lucide-solid"
 import { children, createMemo, For, type JSX, Show } from "solid-js"
 import { OpenPicker } from "./commands/screen/index.ts"
 import { Add, Remove } from "./commands/value/index.ts"
+import { dateNote } from "./dateNote.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
 import { live } from "./lake/live.ts"
 import { matchesWords } from "./names.ts"
@@ -153,6 +154,7 @@ type FieldValue = PropertyValues["values"][number]
 function ValueItem(props: {
   readonly place: Extract<Place, "sheet" | "cell">
   readonly objectId: string
+  readonly propertyId: string
   readonly fieldName: string
   readonly value: FieldValue
 }): JSX.Element {
@@ -167,6 +169,11 @@ function ValueItem(props: {
   // date or a text is read once.
   const literal = isLiteral(props.value.object)
   const text = isText(props.value.object)
+  // SPEC-330: a day that an assertion of the graph made says where its year comes from; a day typed or changed by a person has no such
+  // assertion and shows as it is. Read only for a date, and only when a store has assertions about this object.
+  const isDate = props.value.object.typeIds.includes(SystemTypeId.date)
+  const note = () =>
+    isDate ? dateNote(live(Queries.assertionsAbout, props.objectId), props.propertyId, object().name, props.place) : undefined
   const edit = nameEdit(props.value.object.id, object)
   const field = createInlineText(
     literal
@@ -221,6 +228,13 @@ function ValueItem(props: {
           <span class="kos-control kos-literal" onMouseDown={(event) => focusFromCell(event, input)}>
             {nameField(() => `Value of ${props.fieldName}`)}
             {remove()}
+            <Show when={note()}>
+              {(shown) => (
+                <span class="kos-date-words" classList={{ "kos-date-words-clipped": shown().clipped }} title={shown().title}>
+                  {shown().text}
+                </span>
+              )}
+            </Show>
           </span>
         }
       >
@@ -398,7 +412,13 @@ export function FieldValues(props: {
               <>
                 {pickerAt({ before: relationId })}
                 <div class="kos-value-line">
-                  <ValueItem place={props.place} objectId={props.objectId} fieldName={name()} value={shown()} />
+                  <ValueItem
+                    place={props.place}
+                    objectId={props.objectId}
+                    propertyId={props.propertyId}
+                    fieldName={name()}
+                    value={shown()}
+                  />
                   <AddNext
                     place={props.place}
                     objectId={props.objectId}

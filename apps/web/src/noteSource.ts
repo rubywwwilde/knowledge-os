@@ -345,7 +345,7 @@ export const noteRemark = (view: Extract<NoteView, { status: "shown" }>): string
   const processing = view.processing
   if (view.remark !== undefined) return view.remark
   if (processing === undefined) return undefined
-  if (processing.state === "enriching") return "Enriching; this is the note before enrichment."
+  if (processing.state === "enriching") return processing.notRead ?? "Enriching; this is the note before enrichment."
   if (processing.state === "ready_base") return processing.title
   // A ready note that was not read in full says so, in the sentences alone (SPEC-111 W4).
   if (processing.state === "ready" && processing.notRead !== undefined) return processing.notRead

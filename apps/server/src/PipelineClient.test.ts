@@ -692,6 +692,41 @@ describe("PipelineClient, SPEC-021", () => {
     expect(fetch.mock.calls.every((call) => (call[1] as RequestInit | undefined)?.method !== "POST")).toBe(true)
   })
 
+  describe("a file whose text is there and whose description has not begun (SPEC-327, B2.3)", () => {
+    const converted = (worker: Record<string, unknown>, epoch = 0) => ({...ok, epoch, source, final: false, workers: [worker]})
+    const idle = {state: "idle"}
+    const describing = {state: "working", item, unit: newUnit, step: "describe"}
+    const other = {state: "working", item: "00000000-0000-7000-8000-000000000009", unit: newUnit, step: "describe"}
+    const readingPictures = {state: "working", item, unit: newUnit, step: "convert"}
+
+    it.each([["nothing runs", idle], ["another file is described", other], ["its pictures are read", readingPictures]])(
+      "is let go without a verdict when %s", async (_name, worker) => {
+      const {client, ctx, fetch} = setup()
+      fetch.mockResolvedValueOnce(acknowledged())
+      fetch.mockResolvedValueOnce(receipted(converted(worker)))
+      fetch.mockResolvedValueOnce(page([receipt, ...first], 5))
+      expect(await (await client.submit(source, ctx))()).toEqual({ok: false, waiting: true, digest, epoch: 0, reason: "description_waiting"})
+      expect(await (await client.observeFrom(ctx, converted(worker) as never))()).toMatchObject({waiting: true, epoch: 0})
+      expect(fetch).toHaveBeenCalledTimes(3)
+    })
+
+    it("is watched while its description runs, and let go when the description goes back to wait", async () => {
+      const {client, ctx, fetch} = setup()
+      fetch.mockResolvedValueOnce(response(converted(describing)))
+      fetch.mockResolvedValueOnce(response(converted(idle)))
+      expect(await (await client.observeFrom(ctx, converted(describing) as never))()).toMatchObject({ok: false, waiting: true, epoch: 0})
+      expect(fetch).toHaveBeenCalledTimes(2)
+    })
+
+    it("is let go after a restart too, at the restart's epoch and not at the earlier one", async () => {
+      const {client, ctx, fetch} = setup()
+      fetch.mockResolvedValueOnce(response(ok))
+      fetch.mockResolvedValueOnce(response({...converted(idle, 6), again: {from: 0, outcome: "restarted", event: 6}}))
+      fetch.mockResolvedValueOnce(page([receipt, ...first, {seq: 6, change: "started_again", item_id: item}, ...completed(6, 7, newUnit)], 10))
+      expect(await (await client.again(ctx))()).toEqual({ok: false, waiting: true, digest, epoch: 6, baseline: 0, reason: "description_waiting"})
+    })
+  })
+
   it("starts the limit only when the feed shows the target epoch's first unit", async () => {
     const {client, ctx, fetch} = setup()
     const waiting = {...ok, source, final: false, stage: "convert", state: "waiting", reason: "intake_unfinished", note: null,

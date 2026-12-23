@@ -5,14 +5,18 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Files, Folders, Objects } from "@knowledge-os/lake/operations"
 import { Clock, Effect, Fiber, FileSystem, Layer, Schema, type Scope } from "effect"
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { vi } from "vitest"
 import { AnswerAnswer, AnswerBody, AnswerTools, AnswerGraph, AnswerParameters, AnswerPassage, AnswerRequestBody, AnswerStatement, GraphFact, makeAnswer, MeaningCheck } from "./McpAnswer.ts"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import { CurrentWorkspace } from "./Workspace.ts"
 import * as processApi from "./PipelineProcess.ts"
-import { issueCitation, makeCitation } from "./CitationPreview.ts"
+import { issueCitation, makeCitation, makeCitationWith } from "./CitationPreview.ts"
 import { BlobStore } from "./BlobStore.ts"
+import { Unreadable } from "./Unreadable.ts"
 import { NoteUnavailable, PipelineView } from "./PipelineView.ts"
 import { SearchParameters } from "./McpSearch.ts"
 import {
@@ -147,6 +151,12 @@ describe("the answer's schemas", () => {
     refuses(AnswerGraph, { ...graph, facts: [{ ...fact, origin: "person" }] })
   })
 
+  it("says in the description of the marks that number_not_in_cited covers a year no cited line puts beside its day (SPEC-330)", () => {
+    const description = JSON.stringify(Schema.toJsonSchemaDocument(AnswerBody))
+    assert.include(description, "number_not_in_cited (a figure is not in them in this notation, or a year stands beside a day that no cited line puts together)")
+    assert.include((AnswerTools.tools.answer as { description?: string }).description ?? "", "or a year that no cited line puts beside its day")
+  })
+
   it("tells an agent, in the tool's description and in `index.complete`, that an incomplete index means the answer may miss something (SPEC-068 Amendment 1)", () => {
     const sentence = "index.complete false means notes or their meaning were still being indexed when the passages were found, " +
       "so the answer may miss what they hold; say so with the answer."
@@ -208,10 +218,10 @@ const harness = Effect.fnUntraced(function*(over: Partial<SearchApi> = {}, note:
   )))
   const folder = yield* copy.run(Folders.record({ name: "Library" }))
   let made = 0
-  const file = (contentId: string) =>
+  const file = (contentId: string, size = 12) =>
     copy.run(Files.record({
       placement: { folderId: folder.id, path: `file-${++made}.md` },
-      version: { contentId, size: 12, modifiedAt: "2026-11-30T09:00:00Z" }
+      version: { contentId, size, modifiedAt: "2026-11-30T09:00:00Z" }
     }))
   return { answerFor, asked, lines, copy, file, api }
 })
@@ -547,21 +557,157 @@ describe("the answer function", () => {
       }).pipe(Effect.provide(Layer.mergeAll(blobs, Layer.succeedContext(h.copy.context),
         Layer.mock(PipelineView)({ note }), Layer.succeed(Clock.Clock, Clock.Clock.defaultValue()))))
       const count = reads
-      assert.deepInclude(yield* read("bad", { reference: "0".repeat(64) }, "mcp"), { reason: "reference_unavailable" })
+      assert.deepInclude(yield* read("bad", { reference: "0".repeat(64) }, "mcp"),
+        { reason: "reference_unavailable", message: "This link no longer works. Ask the question again." })
       assert.deepInclude(yield* read("choice", { reference, choice: 1 }, "http"), { reason: "invalid_choice" })
       assert.deepInclude(yield* read("wrong", { reference }, "mcp"), { reason: "reference_unavailable" })
       assert.strictEqual(reads, count)
       assert.deepInclude(yield* read("open", { reference }, "http"),
         { preview: { kind: "text", text: markdown }, fileId: selected.id, answerOperationId: op, epoch: 2 })
       epoch++
-      assert.deepInclude(yield* read("stale", { reference }, "http"), { reason: "changed" })
+      assert.deepInclude(yield* read("stale", { reference }, "http"),
+        { reason: "changed", message: "The file or its note has changed since the answer. Ask the question again." })
       yield* h.copy.run(Objects.trash({ id: selected.id }))
       const before = reads
-      assert.deepInclude(yield* read("trash", { reference }, "http"), { reason: "changed" })
+      assert.deepInclude(yield* read("trash", { reference }, "http"),
+        { reason: "in_trash", message: "The file is in the trash or was removed, so its place cannot be opened." })
       assert.strictEqual(reads, before)
       assert.notInclude(JSON.stringify(h.lines), reference)
       assert.notInclude(JSON.stringify(h.lines), markdown)
     })), 60_000)
+
+  it.live("says what happened when a place cannot be opened, and waits for a slow reader within one clock (SPEC-328, B4 and B5)", () =>
+    live(Effect.gen(function*() {
+      const markdown = "A statement."
+      const sha256 = createHash("sha256").update(markdown).digest("hex")
+      const contentId = "sha256:" + sha256
+      const fileIds: Array<string> = []
+      let mode: "ok" | "away" | "none" = "ok"
+      let delay = 0
+      let broken = false
+      let sentExtra = 0
+      const note: PipelineView["Service"]["note"] = () => mode === "away" ? Effect.fail(new NoteUnavailable({ reason: "unavailable", retryable: true })) :
+        Effect.succeed(mode === "none" ? { found: false } as any :
+          { found: true, epoch: 2, final: true, sha256, markdown, describe: { state: "done" } })
+      const h = yield* harness({
+        answer: (operationId) => Effect.succeed({
+          operationId, searchOperationId: operationId, searchReused: false,
+          answer: { ...body, passages: [{ ...passage, contentId, fileIds, note: { contentId, epoch: 2 },
+            range: { offset: 0, bytes: Buffer.byteLength(markdown) }, kind: "text", text: markdown,
+            sentBytes: Buffer.byteLength(markdown) + sentExtra }], statements: [statement] }
+        })
+      }, note)
+      const selected = yield* h.file(contentId)
+      fileIds.push(selected.id)
+      const reference = (yield* h.answerFor(op, { query: "Which?" }, "http")).answer.statements[0]!.destinations![0]!.reference!
+      // The same passage with a size that does not match its text: the worker is not asked, and the preview is a passage.
+      sentExtra = 1
+      const passageReference = (yield* h.answerFor(op, { query: "Which?" }, "http")).answer.statements[0]!.destinations![0]!.reference!
+      sentExtra = 0
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped()
+      const real = BlobStore.layer(directory + "/blobs").pipe(Layer.provide(NodeServices.layer))
+      // A reader that delivers slowly: its open waits `delay` before it hashes.
+      const slow = Layer.effect(BlobStore)(Effect.gen(function*() {
+        const store = yield* BlobStore
+        return BlobStore.of({ ...store, open: ((id: string, o: any, max: any) =>
+          Effect.sleep(delay).pipe(Effect.flatMap(() => store.open(id, o, max)),
+            Effect.map((opened) => broken ? { ...opened, unchanged: Effect.fail(new Unreadable({ code: "BLOB_CHANGED", reason: "x" })) } : opened))) as typeof store.open })
+      })).pipe(Layer.provideMerge(real))
+      let stored = false
+      const read = yield* Effect.gen(function*() {
+        const store = yield* BlobStore
+        yield* fs.writeFileString(store.pathOf(contentId)!, markdown)
+        stored = true
+        return yield* makeCitationWith(900)
+      }).pipe(Effect.provide(Layer.mergeAll(slow, Layer.succeedContext(h.copy.context),
+        Layer.mock(PipelineView)({ note }), Layer.succeed(Clock.Clock, Clock.Clock.defaultValue()))))
+      assert.isTrue(stored)
+      const sentence = (reason: string) => (reasons as any)[reason]
+      const reasons = {
+        note_unavailable: "The note could not be read just now. Try again in a minute.",
+        changed: "The file or its note has changed since the answer. Ask the question again.",
+        original_timeout: "The place could not be opened in time. Try again."
+      }
+      mode = "away"
+      assert.deepInclude(yield* read("away", { reference }, "http"), { reason: "note_unavailable", message: sentence("note_unavailable") })
+      mode = "none"
+      assert.deepInclude(yield* read("none", { reference }, "http"), { reason: "changed", message: sentence("changed") })
+      mode = "ok"
+      // Past the clock: refused as a time-out, in about the clock and no later, and the place is free for the next preview.
+      delay = 5_000
+      const began = yield* Clock.currentTimeMillis
+      assert.deepInclude(yield* read("late", { reference }, "http"), { reason: "original_timeout", message: sentence("original_timeout") })
+      assert.isBelow((yield* Clock.currentTimeMillis) - began, 2_500)
+      delay = 0
+      assert.deepInclude(yield* read("free", { reference }, "http"), { preview: { kind: "text", text: markdown } })
+      // Two slow readers that take a third of the clock each, and a third that waits for them: all three open.
+      delay = 400
+      const three = yield* Effect.all([read("a", { reference }, "http"), read("b", { reference }, "http"), read("c", { reference }, "http")],
+        { concurrency: 3 })
+      for (const each of three) assert.deepInclude(each, { preview: { kind: "text", text: markdown } })
+      // Written to while it rendered (`unchanged` fails): nothing is sent, and the same for a passage the renderer made nothing of.
+      broken = true
+      const sentence2 = "The original could not be read just now. Try again."
+      assert.deepInclude(yield* read("written", { reference }, "http"), { reason: "original_unreadable", message: sentence2 })
+      assert.deepInclude(yield* read("written2", { reference: passageReference }, "http"), { reason: "original_unreadable", message: sentence2 })
+      broken = false
+      assert.deepInclude(yield* read("passage", { reference: passageReference }, "http"), { preview: { kind: "passage", reason: "invalid_location" } })
+      // The stored original removed: missing, not a passing fault.
+      yield* fs.remove(directory + "/blobs/" + sha256)
+      delay = 0
+      assert.deepInclude(yield* read("gone", { reference }, "http"), { reason: "missing_original" })
+      const rejected = h.lines.filter(line => line.block === "CITATION_REJECTED").map(line => line.reason)
+      assert.deepStrictEqual(rejected, ["note_unavailable", "changed", "original_timeout", "original_unreadable", "original_unreadable", "missing_original"])
+    })), 60_000)
+
+  it.live("opens a place near the end of a recording over 10 MB for the page and for an agent, and reads its bytes once (SPEC-328, test 1)", () =>
+    live(Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped()
+      // A tone that changes every second, 16 kHz mono: 11 MB, over the 10,000,000 bytes that stopped a citation before.
+      const wav = join(directory, "tone.wav")
+      execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*(300+40*floor(t))*t):s=16000:d=345",
+        "-c:a", "pcm_s16le", wav])
+      const original = readFileSync(wav)
+      assert.isAbove(original.length, 10_000_000)
+      const hash = (data: string | Buffer) => createHash("sha256").update(data).digest("hex")
+      const contentId = "sha256:" + hash(original)
+      const markdown = "---\naudio_stream: 0\n---\n\n[330.0] The tone of the 330th second."
+      const note = () => Effect.succeed({ found: true, epoch: 2, final: true, sha256: hash(markdown), markdown,
+        describe: { state: "done" } } as const)
+      const h = yield* harness({}, note)
+      const file = yield* h.file(contentId, original.length)
+      const blobs = BlobStore.layer(directory + "/blobs").pipe(Layer.provide(NodeServices.layer))
+      const range = { offset: 0, bytes: Buffer.byteLength(markdown) }
+      const { issue, read } = yield* Effect.gen(function*() {
+        const store = yield* BlobStore
+        const workspace = yield* CurrentWorkspace
+        writeFileSync(store.pathOf(contentId)!, original)
+        const p = decode(AnswerPassage, { ...passage, contentId, fileIds: [file.id], kind: "media", range,
+          note: { contentId: "sha256:" + hash(markdown), epoch: 2 } })
+        const lake = yield* LakeStore
+        const clock = yield* Clock.Clock
+        const issue = (channel: "http" | "mcp") => issueCitation(lake, clock, channel, op, decode(AnswerStatement, statement), p,
+          { kind: "time", passage: 1, segment: 1, startMs: 330_000, endMs: 331_000, noteRange: range }, workspace.id, file.id).reference!
+        return { issue, read: yield* makeCitation }
+      }).pipe(Effect.provide(Layer.mergeAll(blobs, Layer.succeedContext(h.copy.context),
+        Layer.mock(PipelineView)({ note }), Layer.succeed(Clock.Clock, Clock.Clock.defaultValue()))))
+      const truth = execFileSync("ffmpeg", ["-v", "error", "-i", wav, "-ss", "330", "-t", "1", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"],
+        { maxBuffer: 10_000_000 })
+      for (const channel of ["http", "mcp"] as const) {
+        const result = yield* read("big-" + channel, { reference: issue(channel) }, channel)
+        if (!("preview" in result && result.preview.kind === "time")) throw new Error("no clip over " + channel)
+        assert.deepInclude(result.preview, { startMs: 330_000, endMs: 331_000, transcriptStartMs: 330_000, sampleCount: 16_000 })
+        assert.isTrue(Buffer.from(result.preview.data, "base64").subarray(44).equals(truth))
+        assert.notProperty(result.preview, "clipMethod")
+        const returned = h.lines.find(line => line.operation_id === "big-" + channel && line.block === "CITATION_RETURNED")!
+        assert.strictEqual(returned.clip_method, "seek")
+        for (const block of ["BLOB_OPENED", "BLOB_VERIFIED", "BLOB_UNCHANGED", "BLOB_CLOSED"]) {
+          assert.lengthOf(h.lines.filter(line => line.preview_operation_id === "big-" + channel && line.block === block), 1, block)
+        }
+      }
+    })), 120_000)
 
   it.live("copies the input's `graph` into the child's request only when it is given (SPEC-105 AC-9)", () =>
     live(Effect.gen(function*() {

@@ -8,19 +8,20 @@ from html import unescape
 from io import BytesIO
 import json
 from math import ceil, floor, isfinite
+import os
 import re
+import signal
 import subprocess
 import sys
-import tempfile
 import unicodedata
 import wave
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
 
-# This worker starts in isolation. Match the server's verified input cap
-# (ReadFile.largest) and the PDFium converter's page and text budgets.
-MAX_INPUT_BYTES = 10_000_000
+# This worker starts in isolation. The original is the server's verified descriptor 3, read-only; its size decides nothing here:
+# the bounds below (pages, pixels, frames, characters, seconds) are what decide the memory (SPEC-328, B1 and B2).
+ORIGINAL_FD = 3
 MAX_PDF_PAGES = 2_000
 MAX_PDF_CHARACTERS = 2_000_000
 MAX_PAGE_CHARACTERS = 100_000
@@ -146,7 +147,7 @@ def stamped(target, precision, why, count):
 
 
 def paragraphs_of(data):
-    with ZipFile(BytesIO(data)) as package:
+    with ZipFile(data) as package:
         part = package.getinfo("word/document.xml")
         if part.file_size > 8_000_000 or sum(x.filename == part.filename for x in package.infolist()) != 1:
             return None
@@ -305,7 +306,7 @@ def line_options(doc, request, line, numbers):
 
 def pdf(data, request, lines, chosen, choice):
     import pypdfium2 as pdfium
-    with pdfium.PdfDocument(data) as doc:
+    with pdfium.PdfDocument(data) as doc:      # an open file: PDFium reads the pages it needs
         span = request.get("page") or {"first": 1, "last": len(doc)}
         first, last = span["first"], span["last"]
         if not 1 <= first <= last <= len(doc):
@@ -354,12 +355,72 @@ def pdf(data, request, lines, chosen, choice):
             page.close()
 
 
-def audio(data, request):
+SETTLE_MS = 10_000          # a seek lands this long before the clip, so the decoder has settled when the clip begins
+EXTRA_MS = 10               # asked of ffmpeg beyond the clip and cut: after a seek in Matroska the count can be a sample short
+SEEK_SECONDS, START_SECONDS = 5, 20     # ffmpeg's own bound with a seek, and decoding from the start
+
+
+def _terminate(number, frame):
+    raise SystemExit(128 + number)
+
+
+def _ffmpeg(args, seconds):
+    """Run ffmpeg or ffprobe on descriptor 3 from its first byte. SIGTERM ends this worker and, with `subprocess.run`, the child, but is
+    handled only here: in a long C call of PDFium or Pillow the worker stays killable by the default action."""
+    os.lseek(ORIGINAL_FD, 0, os.SEEK_SET)
+    previous = signal.signal(signal.SIGTERM, _terminate)
+    try:
+        return subprocess.run(args, stdin=subprocess.DEVNULL, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              pass_fds=(ORIGINAL_FD,), timeout=seconds).stdout
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+MEDIA = ["-protocol_whitelist", "fd", "-format_whitelist", "wav,ogg,mp3,aac,flac,mov,matroska,webm"]
+# The containers whose seek was measured against the transcript's clock (test_citation_large.py) and keep times with the sound. A container
+# that is allowed above and not named here is decoded from the start until a test covers it. A WAV is decided by its header (below).
+SEEK_CONTAINERS = {"ogg", "mp3", "aac", "flac", "mov", "matroska", "webm"}
+
+
+def exact_rate(size, sample_rate, samples, bit_rate):
+    """Whether a WAV's header rate in bytes is exact for its first packet (B3): `size x 8 x sample rate = samples x bit rate`, in whole
+    numbers. Any missing or odd value is not exact."""
+    values = (size, sample_rate, samples, bit_rate)
+    return all(type(v) is int and v > 0 for v in values) and size * 8 * sample_rate == samples * bit_rate
+
+
+def _whole(value):
+    if type(value) is int:
+        return value
+    return int(value) if isinstance(value, str) and value.isdigit() else None
+
+
+def seek_is_exact(stream):
+    """Whether a clip may be reached by a seek. Every allowed container other than WAV keeps times with the sound; a WAV keeps none, and
+    after a seek ffmpeg works the time out from the header's rate in bytes, so the rule above decides, asked of the first packet of the
+    chosen track. In any other case, a missing value included, the answer is no and the clip is decoded from the start."""
+    select = str(stream) if type(stream) is int and stream >= 0 else "a:0"
+    try:
+        out = _ffmpeg(["ffprobe", "-v", "error", *MEDIA, "-select_streams", select, "-read_intervals", "%+#1",
+                       "-show_entries", "format=format_name:stream=sample_rate,bit_rate,time_base:packet=size,duration",
+                       "-of", "json", "-fd", str(ORIGINAL_FD), "-i", "fd:"], SEEK_SECONDS)
+        found = json.loads(out)
+        names = str(found.get("format", {}).get("format_name", "")).split(",")
+        if "wav" not in names:
+            return bool(SEEK_CONTAINERS & set(names))
+        track, packet = found["streams"][0], found["packets"][0]
+        rate = _whole(track.get("sample_rate"))
+        if track.get("time_base") != f"1/{rate}":
+            return False
+        return exact_rate(_whole(packet.get("size")), rate, _whole(packet.get("duration")), _whole(track.get("bit_rate")))
+    except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError, AttributeError, TypeError):
+        return False
+
+
+def audio(_source, request):
     start, end = request["startMs"], request["endMs"]
     if not 0 <= start < end <= 7_200_000 or end - start > 120_000:
         return fallback("invalid_location")
-    if len(data) > MAX_INPUT_BYTES:
-        return fallback("limit")
     requested_start, requested_end = start, end
     expanded = request.get("context") is True
     if expanded:
@@ -369,20 +430,20 @@ def audio(data, request):
         if end - start > 120_000:
             return fallback("limit")
     samples = (end - start) * 16
-    # Accept only audio/video containers from the speech reader. No playlist or file access.
+    # Accept only audio/video containers from the speech reader. No playlist or file access: only descriptor 3 is given to the demuxer.
     stream = request.get("audioStream")
     track = ["-map", f"0:{stream}"] if type(stream) is int and stream >= 0 else []
-    args = ["ffmpeg", "-v", "error", *(["-xerror"] if expanded else []), "-nostdin", "-protocol_whitelist", "fd",
-            "-format_whitelist", "wav,ogg,mp3,aac,flac,mov,matroska,webm",
-            "-fd", "0", "-i", "fd:", *track, "-ss", str(start / 1000), "-t", str((end-start)/1000),
-            "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"]
-    # Even a trailing MP4 index is reachable through this anonymous regular
-    # file. Only stdin is passed to the demuxer. No file or network protocol.
-    with tempfile.TemporaryFile() as source:
-        source.write(data)
-        source.seek(0)
-        pcm = subprocess.run(args, stdin=source, check=True, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, timeout=5).stdout
+    length = str((end - start + EXTRA_MS) / 1000)
+    seek = start > SETTLE_MS and seek_is_exact(stream)
+    head = ["ffmpeg", "-v", "error", *(["-xerror"] if expanded else []), "-nostdin", *MEDIA]
+    if seek:
+        args = [*head, "-ss", str((start - SETTLE_MS) / 1000), "-fd", str(ORIGINAL_FD), "-i", "fd:", *track, "-ss", str(SETTLE_MS / 1000), "-t", length]
+    else:
+        args = [*head, "-fd", str(ORIGINAL_FD), "-i", "fd:", *track, "-ss", str(start / 1000), "-t", length]
+    args += ["-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"]
+    pcm = _ffmpeg(args, SEEK_SECONDS if seek else START_SECONDS)[:samples * 2 + 2 * 16 * EXTRA_MS]
+    if len(pcm) > samples * 2:
+        pcm = pcm[:samples * 2]
     if expanded and len(pcm) < samples * 2:
         # Use only complete milliseconds decoded on the selected stream.
         end = start + len(pcm) // 32
@@ -392,7 +453,7 @@ def audio(data, request):
         pcm = pcm[:samples * 2]
     if len(pcm) != samples * 2:
         return fallback("invalid_location")
-    metadata = {"mode": "context" if expanded else "exact", "sampleCount": samples,
+    metadata = {"mode": "context" if expanded else "exact", "sampleCount": samples, "clipMethod": "seek" if seek else "start",
                 "transcriptStartMs": requested_start, "transcriptEndMs": requested_end}
     if type(stream) is int and stream >= 0:
         metadata["audioStream"] = stream
@@ -410,7 +471,7 @@ def audio(data, request):
 
 def frame(data, request, lines, chosen, choice):
     from PIL import Image, ImageOps
-    with Image.open(BytesIO(data), formats=("PNG", "JPEG", "TIFF", "GIF", "WEBP", "BMP")) as image:
+    with Image.open(data, formats=("PNG", "JPEG", "TIFF", "GIF", "WEBP", "BMP")) as image:
         count = getattr(image, "n_frames", 1)
         if count > 128 or image.width * image.height * count > 60_000_000:
             return fallback("limit")
@@ -462,11 +523,17 @@ def preview(request, data):
     return stamped(result, precision, why, count)
 
 
+def original():
+    """The verified original: descriptor 3, read-only, from its first byte. Nothing is copied."""
+    os.fstat(ORIGINAL_FD)
+    os.lseek(ORIGINAL_FD, 0, os.SEEK_SET)
+    return open(ORIGINAL_FD, "rb", closefd=False)
+
+
 if __name__ == "__main__":
     try:
         header = json.loads(sys.stdin.buffer.readline(2_000_000))
-        data = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
-        result = fallback("limit") if len(data) > MAX_INPUT_BYTES else preview(header, data)
+        result = preview(header, None if header["kind"] == "text" else original())
     except Exception:
         result = fallback("render_failed")
     print(json.dumps(result, allow_nan=False))

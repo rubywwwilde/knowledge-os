@@ -80,6 +80,7 @@ LANGUAGE_CODES = ("ru", "kk", "en")
 LOOPBACK = frozenset({"127.0.0.1", "::1"})
 CONFIG_VARIABLE = "KOS_MODELS_CONFIG"
 OFFLINE = "MEMORY_OS_KWIZ_OFFLINE"
+LOCAL_ONLY = "KOS_LOCAL_MODELS_ONLY"   # SPEC-327 B1: `1` forbids every cloud recipient on this instance
 TEXT_POLICY = "MEMORY_OS_KWIZ_TEXT_SHA256"
 OPENAI_BASE = "https://api.openai.com/v1"
 
@@ -117,7 +118,7 @@ REASONS = (
     "job_must_be_local", "fallback_crosses_locality", "fallback_not_built", "same_as_invalid",
     "job_without_egress", "legacy_variable_with_file", "override_invalid",
     "override_provider_unknown", "override_provider_mismatch", "job_layer_not_allowed", "search_rule_invalid",
-    "key_missing", "key_file_unsafe", "answer_cap_invalid", "job_retired")
+    "key_missing", "key_file_unsafe", "answer_cap_invalid", "job_retired", "cloud_forbidden")
 
 
 @dataclass(frozen=True)
@@ -130,7 +131,8 @@ class Reason:
     provider: str | None = None
 
     def as_json(self):
-        return {"reason": self.reason, "path": self.config_path, "variable": self.variable, "line": self.line}
+        return {"reason": self.reason, "path": self.config_path, "variable": self.variable, "line": self.line,
+                **({"provider": self.provider} if self.provider is not None else {})}
 
 
 @dataclass(frozen=True)
@@ -219,6 +221,7 @@ class Effective:
     weights_state: dict = field(default_factory=dict)
     offline: bool = False
     text_only: bool = False
+    local_only: bool = False                      # SPEC-327 B1: `KOS_LOCAL_MODELS_ONLY=1` was in force when this was loaded
 
     @property
     def valid(self):
@@ -983,14 +986,14 @@ def _build_jobs(shape, errors):
     if layer == "customer":
         for name, provider in providers.items():
             if provider.locality == "cloud":   # also a provider refused for its form: both reasons in one pass
-                errors.append(Reason("customer_layer_cloud", render_path("providers", name)))
+                errors.append(Reason("customer_layer_cloud", render_path("providers", name), provider=name))
                 customer_bad.add(name)
     elif layer is not None:
         for rule in shape.rules:
             target = providers.get(rule.to)
             if (not rule.bad and "customer" in rule.layers and target is not None and not target.bad
                     and target.locality == "cloud"):
-                errors.append(Reason("customer_layer_cloud", render_path("egress", rule.index)))
+                errors.append(Reason("customer_layer_cloud", render_path("egress", rule.index), provider=rule.to))
     # job_provider_unknown / job_protocol_mismatch / job_must_be_local
     for name, job in raw.items():
         if job["bad"]:
@@ -1492,6 +1495,29 @@ def _offline_policy(eff, data):
     return None
 
 
+def _local_only_state(environ):
+    """`(on, problem)` of `KOS_LOCAL_MODELS_ONLY`. The loader's callers do not all hand it the whole environment (the graph passes the
+    models file's name only), so the process environment is read as well; the setting is on when either holds `1`, and a value
+    other than `1` in either refuses the start: a typing error must not open the cloud."""
+    values = [source[LOCAL_ONLY] for source in (environ, os.environ) if LOCAL_ONLY in source]
+    if not values:
+        return False, None
+    if any(value != "1" for value in values):
+        return False, Reason("override_invalid", variable=LOCAL_ONLY)
+    return True, None
+
+
+def _local_only_errors(eff):
+    """Every provider of the result must be declared `local` and on loopback, or a local runtime, used by a job or not. A `cloud`
+    provider (a forwarding proxy on loopback too) and a provider with no declared locality (a page model given by variables) are not."""
+    found = []
+    for name, provider in eff.providers.items():
+        if provider.locality == "local" and (provider.runtime or provider.loopback):
+            continue
+        found.append(Reason("cloud_forbidden", config_path=render_path("providers", name) if eff.file_mode else None, provider=name))
+    return found
+
+
 def load(environ, *, config_path=None, keys="resolve", embed_only=False):
     """The effective configuration of `environ`.
 
@@ -1524,7 +1550,12 @@ def load(environ, *, config_path=None, keys="resolve", embed_only=False):
         except LegacyInvalid as error:
             return Effective(origin="env", errors=[Reason("override_invalid", variable=error.variable)])
         _apply_embed(eff, environ)
-        if keys != "skip":
+        eff.local_only, problem = _local_only_state(environ)
+        if problem is not None:
+            return Effective(origin="env", errors=[problem])
+        if eff.local_only:
+            eff.errors = [*eff.errors, *_local_only_errors(eff)]
+        if keys != "skip" and not eff.errors:
             _resolve_keys_legacy(eff, environ, keys)
         _weights_state(eff)
         return eff
@@ -1568,6 +1599,11 @@ def load(environ, *, config_path=None, keys="resolve", embed_only=False):
     eff.errors = errors
     if not errors:
         _apply_embed(eff, environ)
+    eff.local_only, problem = _local_only_state(environ)
+    if problem is not None:
+        errors.append(problem)
+    elif eff.local_only:
+        errors.extend(_local_only_errors(eff))      # after every present refusal, before any key is read
     if keys != "skip" and not errors:
         key_errors = []
         _resolve_keys(eff, environ, keys, key_errors)
@@ -1660,6 +1696,21 @@ class Policy:
             if rule.sources == "all" or digest in (rule.listed or {}):
                 return True
         return False
+
+
+    def transcript_digests(self, provider_name, model):
+        """The digests of the recordings that rules of the file name for exactly this recipient, model and layer, by the matching
+        of `transcript_consent` (SPEC-327 B5, DEC-446), as a sorted list. Only a local recipient has any: a cloud answer or reranker
+        needs a rule for all sources. A rule for all sources lists nothing: its flag already says it."""
+        provider = self.providers.get(provider_name)
+        if provider is None or _is_cloud(provider):
+            return []
+        found = set()
+        for rule in self.rules:
+            if rule.sources == "all" or not _rule_could_match(rule, self.providers, provider_name, self.layer, "transcripts", model):
+                continue
+            found.update(digest for digest in (rule.listed or {}) if isinstance(digest, str) and _DIGEST.fullmatch(digest))
+        return sorted(found)
 
 
 def _job_rule_matches(eff, rule, job, material):
@@ -1809,7 +1860,7 @@ def report(eff, *, defer_env_keys=False, environ=None):
                   and _is_cloud(eff.providers[j.provider]) for j in eff.jobs.values())
     return {
         "version": 1, "valid": eff.valid, "origin": eff.origin, "config_sha256": eff.config_sha256,
-        "layer": eff.layer, "routes": describe_routes(eff, os.environ if environ is None else environ),
+        "layer": eff.layer, "local_only": eff.local_only, "routes": describe_routes(eff, os.environ if environ is None else environ),
         "jobs": jobs, "leaves": leaves, "consents": consents, "nothing_leaves": eff.valid and not leaving,
         "env_overrides": list(eff.overrides), "env_names": env_names(eff) if eff.valid else [],
         "models": models_of(eff) if eff.valid else [],
@@ -1856,6 +1907,8 @@ def render_words(eff, answer):
     else:
         lines.append(f"No models file: settings come from {'variables' if eff.origin == 'env' else 'nothing'}"
                      f" (origin {eff.origin})")
+    if eff.local_only:
+        lines.append("Cloud models: forbidden on this instance")
     if eff.overrides:
         lines.append("Overridden by variables: " + ", ".join(eff.overrides))
     for name in eff.retired:
@@ -1926,7 +1979,8 @@ def log_loaded(eff, operation, function="config"):
     cloud = sum(1 for j in eff.configured() if j.provider in eff.providers and _is_cloud(eff.providers[j.provider]))
     _trace(8, function, "MODEL_CONFIG_LOADED", operation, origin=eff.origin, config_sha256=eff.config_sha256 or "-",
            **({"config_version": eff.version} if eff.file_mode else {}), layer=eff.layer or "-",
-           jobs=len(eff.configured()), cloud_jobs=cloud, env_overrides=eff.override_jobs)
+           jobs=len(eff.configured()), cloud_jobs=cloud, env_overrides=eff.override_jobs,
+           **({"local_only": 1} if eff.local_only else {}))
 
 
 def log_jobs(eff, operation, function="start"):
@@ -2008,6 +2062,7 @@ def _search_job(environ, name):
                  "locality": provider.locality, "origin": job.origin}
         if name == "rerank":
             found["transcripts"] = _rerank_transcripts(eff, job, provider)   # SPEC-106, Part 4: speech passages may go
+            found["transcripts_listed"] = Policy(eff).transcript_digests(job.provider, job.model)   # SPEC-327 B5
         return found
     except Exception:
         return {"refused": "config_unreadable"}
@@ -2136,7 +2191,8 @@ def scheduled_graph_job(environ):
             if (eff.jobs["extract_graph_harness"].app_spend_cap is None
                     and len(eff.jobs["extract_graph"].uses) == 1
                     and provider.locality == "local" and provider.loopback and provider.forwards_to is None
-                    and provider.key_ref and "env" not in provider.key_ref and eff.file_mode):
+                    and (provider.key_ref is None or "env" not in provider.key_ref) and eff.file_mode):
+                # No key named is allowed for a local provider on loopback (SPEC-327 B4 D7); a key named by a variable is not
                 # A changed consent or egress rule invalidates the prepared request as well.
                 return {**direct, "config_sha256": eff.config_sha256}
     except Exception:
@@ -2251,7 +2307,8 @@ def answer_job(environ):
         return {"provider": job.provider, "protocol": "chat-completions", "base_url": provider.base_url,
                 "model": job.model, "request": dict(job.request) if job.request else None,
                 "locality": provider.locality, "origin": job.origin, "layer": eff.layer, "key_env": reference.get("env"),
-                "transcripts": _answer_transcripts(eff, job, provider), "capPerAnswer": per_answer, "capPerDay": per_day,
+                "transcripts": _answer_transcripts(eff, job, provider),
+                "transcripts_listed": Policy(eff).transcript_digests(job.provider, job.model), "capPerAnswer": per_answer, "capPerDay": per_day,
                 **_wire(provider)}
     except Exception:
         return {"refused": "config_unreadable"}

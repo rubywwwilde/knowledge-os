@@ -294,7 +294,7 @@ GENERAL = {
     "trashed", "task_names_with_doer", "retyped", "by_given_name", "given_name_refused", "would", "supported", "links_withdrawn",
     "objects_retyped", "retypes_skipped", "objects_trashed", "objects_restored", "empty_kept", "narrows", "retype_pool", "withdrawn",
     "aliases", "aliases_added", "aliases_checked", "aliases_failing", "aliases_kept", "aliases_not_added",
-    "aliases_script_refused", "also_allowed", "also_refused", "answer_invalid", "answer_sha256", "assertions", "attempt",
+    "aliases_script_refused", "also_allowed", "also_refused", "blocked_recordings", "answer_invalid", "answer_sha256", "assertions", "attempt",
     "backfill_notes", "press_notes", "press_covers", "batch", "blocks", "by_code", "by_hint", "by_match", "by_meeting", "by_model", "by_name", "by_rule",
     "bytes", "call_failed", "calls", "candidates", "checking", "claim", "claims", "classes", "command", "complete", "conflict",
     "content_id", "cost", "count", "created", "date", "dated", "dates", "dates_kept", "doc_type", "document", "draft_id",

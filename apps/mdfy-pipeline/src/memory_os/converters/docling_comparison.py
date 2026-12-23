@@ -22,6 +22,7 @@ from .. import visual_input
 from ..markdown_escape import escape_block, escape_inline
 from ..not_run import note_not_run
 from ..notes import MAX_MARKDOWN_BYTES, render_note, split_note
+from ..page_gate import OUTAGE
 from ..reader import MAX_SOURCE_BYTES, check_source_identity
 
 
@@ -900,7 +901,7 @@ def code_facts(code):
     return {"reason": "-", "docling_reason": code}
 
 
-def note_unread_crops(trial, kind, unread, no_text=frozenset()):
+def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset()):
     """Count the PDF crops that the page job did not read (SPEC-090: the ledger of the page job).
 
     The Office readers of the other kinds note a picture they did not read themselves; the PDF crops are read in
@@ -908,10 +909,14 @@ def note_unread_crops(trial, kind, unread, no_text=frozenset()):
 
     SPEC-117 part 4: this runs once, after the last `keep_one_reading`. `no_text` holds the picture numbers of the
     full-page scans whose page ended with no text from any reader; each is counted once, as `no_ocr`, in place of the
-    page job's reason (or with none, when the page job gave none)."""
+    page job's reason (or with none, when the page job gave none). An outage of the page model keeps its reason
+    (SPEC-327 B2): nobody has looked at that scan, and it is read when the model is back; not so for the scans of `local`, which the
+    second local reader has read."""
     if trial.default and kind == "pdf":
         for picture, reason in unread.items():
-            note_not_run("no_ocr" if picture in no_text else reason)
+            if picture in local and reason in OUTAGE:
+                continue
+            note_not_run("no_ocr" if picture in no_text and reason not in OUTAGE else reason)
         for _ in sorted(set(no_text) - set(unread)):
             note_not_run("no_ocr")
 
@@ -1082,7 +1087,9 @@ def prepare_office(
                                             "page", page, page in (local or {}))
         office.to_original_points(admission, records, reply["metrics"])
         note_unread_crops(
-            trial, kind, unread, office.scans_without_text(items, admission) if kind == "pdf" else frozenset()
+            trial, kind, unread, office.scans_without_text(items, admission) if kind == "pdf" else frozenset(),
+            {number for number, scan in office.scans_by_number(items).items() if scan["location"]["page"] in (local or {})}
+            if kind == "pdf" else frozenset(),
         )
     except (
         office.Held,

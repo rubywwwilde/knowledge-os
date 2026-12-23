@@ -73,7 +73,7 @@ def test_the_spec_table_and_the_code_name_the_same_reasons():
         cells = line.split("|")
         if len(cells) > 4 and cells[1].strip().startswith("`"):   # a row: its reasons are in the first column
             named |= set(re.findall(r"`([a-z_]+)`", cells[1]))
-    own = {"answer_cap_invalid", "job_retired"}   # SPEC-091 and SPEC-099 name their own reasons; SPEC-064's table is not rewritten for them
+    own = {"answer_cap_invalid", "job_retired", "cloud_forbidden"}   # SPEC-091, SPEC-099 and SPEC-327 name their own reasons; SPEC-064's table is not rewritten for them
     named -= {"direct_summary_needs_text_job", "legacy_pair_mismatch"}   # removed by SPEC-099
     assert named == set(model_config.REASONS) - own, (sorted(named - set(model_config.REASONS)),
                                                       sorted(set(model_config.REASONS) - own - named))

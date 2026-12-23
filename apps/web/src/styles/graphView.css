@@ -50,3 +50,6 @@
 .gv-asof { color: var(--muted); font-size: 12px; white-space: nowrap; }
 
 .gv-empty { position: absolute; left: 50%; top: 40%; transform: translateX(-50%); max-width: 420px; margin: 0; padding: 10px 14px; text-align: center; color: var(--muted); background: var(--paper); border: 1px solid var(--line); border-radius: 6px; z-index: 3; }
+
+/* SPEC-330: where the year of a day comes from, beside the day. */
+.gv-date-words { color: var(--muted); font-size: 12px; }

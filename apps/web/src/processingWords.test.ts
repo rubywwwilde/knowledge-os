@@ -53,7 +53,8 @@ describe("the words of a state", () => {
       const stopped = describeProcessing(unavailable, { state: "down", reason: "conversion_restart_required_" + cause })
       assert.strictEqual(stopped.label, "Conversion stopped")
       assert.include(stopped.title, cause)
-      assert.include(stopped.title, "restart the app")
+      assert.include(stopped.title, "Resume service")
+      assert.notInclude(stopped.title, "restart the app")
       assert.notInclude(stopped.title, "by itself")
       assert.include(describeProcessing(unavailable, { state: "down", reason: cause }).title, "by itself")
     }
@@ -167,7 +168,7 @@ describe("what was not read, and a refused key", () => {
     assert.strictEqual(one.title, "Converted and enriched. 1 picture or page was not read (the file has more than 16 pages).")
   })
 
-  it("puts the frame limits' sentences after the other losses and before the rest, and leaves model_budget not a loss", () => {
+  it("puts the frame limits' sentences after the other losses and before the rest, and counts model_budget as a loss since SPEC-327", () => {
     const got = row("ready", undefined, [
       { job: "read_pages", reason: "model_budget", units: 2 },
       { job: "read_pages", reason: "frame_time_limit", units: 3 },
@@ -184,8 +185,24 @@ describe("what was not read, and a refused key", () => {
         "2 pictures or pages were not read (the page-reading budget was used up)."
     )
     const alone = row("ready", undefined, [{ job: "read_pages", reason: "model_budget", units: 2 }])
-    assert.strictEqual(alone.label, "Ready")
-    assert.strictEqual(alone.tone, "done")
+    assert.strictEqual(alone.label, "Partly read")
+    assert.strictEqual(alone.tone, "warn")
+  })
+
+  // SPEC-327 B2 (test 8): every page reason is "Partly read", an unknown one included, except the owner's choices.
+  it("reads Partly read for every page reason but the owner's choices, an unknown one included", () => {
+    const kept = ["model_not_configured", "egress_not_allowed", "source_not_authorized", "page_not_authorized",
+      "visual_unit_not_authorized", "native_text_repeated", "no_ocr"]
+    for (const reason of kept) assert.strictEqual(row("ready", undefined, [{ job: "read_pages", reason, units: 1 }]).label, "Ready", reason)
+    for (const reason of ["model_unreachable", "model_timeout", "model_unavailable", "model_refused", "model_budget",
+      "model_output_limit", "invalid_page_answer", "model_answer_invalid", "a_reason_nobody_has_named_yet"]) {
+      const got = row("ready", undefined, [{ job: "read_pages", reason, units: 2 }])
+      assert.strictEqual(got.label, "Partly read", reason)
+      assert.strictEqual(got.tone, "warn", reason)
+      assert.include(got.title, "2 pictures or pages were not read", reason)
+    }
+    // another job's entries keep the old rule
+    assert.strictEqual(row("ready", undefined, [{ job: "other", reason: "model_unreachable", units: 1 }]).label, "Ready")
   })
 
   it("says that no text was recognised for a picture with no text (SPEC-118 AC-5)", () => {
@@ -273,6 +290,31 @@ describe("what was not read, and a refused key", () => {
     const mixed = row("ready", undefined, [entry(0), entry(2), { job: "read_pages", reason: "model_refused", units: 0.5 }])
     assert.strictEqual(mixed.label, "Partly read")
     assert.strictEqual(mixed.title, "Converted and enriched. Part of the text of 2 picture or page readings could not be kept.")
+  })
+})
+
+describe("pictures that will be read later (SPEC-327 B2.6)", () => {
+  const lost = [{ job: "read_pages", reason: "model_unreachable", units: 5 }]
+  const row = (extra: object) => describeProcessing({ ...base, state: "ready", final: true, note: true, notRead: lost, ...extra })
+  const promise = "It will be read by itself when reading works again."
+  it("says so in the tooltip and the note's line while a reading is due, and not otherwise", () => {
+    assert.strictEqual(row({ readLater: true }).label, "Partly read")
+    assert.isTrue(row({ readLater: true }).title.endsWith(` ${promise}`))
+    assert.isTrue(row({ readLater: true }).notRead?.endsWith(` ${promise}`))
+    assert.isFalse(row({}).title.includes(promise))
+    assert.isFalse("notRead" in row({ readLater: true, notRead: [] }))
+  })
+  it("says of a file whose description waits for the pictures that its text is ready and what follows, not only that it waits", () => {
+    const waiting = (extra: object) => row({ state: "enriching", final: false, readLater: true, ...extra })
+    const got = waiting({})
+    assert.strictEqual(got.label, "Partly read")
+    assert.strictEqual(got.title, "The text is ready. 5 pictures or pages were not read (the model couldn't be reached). " +
+      "Pictures will be read by themselves when reading works again. The description follows then, or after the longest wait, by default a day.")
+    assert.strictEqual(got.notRead, got.title)
+    assert.strictEqual(waiting({ notRead: undefined }).label, "Partly read")
+    // Any other wait of a description, and its run, keep their words.
+    assert.strictEqual(waiting({ readLater: undefined }).label, "Waiting to enrich")
+    assert.strictEqual(waiting({ running: true }).label, "Enriching")
   })
 })
 

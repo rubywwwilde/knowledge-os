@@ -10,10 +10,14 @@ export const countNames = {
   withdrawn: "withdrawn", proposals_suppressed: "proposalsSuppressed", proposals_existing_type: "proposalsExistingType"
 } as const
 
-const skipCodes = new Set(["version_changed", "not_final", "not_enriched", "no_note", "reader_not_supported", "source_content_mismatch", "transcripts_not_allowed"])
+const skipCodes = new Set([
+  "version_changed", "not_final", "not_enriched", "no_note", "reader_not_supported", "source_content_mismatch", "transcripts_not_allowed",
+  "attempts_exhausted"   // SPEC-324, Amendment 1, C2: a scheduled run leaves a note with three failures of its own
+])
 const stops = new Set([
-  "harness_runtime_unavailable", "harness_sandbox_setup", "harness_broker_unavailable", "harness_budget", "harness_key_refused",
-  "scheduled_local_required", "quota_exhausted", "allowance_exhausted", "provider_refused"
+  "harness_runtime_unavailable", "harness_image_missing", "harness_sandbox_setup", "harness_broker_unavailable", "harness_budget", "harness_key_refused",
+  "scheduled_local_required", "quota_exhausted", "allowance_exhausted", "provider_refused",
+  "model_endpoint_unavailable"   // SPEC-324, Amendment 1, C2: the model's endpoint did not answer before a note
 ])
 const failures = new Set([
   ...stops, "version_changed", "identity_unavailable", "model_not_configured", "model_unavailable", "model_unreachable", "egress_not_allowed", "job_without_egress", "off",
@@ -131,4 +135,36 @@ export class ProcessEvidence {
     else if (success && (counts.claimsRefused ?? 0) > 0) outcome = "done_with_refusals"
     return { outcome, reason: undefined, issue, counts, countsFrom, skippedReasons, stopped } as const
   }
+}
+
+/** What a scheduled run does to the schedule's count of failed runs (SPEC-324, Amendment 1, C2). */
+export type ScheduleVerdict =
+  | { readonly kind: "count"; readonly code: string }
+  | { readonly kind: "reset" }
+  | { readonly kind: "leave" }
+
+export interface ScheduledRunFacts {
+  /** The code of a process that failed with a reversible code, else undefined (as before the amendment). */
+  readonly failedReversible: string | undefined
+  readonly stopped: string | undefined
+  readonly notes: number
+  /** Notes with result `done`: an `unchanged` note is not finished. */
+  readonly done: number
+  readonly notDone: number
+  readonly notDoneReasons: Readonly<Record<string, number>>
+}
+
+/**
+ * A run that finished a note (result `done`) resets the count, whatever ended it. Otherwise it counts toward the bound when the
+ * process failed with a reversible code, or when it started at least one note and left every note it started `model_unavailable`,
+ * whether or not the endpoint was then down. A run stopped by the endpoint check before its first note, and any other run, leave it as it is.
+ */
+export function scheduleVerdict(facts: ScheduledRunFacts): ScheduleVerdict {
+  // A run that finished at least one note made progress, whatever ended it (a cut at the time limit included): it resets the count.
+  if (facts.done > 0) return { kind: "reset" }
+  if (facts.failedReversible !== undefined) return { kind: "count", code: facts.failedReversible }
+  if (facts.stopped === "model_endpoint_unavailable" && facts.notes === 0) return { kind: "leave" }
+  const reasons = Object.keys(facts.notDoneReasons)
+  if (facts.notDone > 0 && reasons.length === 1 && reasons[0] === "model_unavailable") return { kind: "count", code: "model_unavailable" }
+  return { kind: "leave" }
 }

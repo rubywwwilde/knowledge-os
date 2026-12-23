@@ -139,6 +139,8 @@ export interface ModelsCheck {
   readonly layer: "synthetic" | "owner" | "customer" | null
   readonly routes: CheckedRoutes | null
   readonly nothingLeaves: boolean | null
+  /** SPEC-327 B1: `KOS_LOCAL_MODELS_ONLY=1` was in force at the check. */
+  readonly localOnly: boolean
   readonly jobs: ReadonlyArray<CheckedJob>
   readonly leaves: ReadonlyArray<CheckedRule>
   /** The `extract_graph_harness` row holds an `app_spend_cap` that is not null: the rule the graph button follows. Not in any answer. */
@@ -240,6 +242,26 @@ const count = (value: unknown): number | null =>
 const list = <T>(value: unknown, each: (item: unknown) => T | null, max: number): ReadonlyArray<T> =>
   Array.isArray(value) ? value.slice(0, max).map(each).filter((item): item is T => item !== null) : []
 
+/** Why the pipeline refused the models file: a reason's code and the provider it names (SPEC-327 B1). */
+export interface ConfigRefusal {
+  readonly reason: string
+  readonly provider: string | null
+}
+
+/** The reasons in a refused check's answer, at most 16; anything that is not a code is dropped, as is an answer that is no JSON object. */
+export function decodeRefusals(stdout: string): ReadonlyArray<ConfigRefusal> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stdout)
+  } catch {
+    return []
+  }
+  return list(Predicate.isObject(parsed) ? parsed["errors"] : undefined, (item) => {
+    const reason = Predicate.isObject(item) ? text(item["reason"], codePattern) : null
+    return reason === null || !Predicate.isObject(item) ? null : { reason, provider: text(item["provider"], namePattern) }
+  }, 16)
+}
+
 function decodeJob(raw: unknown): CheckedJob | undefined {
   if (!Predicate.isObject(raw)) return undefined
   const job = text(raw["job"], namePattern)
@@ -314,6 +336,7 @@ export function decodePage(parsed: unknown): ModelsCheck {
     layer: oneOf(body["layer"], ["synthetic", "owner", "customer"] as const),
     routes: text_ !== null && media !== null ? { text: text_, media } : null,
     nothingLeaves: typeof body["nothing_leaves"] === "boolean" ? body["nothing_leaves"] : null,
+    localOnly: body["local_only"] === true,
     jobs: Array.isArray(body["jobs"])
       ? defined(body["jobs"].slice(0, 64).map(decodeJob)).map((job) => ({
         ...job, rules: job.rules.flatMap((position) => moved.has(position) ? [moved.get(position)!] : [])

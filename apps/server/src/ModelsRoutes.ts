@@ -19,7 +19,7 @@ import { lstat, open, realpath } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import * as DataDir from "./DataDir.ts"
 import * as LocalOnly from "./LocalOnly.ts"
-import type { CheckedJob, CheckedRule, ModelsCheck } from "./ModelConfigCheck.ts"
+import type { ConfigRefusal, CheckedJob, CheckedRule, ModelsCheck } from "./ModelConfigCheck.ts"
 import { ModelsPageCheck, type ModelsPageState } from "./Pipeline.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
@@ -48,6 +48,8 @@ export interface ModelsAnswer {
   readonly operationId: string
   readonly state: "read" | "not_checked" | "check_failed" | "disabled"
   readonly reason?: string
+  /** Why the pipeline refused the models file, with `check_failed` (SPEC-327 B1). */
+  readonly refusals?: ReadonlyArray<ConfigRefusal>
   readonly checkedAt: string | null
   readonly file: {
     readonly origin: ModelsCheck["origin"]
@@ -57,6 +59,8 @@ export interface ModelsAnswer {
   readonly layer: ModelsCheck["layer"]
   readonly routes: ModelsCheck["routes"]
   readonly nothingLeaves: boolean | null
+  /** Present and true when cloud models are forbidden on this instance (SPEC-327 B1). */
+  readonly localOnly?: boolean
   readonly stages: ReadonlyArray<{ readonly stage: StageCode; readonly jobs: ReadonlyArray<ModelsJob> }>
   readonly rules: ReadonlyArray<CheckedRule>
 }
@@ -131,7 +135,8 @@ export function answerOf(
     case "disabled":
       return Promise.resolve({ ...base, state: "disabled", checkedAt: null, file: empty })
     case "check_failed":
-      return Promise.resolve({ ...base, state: "check_failed", reason: state.reason, checkedAt: state.at.toISOString(), file: empty })
+      return Promise.resolve({ ...base, state: "check_failed", reason: state.reason,
+        ...(state.refusals === undefined ? {} : { refusals: state.refusals }), checkedAt: state.at.toISOString(), file: empty })
     case "read":
       return now().then((digest) => ({
         operationId,
@@ -141,6 +146,7 @@ export function answerOf(
         layer: state.check.layer,
         routes: state.check.routes,
         nothingLeaves: state.check.nothingLeaves,
+        ...(state.check.localOnly ? { localOnly: true } : {}),
         stages: stagesOf(state.check),
         rules: state.check.leaves
       }))

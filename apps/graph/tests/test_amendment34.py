@@ -504,3 +504,76 @@ def test_the_script_writes_the_five_notes_each_read_by_the_pipelines_reader_and_
         READER.read_speech_note((tmp_path / "call.md").read_bytes())["header"]["sha256"]
     assert len(READER.read_speech_note((tmp_path / "long.md").read_bytes())["transcript"].decode()) > 48000
     assert not READER.read_speech_note((tmp_path / "call-base.md").read_bytes())["rows"]
+
+
+# ---- SPEC-324 A1, C2, test 17: a recording no rule lets through waits for nobody ----
+
+def _count_waiting(tmp_path, allows, notes, *, refused=None, skip=None):
+    """`commands._to_take` over a plan of real notes, with the egress question answered by `allows` (a function, as the models module's)."""
+    from types import SimpleNamespace
+    from kos_graph.extraction import commands
+    store = Store.open(str(tmp_path / "t"), write=True)
+    try:
+        setup = SimpleNamespace(module=SimpleNamespace(extract_graph_allows=allows), job={"provider": "p"}, model="m", environ={})
+        p = params(store, source=SimpleNamespace(), reader=READER, setup=setup, config_refusal=refused, passes="staged")
+        plan = [SimpleNamespace(skip=skip, content_id=cid, fetched=SimpleNamespace(data=data, note_content_id="sha256:" + hashlib.sha256(data).hexdigest()))
+                for cid, data in notes]
+        return commands._to_take(plan, store, False, frozenset(), p)
+    finally:
+        store.close()
+
+
+def test_a_recording_without_a_consent_rule_is_not_counted_as_waiting_but_one_whose_question_failed_is(tmp_path):
+    notes = [(CALL, NOTES["call.md"])]
+    no_rule = lambda *a, **k: {"allowed": False, "reason": "egress_not_allowed"}
+    def broken(*a, **k):
+        raise RuntimeError("unreadable")
+    yes = lambda *a, **k: {"allowed": True, "scope": "all", "also": {}}
+    assert _count_waiting(tmp_path / "a", no_rule, notes) == 0                                  # every run skips it: no note waits
+    assert _count_waiting(tmp_path / "b", broken, notes) == 1                                   # the question could not be answered
+    assert _count_waiting(tmp_path / "c", yes, notes) == 1                                      # consent given: the run takes it
+    assert _count_waiting(tmp_path / "d", no_rule, notes, refused="invalid_model_config") == 1  # a refused configuration changes nothing
+    assert _count_waiting(tmp_path / "e", no_rule, notes, skip="not_final") == 1                # still being written: counted
+    assert _count_waiting(tmp_path / "f", no_rule, [(CALL, NOTES["call.md"]), (BASE, NOTES["call-base.md"])]) == 1   # a note that is no recording is counted
+
+
+def test_the_count_logs_one_line_and_no_egress_decision_per_recording(tmp_path, capsys):
+    """Round 7c: the consent question asked to count is no decision for a run: no EGRESS_DECIDED or EGRESS_REFUSED, one EGRESS_COUNTED."""
+    notes = [(CALL, NOTES["call.md"])]
+    no_rule = lambda *a, **k: {"allowed": False, "reason": "egress_not_allowed"}
+    yes = lambda *a, **k: {"allowed": True, "scope": "all", "also": {}}
+    capsys.readouterr()
+    assert _count_waiting(tmp_path / "a", no_rule, notes) == 0
+    assert _count_waiting(tmp_path / "b", yes, notes) == 1
+    err = capsys.readouterr().err
+    assert "EGRESS_DECIDED" not in err and "EGRESS_REFUSED" not in err
+    assert err.count("EGRESS_COUNTED") == 1 and "blocked_recordings" in err
+
+
+def test_the_count_and_the_next_real_run_agree_a_note_it_leaves_out_ends_unchanged_and_the_harness_route_has_its_own_settings(stand, capsys, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from kos_graph.extraction import commands
+    lake, data, tmp = stand
+    use_file(monkeypatch, tmp, ALL_TRANSCRIPTS)
+    first = process(lake, data, capsys, "--content-id", CALL, "--answer-file", answers_file(tmp, CALL_ANSWER), "--today", TODAY)
+    assert first[0] == 0 and last(first[1])["done"] == 1
+    store = Store.open(data, write=True)
+    try:
+        item = SimpleNamespace(skip=None, content_id=CALL, fetched=SimpleNamespace(data=NOTES["call.md"], note_content_id="sha256:" + hashlib.sha256(NOTES["call.md"]).hexdigest()))
+        allows = SimpleNamespace(module=SimpleNamespace(extract_graph_allows=lambda *a, **k: {"allowed": True, "scope": "all", "also": {}}),
+                                 job={"provider": "p"}, model="m", environ={})
+        live = dict(source=SimpleNamespace(), setup=allows)           # consent given: the recording is not blocked
+        same = params(store, passes="single", **live)
+        # The run's settings alone (the checking run stored none of a model's) say whether the note would be left unchanged.
+        version, digest = run_mod.settings_of(same)
+        assert run_mod.same_as_latest(store, CALL, item.fetched.note_content_id, version, digest) is not None
+        assert commands._to_take([item], store, False, frozenset(), same) == 0
+        assert commands._to_take([item], store, True, frozenset(), same) == 1                          # asked to extract again: nothing left out
+        other = params(store, passes="single", prompt="another prompt", **live)
+        assert commands._to_take([item], store, False, frozenset(), other) == 1                        # another prompt digest: the run would take it
+        harness = params(store, passes="single", harness=SimpleNamespace(sampling=None, setup=None), **live)
+        assert run_mod.settings_of(harness)[0] != version and run_mod.settings_of(harness)[1] != digest   # the Harness route's own version and digest
+    finally:
+        store.close()
+    second = process(lake, data, capsys, "--content-id", CALL, "--answer-file", answers_file(tmp, CALL_ANSWER), "--today", TODAY)
+    assert second[0] == 0 and last(second[1])["unchanged"] == 1                                         # the count was right: nothing to take

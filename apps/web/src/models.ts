@@ -33,46 +33,7 @@ const Rule = Schema.Struct({
   listed: Schema.NullOr(Schema.Int),
   recorded: Schema.NullOr(Schema.String)
 })
-const code = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,47}$/))
-const time = Schema.String.check(Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/))
-const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
-const reason = Schema.NullOr(code)
-const incident = Schema.NullOr(Schema.Struct({ reason: code, at: time }))
-const service = { state: code, phase: reason, reason, latestError: incident }
-const supervisor = { ...service, starts: Schema.NullOr(count) }
-const group = Schema.Struct({
-  stage: code, count, attempts: count, state: code, reason: code,
-  oldestWaitMs: Schema.NullOr(count), retryInMs: Schema.NullOr(count)
-})
-const WorkspaceHealth = Schema.Struct({
-  operationId: Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/)),
-  workspace: Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,32}$/)),
-  observedAt: time, completeness: code, reason, latestError: incident, errorReason: reason,
-  services: Schema.Struct({
-    pipeline: Schema.Struct(supervisor),
-    search: Schema.Struct({ ...supervisor, activeRequests: Schema.NullOr(count), vectors: Schema.NullOr(Schema.Struct({
-      state: code, pending: count, retryInMs: Schema.NullOr(count)
-    })) }),
-    graph: Schema.Struct(service)
-  }),
-  attemptLimit: Schema.NullOr(count),
-  queues: Schema.Array(Schema.Struct({
-    stage: code, count: Schema.NullOr(count), oldestWaitMs: Schema.NullOr(count), reason,
-    groups: Schema.Array(group).check(Schema.isMaxLength(128))
-  })).check(Schema.isMaxLength(16)),
-  storage: Schema.Array(Schema.Struct({ role: code, freeBytes: Schema.NullOr(count), reason })).check(Schema.isMaxLength(16)),
-  backup: Schema.Struct({
-    source: code, capturedAt: Schema.NullOr(time), verifiedAt: Schema.NullOr(time), ageMs: Schema.NullOr(count),
-    freshness: code, freshnessReason: reason, restorability: code, restoreReason: reason, reason
-  }),
-  models: Schema.Struct({
-    freshness: code, reason, checkedAt: Schema.NullOr(time),
-    roles: Schema.Array(Schema.Struct({
-      role: code, configured: Schema.Boolean, model: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/))),
-      reason, version: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/))), versionReason: reason
-    })).check(Schema.isMaxLength(64))
-  })
-})
+import { WorkspaceHealth } from "./healthSchema.ts"
 export type Health = typeof WorkspaceHealth.Type
 export function readHealth(answer: Models): Health | undefined {
   const result = Schema.decodeUnknownOption(WorkspaceHealth, { onExcessProperty: "error" })(answer.health)
@@ -85,6 +46,7 @@ export const ModelsAnswer = Schema.Struct({
   operationId: Schema.String,
   state: Schema.String,
   reason: Schema.optionalKey(Schema.String),
+  refusals: Schema.optionalKey(Schema.Array(Schema.Struct({ reason: Schema.String, provider: Schema.NullOr(Schema.String) }))),
   checkedAt: Schema.NullOr(Schema.String),
   file: Schema.Struct({
     origin: Schema.NullOr(Schema.String),
@@ -94,6 +56,7 @@ export const ModelsAnswer = Schema.Struct({
   layer: Schema.NullOr(Schema.String),
   routes: Schema.NullOr(Schema.Struct({ text: Schema.String, media: Schema.String })),
   nothingLeaves: Schema.NullOr(Schema.Boolean),
+  localOnly: Schema.optionalKey(Schema.Boolean),
   stages: Schema.Array(Schema.Struct({ stage: Schema.String, jobs: Schema.Array(Job) })),
   rules: Schema.Array(Rule)
 })
@@ -209,9 +172,29 @@ export const serverSilent = "The server didn't answer"
 export const notChecked = "The pipeline has not started yet."
 export const disabledWords = "The pipeline is turned off on this server."
 export const nothingLeaves = "Nothing leaves this machine."
+export const cloudForbidden = "Cloud models: forbidden on this instance"
 export const changedWords = "The models file changed after this start. The pipeline uses it as shown here until it restarts."
 export const refusedWords = (code: string): string =>
   `The models file was refused at the last start (${wordsOf(failureWords, code)}). Run \`memory-os config check\` for the reason.`
+
+/** The codes that refuse a provider because it is not on this computer (SPEC-327 B1). */
+const cloudRefusals: ReadonlySet<string> = new Set(["cloud_forbidden", "customer_layer_cloud"])
+
+/** Why the models file was refused: the cloud providers by name, then any other reason by its code; the reason of the start when the
+ * pipeline gave none. */
+export const refusalSentence = (reason: string, refusals: Models["refusals"]): string => {
+  if (refusals === undefined || refusals.length === 0) return refusedWords(reason)
+  const once = (items: ReadonlyArray<string>) => [...new Set(items)]
+  const cloud = refusals.filter((item) => cloudRefusals.has(item.reason))
+  const others = once(refusals.filter((item) => !cloudRefusals.has(item.reason))
+    .map((item) => item.provider === null ? item.reason : `${item.reason}, ${item.provider}`))
+  const named = once(cloud.flatMap((item) => item.provider === null ? [] : [item.provider]))
+  return [
+    ...(cloud.length === 0 ? [] : ["The models file was refused at the last start: this server allows only models on this computer, and the file names " +
+      `a cloud provider${named.length === 0 ? "" : ` (${named.join(", ")})`}. Remove it from the file and give its jobs a local model.`]),
+    ...(others.length === 0 ? [] : [refusedWords(others.join("; "))])
+  ].join(" ")
+}
 
 export const layerLine = (layer: string | null): string | undefined =>
   layer === null ? undefined : `The instance's layer: ${wordsOf(layerWords, layer)}`
@@ -229,6 +212,7 @@ export const headLines = (answer: Models, format?: (iso: string) => string): Rea
   const read = readLine(answer.checkedAt, format)
   if (read !== undefined) lines.push(read)
   if (answer.file.changedSinceCheck === true) lines.push(changedWords)
+  if (answer.localOnly === true) lines.push(cloudForbidden)
   if (answer.nothingLeaves === true) lines.push(nothingLeaves)
   return lines
 }
@@ -238,7 +222,7 @@ export const stateSentence = (answer: Models): string | undefined => {
   switch (answer.state) {
     case "read": return undefined
     case "not_checked": return notChecked
-    case "check_failed": return refusedWords(answer.reason ?? "invalid_model_config")
+    case "check_failed": return refusalSentence(answer.reason ?? "invalid_model_config", answer.refusals)
     case "disabled": return disabledWords
     default: return answer.state
   }

@@ -16,7 +16,7 @@ import time
 import uuid
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -55,6 +55,15 @@ class Timing:
     answer_total: float = 60.0
     select_deadline: float = 5.0
     model_min_left: float = 2.0         # less than this left of `answer_total` before a selection call: no call
+    # SPEC-327 B0: an answer job on a model declared `local` waits longer. Both calls go to the same model, and an unfinished check
+    # rejects the whole answer, so the check gets as long as the answer; the three figures replace the three above for that job only.
+    local_answer_deadline: float = 75.0
+    local_check_deadline: float = 75.0
+    local_answer_total: float = 160.0
+
+    def localized(self) -> "Timing":
+        return replace(self, answer_deadline=self.local_answer_deadline, check_deadline=self.local_check_deadline,
+                       answer_total=self.local_answer_total)
 
 
 # -- the key -------------------------------------------------------------------------------------------------------
@@ -99,6 +108,11 @@ class Job:
     settled_cost: str = DEFAULT_SETTLED_COST   # the dotted `usage` path whose number is a request's spend
     drawn_allowance: str | None = None  # the dotted `usage` path of the USD drawn from a subscription's allowance
     transcripts: bool = True            # a rerank job: whether facts of a recording may go to it (SPEC-106); a local one runs only with it
+    listed: frozenset = frozenset()     # a local rerank job: the recordings a rule names for it (SPEC-327 B5)
+
+    @property
+    def consent(self) -> "Consent":
+        return Consent(self.transcripts, self.listed)
 
     @property
     def host(self) -> str:
@@ -106,6 +120,40 @@ class Job:
 
 
 REFUSAL = re.compile(r"[a-z_]{1,64}")
+DIGEST_FORM = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class Consent:
+    """Which recordings may go to one job (SPEC-327 B5, DEC-446): every one (`everything`, a rule for all sources) or those whose
+    source digest a rule names for exactly this recipient and model. `goes` is the one function that decides, per passage or fact."""
+    everything: bool = False
+    digests: frozenset = frozenset()
+
+    def goes(self, digest: str) -> bool:
+        return self.everything or digest in self.digests
+
+    def __bool__(self) -> bool:
+        # A truth test that predates the list means "all": a list alone is never mistaken for it.
+        return self.everything
+
+
+def as_consent(value) -> "Consent":
+    """A `Consent`, or the bool of an earlier caller (all or none)."""
+    return value if isinstance(value, Consent) else Consent(everything=value is True)
+
+
+def source_digest(content_id: str) -> str:
+    """The digest of a note's source, the part of its content ID after the colon."""
+    return content_id.split(":", 1)[-1]
+
+
+def listed_digests(data) -> frozenset | None:
+    """The `transcripts_listed` of a description as a set, `frozenset()` when absent, None when it is not a list of digests."""
+    value = data.get("transcripts_listed", [])
+    if not isinstance(value, list) or any(not isinstance(item, str) or not DIGEST_FORM.fullmatch(item) for item in value):
+        return None
+    return frozenset(value)
 
 
 def _strings(data: dict, keys: tuple[str, ...]) -> dict | None:
@@ -171,9 +219,14 @@ def parse_job(data, protocol: str) -> tuple[str, Job | str | None]:
             return "job_not_run", "http"
         if parts.hostname not in ("127.0.0.1", "::1") or parts.scheme not in ("http", "https") or not port:
             return "malformed_job", None
-        if data.get("transcripts") is not True:
+        listed = listed_digests(data)
+        if listed is None:
+            return "malformed_job", None
+        everything = data.get("transcripts") is True
+        if not everything and not listed:
             return "not_run", "transcripts_not_allowed"
-        return "configured", Job(strings["provider"], protocol, base.rstrip("/"), more["model"], None, routing, "local", transcripts=True)
+        return "configured", Job(strings["provider"], protocol, base.rstrip("/"), more["model"], None, routing, "local",
+                                 transcripts=everything, listed=listed)
     if parts.scheme == "https" and parts.hostname:
         pass
     elif parts.scheme == "http" and parts.hostname == "127.0.0.1" and port:

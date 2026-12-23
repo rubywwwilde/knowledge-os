@@ -30,7 +30,7 @@ import {
   type Backoff, type ChildKind, type FieldClassifier, type ChildLaunch, type PipelineProcess, type Phase, rejected,
   startPipelineProcess, traceFor, type TraceFields
 } from "./PipelineProcess.ts"
-import { baseEnvironment, stepEnvironment } from "./PipelineEnvironment.ts"
+import { baseEnvironment, localModelsOnlyName, localModelsOnlyOf, stepEnvironment } from "./PipelineEnvironment.ts"
 import { contentIdForm, holdersByContent } from "./FileTrash.ts"
 import { buckets, type QueueGroup } from "./PipelineHealth.ts"
 import { PipelineView } from "./PipelineView.ts"
@@ -141,7 +141,7 @@ export interface SearchObservation {
   readonly groups: ReadonlyArray<QueueGroup> | null
   readonly queueReason: string | null
   readonly latestError: { at: string; reason: string } | null
-  readonly vectors: { state: string; pending: number; retryInMs: number | null } | null
+  readonly vectors: { state: string; pending: number; retryInMs: number | null; reason: string | null } | null
   readonly reason: string | null
 }
 
@@ -220,6 +220,10 @@ const executableCapabilities = (output: string | undefined): ChildCapabilities |
 
 const operationForm = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/
 const searchCounters = new Set([
+  // SPEC-327: how many recordings a rule lists for the answer job, and the seconds before the embedder tries again.
+  "transcripts_listed", "delay_seconds",
+  // What the reranker was not given because the recording is not listed: plain counts on QUERY_ANSWERED and GRAPH_READ.
+  "rerank_withheld", "facts_rerank_withheld",
   "statement_n", "passage_n", "fact_n",
   "port", "index_notes", "index_units", "index_version", "cut_version", "dims", "load_ms", "count", "pending", "elapsed_ms",
   "units", "cards", "dropped_units", "moved_cards", "epoch", "from_epoch", "query_chars", "query_terms", "allowed_contents", "words", "exact", "vector",
@@ -244,7 +248,7 @@ const searchCounters = new Set([
   "verdicts_ignored", "check_ms",
   // SPEC-325: the meaning check sees every passage the writer saw; counts of what it supported, recited, dropped and withheld.
   "support_ignored", "recited", "cites_dropped", "passages_in_view", "input_bytes", "support_count", "statements_withheld",
-  "cites_added", "overflow",
+  "cites_added", "overflow", "years_apart",
   // SPEC-106: the selection of the facts (what was not selected, was sent in an earlier answer, was scored, scored below the
   // threshold) and the time of the router's and of the selection's calls. None is a reserved key of the relay.
   "facts_not_selected", "facts_earlier_sent", "facts_scored", "facts_below_score", "select_ms", "retry_ms", "reply_bytes", "out_tokens", "cached_tokens", "in_tokens",
@@ -257,6 +261,10 @@ const searchCounters = new Set([
   // SPEC-068 Amendment 2: which part of a `QUERY_UNITS` line this is, and how many parts there are.
   "part", "parts", "publication_seq", "metadata_version", "reader_version"
 ])
+/** Why the meaning index failed, as the child names it: a code of lower-case words, never free text (a longer or odd string is dropped). */
+export const vectorReasonOf = (value: string | undefined): string | null =>
+  value !== undefined && /^[a-z][a-z0-9_]{0,39}$/.test(value) ? value : null
+
 const searchCodes = new Set([
   "evidence_kind", "basis", "date_basis", "disposition",
   "action", "reason", "offline_flags", "reader", "device", "error_class", "state", "outcome", "trigger",
@@ -334,7 +342,7 @@ const diagnosticBlocks = new Map(Object.entries({
   ANSWER_QUOTE: candidateKeys + " quote_ordinal quote_state passage",
   ANSWER_CHECKPOINT: candidateKeys + " check_step",
   ANSWER_VERDICT: candidateKeys + " check_ordinal check_state verdict check_request_id check_attempt_id item reason_code absence support_count passages_in_view",
-  ANSWER_MARKED: candidateKeys + " marks",
+  ANSWER_MARKED: candidateKeys + " marks years_apart",
   ANSWER_RECITED: candidateKeys + " via cites_added cites_dropped",
   ANSWER_RETAINED: candidateKeys + " statement_id",
   ANSWER_REMOVAL: candidateKeys + " stage category writer_attempt",
@@ -460,6 +468,12 @@ const offlineFlags = {
   PYTHONDONTWRITEBYTECODE: "1"
 } as const
 
+/**
+ * The server's wait for the search process to answer a question (SPEC-327 B0): a local answer model gets up to 75 seconds for the
+ * answer and 75 for its check, 160 together, and the search before them takes about 25. The process keeps its own limits; this is the outer one.
+ */
+export const answerWaitMs = 195_000
+
 export const searchEnvironment = (source: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
   ...(source.PATH === undefined ? {} : { PATH: source.PATH }),
   ...(source.HOME === undefined ? {} : { HOME: source.HOME }),
@@ -467,7 +481,9 @@ export const searchEnvironment = (source: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
     const value = source[name]
     return isSet(value) ? [[name, value]] : []
   })),
-  ...offlineFlags
+  ...offlineFlags,
+  // SPEC-327 B1: as typed; the loader refuses a value other than `1`.
+  ...(localModelsOnlyOf(source) === undefined ? {} : { [localModelsOnlyName]: localModelsOnlyOf(source) })
 })
 
 export const searchChild: ChildKind = {
@@ -570,6 +586,9 @@ interface Child {
   readonly token: string
   readonly generation: number
   readonly publisherId: string | undefined
+  /** The pipeline's stream ID could not be read when this child was prepared: its index was kept (`--keep-publisher`), and nothing is sent
+   * or removed until the ID is read and the index prepared again with the answer (SPEC-324, C3a). */
+  readonly publisherUnknown: boolean
   readonly capabilities: ChildCapabilities | undefined
 }
 
@@ -736,6 +755,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   })
   const start = () => {
     let preparedPublisherId: string | undefined
+    let preparedUnknown = false
     return startPipelineProcess({
       dataDir: deps.dataDir,
       blobDir: deps.blobDir,
@@ -759,22 +779,30 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
         }
       },
       migration: async (instance, capabilities) => {
-        executableSupportsOrdered = executableCapabilities(capabilities) !== undefined
+        executableSupportsOrdered = capabilities !== null && executableCapabilities(capabilities) !== undefined
         preparedPublisherId = undefined
-        if (executableSupportsOrdered && publisher !== undefined) {
+        preparedUnknown = false
+        // A question about the program's capabilities that failed is not known, not "none": the index is kept like for an unread ID.
+        if (capabilities === null && publisher !== undefined) preparedUnknown = true
+        else if (executableSupportsOrdered && publisher !== undefined) {
           await runPromise(pipelineStarted)
           const observed = await runPromise(publisher)
           if (observed._tag === "Some") preparedPublisherId = observed.value ?? undefined
+          else preparedUnknown = true       // not known is not "none": the index is kept (C3a)
         }
         const command = launch.migrate(instance)
-        return preparedPublisherId === undefined ? command : [...command, "--publisher-id", preparedPublisherId]
+        trace("PREPARE_PUBLISHER", { publisher: preparedUnknown ? "unknown" : preparedPublisherId === undefined ? "none" : "known" })
+        return preparedUnknown ? [...command, "--keep-publisher"]
+          : preparedPublisherId === undefined ? command : [...command, "--publisher-id", preparedPublisherId]
       },
       ready: (ready) => {
         if (closing) return
         generation += 1
         active = 0
-        child = { origin: ready.origin, token: ready.token, generation, publisherId: preparedPublisherId,
+        child = { origin: ready.origin, token: ready.token, generation, publisherId: preparedPublisherId, publisherUnknown: preparedUnknown,
           capabilities: detectCapabilities(ready.capabilities) }
+        // The running program answers for itself what the failed question could not: the step loop then asks for the ID.
+        if (preparedUnknown && !executableSupportsOrdered) executableSupportsOrdered = child.capabilities !== undefined
       },
       exited: () => { child = undefined }
     })
@@ -956,7 +984,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     | { readonly kind: "none" }
 
   // One content's note, read from the pipeline and put to the child under an operation of its own.
-  const sendNote = Effect.fnUntraced(function*(on: Child, contentId: string, indexed?: IndexedNote): Effect.fn.Return<Sent> {
+  const sendNote = Effect.fnUntraced(function*(on: Child, contentId: string, indexedHeld?: IndexedNote): Effect.fn.Return<Sent> {
+    let indexed = indexedHeld
     const operationId = randomUUID()
     const digest = hexOf(contentId)
     const started = performance.now()
@@ -977,6 +1006,17 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     const noteContentId = `sha256:${note.sha256}`
     if (ordered && (note.publisherId !== on.publisherId || note.publicationSeq === undefined || on.capabilities === undefined)) {
       return failed("publication_unavailable", true)
+    }
+    // C3a: an index that holds this note from a later stream position, or from the same one with another text, belongs to a store that was put
+    // back from a copy. Compared with the number of the note just fetched, not of the listed row. The note goes out first and is then sent;
+    // when the removal fails the note stays in the queue. A note without a number does not meet the condition.
+    if (ordered && indexed?.publication?.publisher_id === on.publisherId && note.publicationSeq !== undefined &&
+        (indexed.publication.seq > note.publicationSeq ||
+         (indexed.publication.seq === note.publicationSeq && indexed.note_content_id !== noteContentId))) {
+      const removal = yield* call(on, "DELETE", `/v1/notes/${encodeURIComponent(contentId)}`, operationId).pipe(Effect.result)
+      if (removal._tag === "Failure" || removal.success.status !== 200 && removal.success.status !== 404) return failed("search_unavailable", true, removal._tag === "Failure")
+      trace("NOTE_REMOVED_FOR_RESEND", { operation_id: operationId, digest, indexed_seq: indexed.publication.seq, seq: note.publicationSeq })
+      indexed = undefined
     }
     const body = {
       note_content_id: noteContentId, epoch: note.epoch, markdown: note.markdown,
@@ -1032,8 +1072,12 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   const later = (attempts: number) => clock() + Math.min(retryMs * 2 ** (attempts - 1), 60_000)
 
   // A send and what it means for the pending set. Gives the result.
+  // What the index held for a content at the last comparison, kept for a note whose sending was tried again: the stale check of C3a needs it
+  // there too. It goes when the note is sent or when there is none to send.
+  const heldAtComparison = new Map<string, IndexedNote>()
   const deliver = Effect.fnUntraced(function*(on: Child, contentId: string, indexed?: IndexedNote) {
-    const result = yield* sendNote(on, contentId, indexed)
+    const result = yield* sendNote(on, contentId, indexed ?? heldAtComparison.get(contentId))
+    if (result.kind !== "failed") heldAtComparison.delete(contentId)
     if (result.kind === "failed" && result.retryable) {
       const before = pending.get(contentId)
       const attempts = (before?.attempts ?? 0) + 1
@@ -1092,6 +1136,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     }
     const held = indexed.success
     stats.indexed_before = held.size
+    heldAtComparison.clear()
+    for (const [contentId, entry] of held) heldAtComparison.set(contentId, entry)
     // The holders go first: they need nothing of the pipeline, and a note's holders are then in when it arrives.
     const holders = yield* sendAllHolders(on, held.keys())
     stats.holders_sent = holders.sent
@@ -1242,7 +1288,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     if (executableSupportsOrdered && publisher !== undefined && now >= nextPublisherCheck) {
       nextPublisherCheck = now + followMs
       const observed = yield* publisher
-      if (observed._tag === "Some" && (observed.value ?? undefined) !== on.publisherId) {
+      if (observed._tag === "Some" && (on.publisherUnknown || (observed.value ?? undefined) !== on.publisherId)) {
         // The index belongs to the prepared SQLite stream. Close its child before preparing a different stream.
         child = undefined
         currentKey = undefined
@@ -1253,6 +1299,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
         return
       }
     }
+    // The ID is still not known: the index is kept as it is, and nothing is sent or removed until it is read (C3a).
+    if (on.publisherUnknown) return
     if (reconciledKey !== key || feedReset) {
       if (now < retryAt) return
       const trigger = feedReset ? "feed_reset" : reconciledKey === undefined || !reconciledKey.startsWith(`${on.generation}:`)
@@ -1314,7 +1362,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
       query: request.query, limit: request.limit, units_per_note: request.unitsPerNote, versions: request.versions,
       filters: childFilters(request.filters),
       ...(request.graph === undefined ? {} : { graph: request.graph })
-    }, 70_000).pipe(Effect.result)
+    }, answerWaitMs).pipe(Effect.result)
     if (reply._tag === "Failure") {
       return yield* new SearchUnavailable({ state: { state: "down", reason: "unreachable" } })
     }
@@ -1370,7 +1418,10 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
         if (result.status !== 200) throw new Error("status_failed")
         const status = statusBody(result.json)
         if (status.index.pending_vectors < 0) throw new Error("invalid_count")
-        vectors = { state: status.vectors.state, pending: status.index.pending_vectors, retryInMs: status.vectors.retry_after_ms ?? null }
+        vectors = {
+          state: status.vectors.state, pending: status.index.pending_vectors, retryInMs: status.vectors.retry_after_ms ?? null,
+          reason: vectorReasonOf(status.vectors.reason)
+        }
       } catch {
         reason = timeout.aborted ? "status_timeout" : "status_unavailable"
       }

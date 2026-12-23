@@ -22,6 +22,14 @@ from .harness_worker import generate
 
 
 MODEL = "deepseek/deepseek-v4.1-flash"
+
+
+def model_of(keys):
+    """The model the note and the store name: the configured recipient's own (SPEC-327 B4 D8), the cloud route's constant when the keys carry
+    no recipient. An old note keeps the name it was written with until it is described again."""
+    recipient = getattr(keys, "recipient", None)
+    model = recipient.get("model") if isinstance(recipient, dict) else None
+    return model if isinstance(model, str) and model else MODEL
 PROFILES = ("synthetic", "owner")
 # `harness_reason` values of `preflight` (amendment 11); constants, so AC-48's enumeration of code literals is not widened.
 PILOT_CAP_UNSET = "pilot_cap_unset"

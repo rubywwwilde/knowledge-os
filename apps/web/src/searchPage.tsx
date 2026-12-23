@@ -8,7 +8,7 @@ import { AnswerEvidence } from "./AnswerEvidence.tsx"
 import * as Queries from "@knowledge-os/lake/queries"
 import { live } from "./lake/live.ts"
 import { lake } from "./lake/runtime.ts"
-import { activate, clock, located, original, report, targetLabel, type Available } from "./citation.ts"
+import { activate, clock, located, original, report, sentenceOf, targetLabel, type Available } from "./citation.ts"
 import { Search } from "lucide-solid"
 import { createEffect, createMemo, createSignal, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 import { nameOf, objectById } from "./objects.ts"
@@ -370,10 +370,12 @@ function OriginalAction(props: {
       setUnavailable(true)
     }
   }
+  // The page already reads the object: a file in the trash says why its original cannot be opened (SPEC-328, B5).
+  const trashed = () => props.target.fileId !== undefined && live(Queries.object, props.target.fileId)?.trashed === true
   const available = () => props.target.kind !== "unavailable" && props.target.reference && props.target.fileId && props.passage.fileIds.includes(props.target.fileId) ? props.target : undefined
   return (
-    <Show when={!lost() && available()}
-      fallback={<span class="kos-answer-marks">Original unavailable</span>}>
+    <Show when={!lost() && !trashed() && available()}
+      fallback={<span class="kos-answer-marks">{trashed() ? sentenceOf("in_trash") : "Original unavailable"}</span>}>
       {(target) => (
         <>
           <button type="button" class="kos-original" onClick={() => open(target())}

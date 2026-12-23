@@ -19,7 +19,8 @@ from .converters.pdf_text import (MAX_ADDITIONS, MAX_IMAGE_EDGE, MAX_PNG_BYTES, 
                                   _normalize, _visual_answer)
 from .language import LANGUAGES
 from .model_roles import PAGE_BUDGET_SECONDS, PAGE_CALLS, ModelError, ModelRoles, page_refusal_of
-from .not_run import note_not_run
+from . import vision_trace
+from .not_run import note_cut_short
 from .visual_evidence import MAX_PAGE_ANSWER, complete_text, picture_event, read_picture, validate_visual_answer, validate_visual_shape
 from .visual_render import render_block
 from .visual_structure import check_structure, validate_structure_shape
@@ -278,7 +279,7 @@ class VisualSession:
             return None
         self.additions += len(earlier.text)
         if earlier.incomplete:
-            note_not_run("text_incomplete")               # the same picture placed again is counted again (SPEC-108, D2)
+            note_cut_short(None, mode)                    # the same picture placed again is counted again (SPEC-108, D2)
         if trace is not None:
             facts = {"picture": ordinal, "mode": mode, "characters": len(earlier.text), "reused": 1}
             if earlier.kind:
@@ -437,7 +438,7 @@ def read_visual(unit: str, ordinal: int, picture: NormalizedPicture, native_text
         trace(9, "PAGE_TEXT_RECOVERED", picture=ordinal, mode=mode, lines=reading.lines_added)
     if reading.incomplete:
         trace(9, "PAGE_TEXT_INCOMPLETE", picture=ordinal, mode=mode, lines=reading.lines_left_out)
-        note_not_run("text_incomplete")
+        note_cut_short(vision_trace.picture(ordinal), mode)
     if mode != "describe":
         trace(9, "PAGE_EVIDENCE_VALIDATED", picture=ordinal, claims=len(reading.claims),
               credits=len(reading.credits), dropped_claims=reading.dropped_claims,

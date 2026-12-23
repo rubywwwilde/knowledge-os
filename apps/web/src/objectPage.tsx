@@ -14,7 +14,7 @@ import { ObjectFields } from "./fields.tsx"
 import { createInlineText, InlineText, InlineTextArea, InlineTextError } from "./inlineText.tsx"
 import * as Queries from "@knowledge-os/lake/queries"
 import { live } from "./lake/live.ts"
-import { activate, report, selectedCitation, verify, type Citation, type Verification } from "./citation.ts"
+import { activate, generalSentence, missingObjectWords, report, selectedCitation, sentenceOf, verify, type Citation, type Verification } from "./citation.ts"
 import { OriginalFragment } from "./originalFragment.tsx"
 import { FileContent, FileRows } from "./fileRows.tsx"
 import { FolderFiles } from "./folderFiles.tsx"
@@ -32,13 +32,16 @@ import { isRecordedType, isTextType, treeRows } from "./typeTree.ts"
 export function ObjectPage(): JSX.Element {
   const params = useParams()
   const shownId = () => live(Queries.individual, params["id"] ?? "")?.id
+  const location = useLocation()
+  // A trashed object has no page, but it is not unknown: say so, with the table's sentence when a place was being opened (SPEC-328, B5).
+  const missing = () => missingObjectWords({ trashed: live(Queries.object, params["id"] ?? "")?.trashed === true, citing: passageInSearch(location.search) !== undefined })
   return (
     <Show
       when={shownId()}
       keyed
       fallback={
         <p class="kos-empty">
-          There is no such object. <A href="/">Go to the Knowledge Lake</A>.
+          {missing()} <A href="/">Go to the Knowledge Lake</A>.
         </p>
       }
     >
@@ -124,6 +127,11 @@ function CitedFile(props: { readonly citation: Citation }): JSX.Element {
     report(attempt, "FALLBACK", "interrupted", outcome()?.readId)
   })
   let generation = 0
+  // A second choice ends the request before it (its reading and its worker on the server), as leaving the page does (SPEC-328, B4).
+  let inflight: AbortController | undefined
+  const [slow, setSlow] = createSignal(false)
+  let slowTimer: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => clearTimeout(slowTimer))
   const show = (choice?: number) => {
     if (choice !== undefined) {
       report(attempt, "FALLBACK", "interrupted", outcome()?.readId)
@@ -132,9 +140,17 @@ function CitedFile(props: { readonly citation: Citation }): JSX.Element {
     const version = file()?.version
     if (!version || !current() || leaving.signal.aborted) return report(attempt, "FALLBACK", "no_current_file")
     const requested = ++generation
+    inflight?.abort()
+    inflight = new AbortController()
     setOutcome(undefined)
-    void verify(attempt, leaving.signal, choice).then((result) => {
-      if (requested === generation && !leaving.signal.aborted && current()) setOutcome(result)
+    setSlow(false)
+    clearTimeout(slowTimer)
+    slowTimer = setTimeout(() => setSlow(true), 3000)
+    void verify(attempt, AbortSignal.any([leaving.signal, inflight.signal]), choice).then((result) => {
+      if (requested === generation && !leaving.signal.aborted && current()) {
+        clearTimeout(slowTimer)
+        setOutcome(result)
+      }
     })
   }
   onMount(() => show())
@@ -148,13 +164,22 @@ function CitedFile(props: { readonly citation: Citation }): JSX.Element {
     } else return result
     return undefined
   })
+  // Why nothing is shown: what the check said, or that the file changed or went to the trash while the page was open.
+  const sentence = () => {
+    const result = outcome()
+    if (result && "reason" in result) return sentenceOf(result.reason)
+    if (!current()) return sentenceOf(objectById(fileId)?.trashed === false ? "changed" : "in_trash")
+    return generalSentence
+  }
   const address = () => ({
     content: passage.contentId, note: passage.note.contentId, at: passage.range.offset, bytes: passage.range.bytes
   })
   return (
     <Show when={verified()} keyed fallback={
       <p role="status" class="kos-file-note">
-        {!leaving.signal.aborted && current() && !outcome() ? "Checking the selected version…" : "The selected file or note changed or is unavailable. Request a fresh answer."}
+        {!leaving.signal.aborted && current() && !outcome()
+          ? slow() ? "Reading the original. A large file can take up to a minute and a half." : "Checking the selected version…"
+          : sentence()}
       </p>
     }>
       {(source) => (

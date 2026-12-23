@@ -139,8 +139,9 @@ use = ["openrouter:qwen/qwen3-reranker-8b"]
 
 # The short answer the search page and the MCP tool `answer` write from the best passages found (SPEC-091). The passages and
 # the question go to this model, so a cloud model needs the rule for answers below (material text, transcripts and queries,
-# `sources = "all"`, the model named); a local model on loopback needs no rule, and speech passages go to it only by a rule that
-# names `transcripts`. Without this section there is no answer block and no button. Spending is capped: per answer above 0 and
+# `sources = "all"`, the model named); a local model on loopback needs no rule for text, and a recording's passages go to it only by a rule that
+# names `transcripts`: a rule with `sources = "listed"` opens exactly the recordings it lists, for that recipient and that model, and nothing of
+# any other recording reaches the model (SPEC-327 B5). A cloud answer model still needs `sources = "all"`. Without this section there is no answer block and no button. Spending is capped: per answer above 0 and
 # at most 0.10 USD (default 0.02), per day above 0 and at most 10 USD (default 1.00); the day's total is kept in a file of the
 # search module's data and survives a rebuild of the index. `request` may carry `reasoning`, `reasoning_effort` and `temperature`
 # like any chat job.
@@ -155,6 +156,8 @@ spend_cap_per_day = 1.00
 # at the length limit, and the statements are lost (T-399: 170 of 252 answers unusable, against 0 of 332 calls with "none"). The meaning
 # check sends this same request, so it is switched off too.
 reasoning_effort = "none"
+# The same question gets the same answer as far as the provider allows. Leave this line out for a model that rejects temperature.
+temperature = 0
 
 # ---- an open-weight reranker on this Mac (SPEC-106) ----------------------------------
 # A local server (for example llama.cpp or vLLM) on loopback, declared `local`, serves it. Nothing leaves this Mac for it.
@@ -265,6 +268,7 @@ use = ["openrouter:deepseek/deepseek-v4.1-flash"]
 # spend_cap_per_day = 1.00
 # [jobs.answer.request]
 # reasoning_effort = "none"
+# temperature = 0
 #
 # [[egress]]
 # to = "opencode_go_messages"
@@ -309,6 +313,19 @@ sources = "all"
 # sources = "listed"
 # recorded = "where the owner's consent is written"
 # listed = [ { sha256 = "<64 hex digits of the file's bytes>", pages = [1, 2] } ]   # pages is optional
+#
+# A recording's transcript is judged per recording: a rule that names `transcripts` for a LOCAL provider and model (an answer model or a
+# reranker on loopback), with `sources = "listed"`, lets the passages of the listed recordings go to that provider and that model, and of no
+# other recording. It does not reach another provider or model, and no cloud answer model or reranker takes a list: those need `sources = "all"`.
+# The local meaning index (the embedder on this Mac) needs no rule.
+# [[egress]]
+# to = "local_answer"
+# layers = ["owner"]
+# material = ["transcripts"]
+# models = ["<the local model>"]
+# sources = "listed"
+# recorded = "where the owner's consent is written"
+# listed = [ { sha256 = "<64 hex digits of the recording's bytes>" } ]
 
 [[egress]]
 to = "openrouter"

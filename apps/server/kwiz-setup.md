@@ -103,11 +103,17 @@ The next activation reconciles current versions.
 
 Check `KWIZ_CONVERSION` together with `KWIZ_SETUP`, then `WORKER_STATUS`
 for actual readiness. A storage or policy refusal ends automatic starts,
-as do three consecutive failures or brief runs. An unavailable child
+as do five failed starts with one reason within 30 minutes: the service
+is then `stopped` with `repeating_failure`, as on any install, and
+"Resume service" makes one new start. A refusal of the binding or policy
+stops at once and is shown as stopped with its code; "Resume service"
+verifies again and allows one start. An unavailable child
 leaves the running host able to store and read originals. Restore the
-installed dependency or the original intact binding and worker store and
-restart. Keep uncertain stores closed for reconciliation. Never adopt a
-replacement database, delete binding records or edit the generated policy.
+installed dependency or the original intact binding and worker store, then
+resume. A policy file or store put back as a new file fails its identity
+check: use the restore below. Keep uncertain stores closed for
+reconciliation. Never adopt a replacement database, delete binding records
+or edit the generated policy.
 
 ## Stopped backup and recovery
 

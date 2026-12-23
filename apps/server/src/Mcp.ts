@@ -14,6 +14,7 @@
 // and each handler passes them to an operation, so the compiler checks them
 // against the operation's own input.
 import { Caller, owner } from "@knowledge-os/lake/Caller"
+import { type DateAssertion, dayBasis } from "@knowledge-os/lake/DateBasis"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import {
   ChangeRefused,
@@ -104,7 +105,18 @@ const PropertyWithValues = Schema.Struct({
   ...Property.fields,
   values: Schema.Array(Schema.Struct({
     relationId: Schema.String.annotate({ description: "The relation that links the value. Pass it to remove_value." }),
-    object: ObjectView
+    object: ObjectView,
+    dateBasis: Schema.optionalKey(Schema.Array(Schema.Struct({
+      written: Schema.optionalKey(Schema.String.annotate({ description: "The date as the note wrote it." })),
+      rule: Schema.optionalKey(Schema.String.annotate({
+        description: "Where the reference date came from: document_date, meeting_date, modified_time_weak (the file's last-change date, a weak guide) or none."
+      })),
+      yearComputed: Schema.Literals(["yes", "no", "unknown"]).annotate({
+        description: "Whether the year of this day was computed from the reference date and not written in the note."
+      })
+    })).annotate({
+      description: "Only on a day that an assertion of the graph made: where its year comes from, one entry for each different reading. Absent for a day nobody's assertion made, such as one typed by a person."
+    }))
   }))
 })
 
@@ -138,7 +150,8 @@ const adds = closed.pipe(Context.add(Tool.Destructive, false))
 const changes = closed.pipe(Context.add(Tool.Idempotent, true))
 
 const GetObject = Tool.make("get_object", {
-  description: "Read one object: its name, its types, and every property it shows, with the property's values.",
+  description: "Read one object: its name, its types, and every property it shows, with the property's values. " +
+    "A day that the graph made from a note carries dateBasis: the date as written, where its reference date came from, and whether the year was computed and not written, so do not give such a year as the author's.",
   parameters: Schema.Struct({ id: Id("The object's ID.") }),
   success: ObjectDetails,
   failure: Refusal
@@ -427,18 +440,28 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
     expectedTypeIds: store.run(Queries.expectedTypesOf, property.id)
   })
 
-  const withValues = (entry: Queries.PropertyValues) => ({
+  // A day that an assertion of the graph made says where its year comes from (SPEC-330); the assertions are read once for the object.
+  const withValues = (assertions: ReadonlyArray<DateAssertion>) => (entry: Queries.PropertyValues) => ({
     ...describe(entry.property),
-    values: entry.values.map((value) => ({ relationId: value.relationId, object: view(value.object) }))
+    values: entry.values.map((value) => {
+      const basis = value.object.typeIds.includes(SystemTypeId.date) ? dayBasis(assertions, entry.property.id, value.object.name) : []
+      return {
+        relationId: value.relationId,
+        object: view(value.object),
+        ...(basis.length === 0 ? {} : { dateBasis: basis })
+      }
+    })
   })
 
   const details = Effect.fnUntraced(function*(id: string) {
     const object = yield* Queries.Reads.get(id)
     const values = yield* Queries.Reads.valuesOf(id)
+    const dated = [...values.fields, ...values.extra].some((entry) => entry.values.some((value) => value.object.typeIds.includes(SystemTypeId.date)))
+    const assertions = dated ? store.run(Queries.assertionsAbout, id) : []
     return {
       object: view(object),
-      properties: values.fields.map(withValues),
-      extraProperties: values.extra.map(withValues)
+      properties: values.fields.map(withValues(assertions)),
+      extraProperties: values.extra.map(withValues(assertions))
     }
   })
 

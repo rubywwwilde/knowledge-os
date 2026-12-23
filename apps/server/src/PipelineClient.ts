@@ -57,6 +57,13 @@ export type ClientResult =
     }
 
 type Observation = () => Promise<ClientResult>
+/** Whether a converted file's description runs `now` or waits for `later`; undefined where the service does not say, or for any other file. */
+const describes = (snapshot: Snapshot, itemId: string | undefined): "now" | "later" | undefined => {
+  const {convert, describe} = snapshot.stages
+  if (snapshot.final || itemId === undefined || snapshot.workers === undefined || convert.state !== "done" || describe.state !== "waiting") return undefined
+  return snapshot.workers.some((worker) => worker.item === itemId && worker.step === "describe") ? "now" : "later"
+}
+
 /** What a submission gives back: the observation, or, for a refused submission, the refusal that ended it. */
 export type Prepared = Observation & {readonly refused?: Extract<ClientResult, {ok: false}>}
 type ClientOptions = {readonly origin: string; readonly token: string; readonly trace: Trace; readonly quiet?: boolean}
@@ -357,6 +364,14 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
           describeModel: snapshot.stages.describe.model
         }, 9)
         return {ok: true, digest: ctx.digest, itemId, epoch: target, ...units, ...snapshot.stages, ...verified, ...(baseline !== undefined ? {baseline} : {})}
+      }
+
+      if (target !== undefined && snapshot.epoch === target && describes(snapshot, itemId) === "later") {
+        // SPEC-327, B2.3: the text is there, and nobody knows when the description starts. The few observations are for files being
+        // converted or described; the result is checked at a later start of the service.
+        log(ctx, "pipelineObserve", "DESCRIPTION_WAIT_SEEN", {item_id: itemId, epoch: target}, 8)
+        return {ok: false, waiting: true, digest: ctx.digest, epoch: target, reason: "description_waiting",
+          ...(baseline === undefined ? {} : {baseline})}
       }
 
       judged.epoch = undefined

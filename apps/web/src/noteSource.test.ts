@@ -422,6 +422,13 @@ describe("the line under a shown note (SPEC-111 W4)", () => {
     )
   })
 
+  it("says what the description waits for while it waits for the pictures (SPEC-327 B2.6), and else that it is being enriched", () => {
+    const waiting: Processing = { ...ready, state: "enriching", final: false, notRead: lost, readLater: true }
+    assert.include(noteRemark(shownWith(waiting)), "The text is ready.")
+    assert.include(noteRemark(shownWith(waiting)), "The description follows then, or after the longest wait, by default a day.")
+    assert.strictEqual(noteRemark(shownWith({ ...ready, state: "enriching", final: false })), "Enriching; this is the note before enrichment.")
+  })
+
   it("is no line for a ready note with nothing left out", () => {
     assert.strictEqual(noteRemark(shownWith(ready)), undefined)
   })

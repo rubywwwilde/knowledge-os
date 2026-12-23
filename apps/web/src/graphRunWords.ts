@@ -85,7 +85,8 @@ const harnessReasons: Readonly<Record<string, string>> = {
   harness_egress_none: "No rule lets notes go to the Harness job's model.",
   harness_profile_refused: "The Harness runs only on an instance of invented data.",
   spend_cap_invalid: "The Harness spend cap for one run is out of range.",
-  harness_runtime_unavailable: "Docker or the pinned image isn't available",
+  harness_runtime_unavailable: "Docker isn't running or doesn't answer",
+  harness_image_missing: "the Harness's container image isn't installed: install the pinned image, then run again",
   harness_budget: "the run's spend cap was reached",
   harness_route_refused: "the Harness job doesn't name the model and the providers the route allows",
   harness_material_refused: "the note's material can't go to the Harness",
@@ -127,6 +128,7 @@ const unavailable: Readonly<Record<string, string>> = {
 // Why a finished run ended as it did, or a note was not done: the module's own reasons and the server's.
 const ended: Readonly<Record<string, string>> = {
   scheduled_local_required: "the scheduled update could not verify a direct local model",
+  model_endpoint_unavailable: "the model server did not answer",
   version_changed: "the file or note changed during extraction, so its result was withheld",
   identity_unavailable: "the file or note version could not be verified",
   totals_unavailable: "the graph did not report complete note counts",
@@ -163,11 +165,34 @@ const ended: Readonly<Record<string, string>> = {
 /** The words for a reason the button is not offered or a press was refused; a code the table doesn't know is the code itself. */
 export const unavailableWords = (code: string): string => unavailable[code] ?? harnessReasons[code] ?? code
 
-/** The words for the reason a run ended or a note was not done; a code the table doesn't know is the code itself. */
-export const endedWords = (code: string, route?: string): string =>
-  code === "time_limit" && route === "harness"
-    ? "the run took longer than four hours and was stopped; press again to go on where it stopped"
+/** The words for the reason a run ended or a note was not done; a code the table doesn't know is the code itself. With the run itself
+ * (a graph run, not an apply from the Inbox) a stop at the model server and the time limit say who starts it again (SPEC-324, C3). */
+export const endedWords = (code: string, route?: string, run?: Pick<LastRun, "trigger" | "counts">): string =>
+  code === "time_limit" && run !== undefined ? `${limitWords(route)}; ${whatNext(run)}`
+    : code === "time_limit" && route === "harness"
+      ? "the run took longer than four hours and was stopped; press again to go on where it stopped"
+    : code === "model_endpoint_unavailable" && run !== undefined ? endpointWords(run)
     : ended[code] ?? harnessReasons[code] ?? code
+
+const limitWords = (route?: string): string => `the run took longer than ${route === "harness" ? "four" : "two"} hours and was stopped`
+
+/** What happens next, said for the way the run was started: the schedule is never promised without its hold being named. */
+const whatNext = (run: Pick<LastRun, "trigger">): string =>
+  run.trigger === "scheduled" ? "the schedule tries again unless Operations shows it as stopped" : "you can press the button to start it again"
+
+/** A stop at the model server, said as it was. What happened; the number of notes that wait, once, and only when the run gave it
+ * (before the first note "30 notes wait", after it "30 other notes wait"); what next. */
+const endpointWords = (run: Pick<LastRun, "trigger" | "counts">): string => {
+  const taken = run.counts?.["notes"]
+  const left = run.counts?.["notStarted"]
+  const first = taken === undefined || taken === 0
+  const said = first ? "the model server did not answer before the first note"
+    : `the model server stopped answering after ${plural(taken, "note", "notes")} ${taken === 1 ? "was" : "were"} taken`
+  const other = first ? "" : "other "
+  const waiting = left === undefined ? "" : left === 0 ? `; no ${other}note waits`
+    : left === 1 ? `; 1 ${other}note waits` : `; ${left} ${other}notes wait`
+  return `${said}${waiting}; ${whatNext(run)}`
+}
 
 /** The reason an apply stopped or ended, always in words: the table's words, else one general sentence. A raw code never reaches the person. */
 export const reasonWords = (code: string, route?: string): string => {
@@ -212,7 +237,7 @@ export const lastLine = (last: LastRun): string => {
   if (last.job !== "apply" && last.outcome === "not_done" && last.reason === undefined) return "Graph update incomplete"
   const outcome = last.job === "apply" ? applyOutcomeWords(last.outcome) : outcomeWords(last.outcome)
   return last.reason === undefined ? outcome
-    : `${outcome}: ${last.job === "apply" ? reasonWords(last.reason, last.route) : endedWords(last.reason, last.route)}`
+    : `${outcome}: ${last.job === "apply" ? reasonWords(last.reason, last.route) : endedWords(last.reason, last.route, last)}`
 }
 
 /** The route the button runs, under the button: "Route: direct", or the Harness with its cap. Nothing while the server names none. */
@@ -266,6 +291,7 @@ export const countLines = (last: LastRun): ReadonlyArray<string> => {
       switch (reason) {
         case "version_changed": lines.push(`The file or note version changed before extraction for ${plural(total, "item", "items")}`); break
         case "not_enriched": lines.push(plural(total, "final note lacks a description", "final notes lack descriptions")); break
+        case "attempts_exhausted": lines.push(`${plural(total, "note was", "notes were")} left by the scheduled update after three failures of their own; press the button to try again`); break
         case "no_note": lines.push(`The graph received no note for ${plural(total, "item", "items")}`); break
         case "reader_not_supported": lines.push(plural(total, "note uses an unsupported format", "notes use an unsupported format")); break
         case "source_content_mismatch": lines.push(`${plural(total, "note did", "notes did")} not match the source`); break
@@ -283,7 +309,9 @@ export const countLines = (last: LastRun): ReadonlyArray<string> => {
   // A `process` run that stopped early (the module's line names why and how many notes it did not start).
   if (last.stopped !== undefined) {
     const notStarted = n("notStarted")
-    lines.push(`Stopped early: ${endedWords(last.stopped, last.route)}${notStarted === undefined ? "" : `; ${plural(notStarted, "note", "notes")} not started`}`)
+    // The line for a stop at the model server already says how many notes wait: the number is said once.
+    const saidAlready = last.stopped === "model_endpoint_unavailable"
+    lines.push(`Stopped early: ${endedWords(last.stopped, last.route, last)}${notStarted === undefined || saidAlready ? "" : `; ${plural(notStarted, "note", "notes")} not started`}`)
   }
   const created = n("objectsCreated")
   if (created !== undefined) lines.push(`${plural(created, "object", "objects")} created`)

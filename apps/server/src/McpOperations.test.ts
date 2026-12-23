@@ -2,10 +2,10 @@
 // stand-ins; what is checked is the tools' contract: discovery, that nothing acts without the person's yes, the closed errors,
 // and that no update or rollback tool exists.
 import { NodeServices } from "@effect/platform-node"
-import { Effect, Layer } from "effect"
+import { ConfigProvider, Effect, Layer } from "effect"
 import { McpProtocol, McpServer } from "effect/ai"
 import { HttpRouter, HttpServer } from "effect/http"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -32,10 +32,10 @@ afterEach(async () => {
 })
 
 const rows = (reason: string, count: number) => Array.from({ length: count }, (_, index) => ({
-  state: "failed", stage: "describe", reason, contentId: "sha256:" + String(index).padStart(64, "0")
+  state: "failed", stage: "describe", reason, convert: { state: "done" }, describe: { state: "failed", reason }, contentId: "sha256:" + String(index).padStart(64, "0")
 }))
 
-const setup = async (capabilities: Record<string, unknown>) => {
+const setup = async (capabilities: Record<string, unknown>, updater?: string) => {
   const reprocessed: Array<[string, string]> = []
   const graphStarts: Array<string> = []
   const failed = [...rows("model_timeout", 3), ...rows("attempts_exhausted", 2)]
@@ -51,7 +51,7 @@ const setup = async (capabilities: Record<string, unknown>) => {
     })
   })
   const graph = Layer.mock(GraphRun)({
-    status: Effect.succeed({ available: true } as any),
+    status: Effect.succeed({ available: true, last: { outcome: "failed", reason: "time_limit", finishedAt: "2026-12-21T00:00:00.000Z" } } as any),
     readStatus: () => Effect.succeed({ available: true } as any),
     start: (operationId) => Effect.sync(() => { graphStarts.push(operationId) })
   })
@@ -60,7 +60,8 @@ const setup = async (capabilities: Record<string, unknown>) => {
       McpServer.toolkit(OperationsTools),
       McpServer.layerHttp({ name: "test", version: "0", path: "/mcp", protocols: [McpProtocol.v2025_06_18], allowedOrigins: [], allowSessionTermination: true })
     ).pipe(Layer.provide([
-      OperationsToolHandlers.pipe(Layer.provide([view, graph, Layer.succeed(CurrentWorkspace, { id: "ws-test", env: {}, dataDir: directory } as any)])),
+      OperationsToolHandlers.pipe(Layer.provide([view, graph, Layer.succeed(CurrentWorkspace, { id: "ws-test", env: {}, dataDir: directory } as any),
+        ...(updater === undefined ? [] : [ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: directory, KWIZ_UPDATER_STATE: updater }))])])),
       LocalOnly.layer, HttpServer.layerServices, NodeServices.layer
     ])),
     { disableLogger: true }
@@ -127,6 +128,15 @@ describe("the operations tools", () => {
     const hints = (name: string) => tools.find((tool) => tool.name === name).annotations
     expect(hints("operations_status")).toMatchObject({ readOnlyHint: true })
     expect(hints("retry_group")).toMatchObject({ readOnlyHint: false, destructiveHint: false })
+  })
+
+  it("describes `journalUnreadable` and where `startsUsed` is null (round 7c)", async () => {
+    const world = await setup({})
+    const tools = (await world.rpc("tools/list", {})).result.tools as Array<any>
+    const words = (name: string): string => tools.find((tool) => tool.name === name).description
+    expect(words("update_status")).toContain("journalUnreadable")
+    expect(words("operations_status")).toMatch(/startsUsed` is `null` for the vectors' group and the graph's, a real count for an index delivery group/)
+    expect(words("operations_status")).not.toContain("null` for the index and graph groups")
   })
 
   it("refuses a retry with person_not_asked when the client cannot be asked, and changes nothing", async () => {
@@ -197,6 +207,9 @@ describe("the operations tools", () => {
     const status = (await world.rpc("tools/call", { name: "operations_status", arguments: {} })).result.structuredContent
     expect(status).toMatchObject({ workspace: "ws-test", release: { commit: null }, update: { known: false, incomplete: false } })
     expect(status.services.pipeline).toMatchObject({ stopped: false })
+    // What nobody could read is named, and a run that ended at its time limit has no number (SPEC-324 C3, tests 18 and 21).
+    expect(status.unread).toContainEqual({ part: "pipeline_groups", reason: "worker_unavailable" })
+    expect(status.groups.find((group: { stage: string }) => group.stage === "graph")).toMatchObject({ reason: "time_limit", count: null })
     recordDiagnostic(directory, {
       stage: "pipeline", code: "child_exited", errorClass: "Error: /Users/someone/secret", release: "abcdef1234567",
       dependencies: { runtime: "https://example.com/key?token=abc" }
@@ -204,10 +217,21 @@ describe("the operations tools", () => {
     const exported = (await world.rpc("tools/call", { name: "diagnostics_export", arguments: {} })).result.structuredContent
     const body = JSON.stringify(exported)
     expect(exported.export.records).toHaveLength(1)
+    expect(exported.export.health.unread).toContainEqual({ part: "pipeline_groups", reason: "worker_unavailable" })
     expect(exported.export.records[0]).toMatchObject({ stage: "pipeline", code: "child_exited", class: "reversible", release: "abcdef1234567" })
     for (const marker of ["someone", "secret", "https", "token", "example.com", "/Users"]) expect(body).not.toContain(marker)
     const update = (await world.rpc("tools/call", { name: "update_status", arguments: {} })).result.structuredContent
-    expect(update).toMatchObject({ known: false })
+    expect(update).toMatchObject({ known: false, unread: [] })
+  })
+
+  it("says over MCP that the updater's journal could not be read, in update_status and in the status (test 22)", async () => {
+    mkdirSync(join(directory, "updates", "a"), { recursive: true })
+    writeFileSync(join(directory, "updates", "a", "journal.json"), '{"state": "appl')
+    const world = await setup({}, directory)
+    const update = (await world.rpc("tools/call", { name: "update_status", arguments: {} })).result.structuredContent
+    expect(update).toMatchObject({ known: true, state: null, journalUnreadable: true, unread: [{ part: "update", reason: "unreadable" }] })
+    const status = (await world.rpc("tools/call", { name: "operations_status", arguments: {} })).result.structuredContent
+    expect(status.unread).toContainEqual({ part: "update", reason: "unreadable" })
   })
 
   it("rejects an input flag that pretends to be the confirmation", async () => {

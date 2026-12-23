@@ -3,6 +3,7 @@
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import * as Queries from "@knowledge-os/lake/queries"
 import { Cause, Clock, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import type { Unreadable } from "./Unreadable.ts"
 import { randomBytes, randomUUID } from "node:crypto"
 import { BlobStore } from "./BlobStore.ts"
 import { Box, type Destination } from "./Citation.ts"
@@ -10,10 +11,9 @@ import { citationTrace, fragmentFields, originalOffset, sha256, statementId, tra
 import { contentIdForm } from "./FileTrash.ts"
 import type { AnswerPassage, AnswerStatement } from "./McpAnswer.ts"
 import type { Channel } from "./McpSearch.ts"
-import { beginRead, previewOpen } from "./OriginalRead.ts"
+import { beginRead } from "./OriginalRead.ts"
 import { runCitationPreview } from "./PipelineProcess.ts"
 import { PipelineView } from "./PipelineView.ts"
-import { largest } from "./ReadFile.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 
 const token = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))
@@ -39,7 +39,8 @@ export const Preview = Schema.Union([
   Schema.Struct({ ...Time.fields, data: Schema.String,
     transcriptStartMs: Schema.Int, transcriptEndMs: Schema.Int, sampleCount: Schema.Int,
     mode: Schema.Literals(["exact", "context"]), audioStream: Schema.optionalKey(Schema.Int),
-    contextReference: Schema.optionalKey(Schema.String), contextUnavailable: Schema.optionalKey(Schema.String) }),
+    contextReference: Schema.optionalKey(Schema.String), contextUnavailable: Schema.optionalKey(Schema.String),
+    clipMethod: Schema.optionalKey(Schema.Literals(["seek", "start"])) }),
   Schema.Struct({ kind: Schema.Literal("text"), ...Landing, text: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("passage"),
@@ -51,6 +52,27 @@ export const Preview = Schema.Union([
 ])
 export type Preview = typeof Preview.Type
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Preview))
+
+// SPEC-328, B4: one clock for the whole request, from its arrival. A text is held in memory, so it has a size of its own.
+export const previewMs = 90_000
+export const textLimit = 50 * 1024 * 1024
+
+// SPEC-328, B5: why a place could not be opened, as a closed code, and the one sentence both interfaces give for it.
+export const refusalSentences = {
+  reference_unavailable: "This link no longer works. Ask the question again.",
+  in_trash: "The file is in the trash or was removed, so its place cannot be opened.",
+  changed: "The file or its note has changed since the answer. Ask the question again.",
+  note_unavailable: "The note could not be read just now. Try again in a minute.",
+  missing_original: "The stored original is missing or damaged, so its place cannot be shown. The note is still there.",
+  original_unreadable: "The original could not be read just now. Try again.",
+  original_timeout: "The place could not be opened in time. Try again.",
+  invalid_choice: "This place cannot be opened in the original. The note is still there.",
+  invalid_location: "This place cannot be opened in the original. The note is still there."
+} as const
+export type RefusalReason = keyof typeof refusalSentences
+// Opening the stored original: these codes say it is missing or damaged; every other failure is a passing one.
+const damaged = new Set(["BLOB_MISSING", "INVALID_BLOB", "DIGEST_MISMATCH"])
+const failedOpen = (error: Unreadable): RefusalReason => damaged.has(error.code ?? "") ? "missing_original" : "original_unreadable"
 type Passage = typeof AnswerPassage.Type
 type Binding = {
   readonly citationId: string
@@ -150,9 +172,9 @@ export function issueCitation(store: LakeStore["Service"], clock: Clock.Clock, c
 
 const workers = Semaphore.makeUnsafe(2)
 const failed = { kind: "passage", reason: "render_failed" } as const
-function render(request: object, bytes: Buffer, path: string | undefined) {
+function render<R extends { readonly kind: string }>(request: R, descriptor: number | undefined, path: string | undefined) {
   return Effect.promise(async (signal): Promise<Preview> => {
-    const output = await runCitationPreview(request, bytes, path, signal)
+    const output = await runCitationPreview(request, descriptor, path, signal)
     return output === undefined ? failed : Option.getOrElse(decode(output), () => failed)
   })
 }
@@ -173,7 +195,10 @@ function imageFrames(note: Buffer, p: Passage) {
   })
 }
 
-function project(binding: Binding, note: Buffer, source: string, audioStream: number | undefined, bytes: Buffer, choice: number | undefined, path: string | undefined) {
+// What is read of the original: its verified descriptor (never a path), and its bytes only for a text, which is searched in memory.
+type Original = { readonly descriptor: number; readonly bytes: Buffer | undefined }
+
+function project(binding: Binding, note: Buffer, source: string, audioStream: number | undefined, original: Original, choice: number | undefined, path: string | undefined) {
   const { target, passage: p, claim } = binding
   const fallback = (reason: Extract<Preview, { kind: "passage" }>["reason"]) =>
     Effect.succeed<Preview>({ kind: "passage", reason })
@@ -186,27 +211,27 @@ function project(binding: Binding, note: Buffer, source: string, audioStream: nu
       })
       return fallback("invalid_location")
     }
-    return render({ kind: "media", audioStream, context: binding.context, segment: time.segment, startMs: time.startMs, endMs: time.endMs }, bytes, path)
+    return render({ kind: "media", audioStream, context: binding.context, segment: time.segment, startMs: time.startMs, endMs: time.endMs }, original.descriptor, path)
   }
   const sent = p.sentText ?? p.text
   if (!sent.trim() || !sent.startsWith(p.text) || Buffer.byteLength(sent) !== p.sentBytes ||
     p.sentBytes > 128_000 || source.length > 256_000 || claim.length > 4_000) return fallback("invalid_location")
   if (target.kind === "text") {
-    const original = bytes.toString("utf8")
-    const at = original.indexOf(source)
-    if (at < 0 || original.includes("\ufffd")) return fallback("no_original_match")
-    if (original.indexOf(source, at + 1) >= 0) return fallback("ambiguous")
+    const whole = original.bytes!.toString("utf8")
+    const at = whole.indexOf(source)
+    if (at < 0 || whole.includes("\ufffd")) return fallback("no_original_match")
+    if (whole.indexOf(source, at + 1) >= 0) return fallback("ambiguous")
     if (!source.includes(sent)) return fallback("no_witness")
     // A rejected answer grants a passage inspection only, without a
     // guessed association or extrapolation beyond the displayed excerpt.
     if (!binding.statement) return Effect.succeed<Preview>({ kind: "text", text: p.text })
     if (source === sent && claim === source) return Effect.succeed<Preview>({ kind: "text", text: source })
-    return render({ kind: "text", source, claim }, bytes, path)
+    return render({ kind: "text", source, claim }, undefined, path)
   }
   if (p.kind !== "docx" && p.kind !== "pdf" && p.kind !== "image") return fallback("no_location")
   const frames = p.kind === "image" ? imageFrames(note, p) : undefined
   // Only what the worker reads: the claim (empty for an inspection), the passage's own source span and where it sits.
-  return render({ kind: p.kind, claim, source, choice, page: p.page, frames, sourceRange: p.sourceRange, locations: p.locations }, bytes, path)
+  return render({ kind: p.kind, claim, source, choice, page: p.page, frames, sourceRange: p.sourceRange, locations: p.locations }, original.descriptor, path)
 }
 
 function readFields(operationId: string, choice: number | undefined, channel: Channel, binding?: Binding) {
@@ -218,7 +243,12 @@ function readFields(operationId: string, choice: number | undefined, channel: Ch
   }
 }
 
-export const makeCitation = Effect.gen(function*() {
+function refuse(operationId: string, binding: Binding | undefined, fields: ReturnType<typeof readFields>, reason: RefusalReason) {
+  citationTrace("CITATION_REJECTED", { ...fields, reason, fallback: true })
+  return { operationId, answerOperationId: binding?.operationId, reason, message: refusalSentences[reason] } as const
+}
+
+export const makeCitationWith = (limitMs: number) => Effect.gen(function*() {
   const store = yield* LakeStore
   const bindings = registry(store, yield* Clock.Clock)
   const view = yield* PipelineView
@@ -226,10 +256,7 @@ export const makeCitation = Effect.gen(function*() {
   const workspace = yield* CurrentWorkspace
   const read = Effect.fnUntraced(function*(operationId: string, input: typeof CitationInput.Type, channel: Channel,
     binding: Binding | undefined, fields: ReturnType<typeof readFields>) {
-    const denied = (reason: string) => {
-      citationTrace("CITATION_REJECTED", { ...fields, reason, fallback: true })
-      return { operationId, answerOperationId: binding?.operationId, reason, message: reason + ". Request a fresh answer." } as const
-    }
+    const denied = (reason: RefusalReason) => refuse(operationId, binding, fields, reason)
     citationTrace("CITATION_DECODED", { ...fields, kind: binding?.target.kind,
       choices: binding?.offered, requested_page: binding?.target.kind === "page" ? binding.target.number : undefined,
       requested_start_ms: binding?.target.kind === "time" ? binding.target.startMs : undefined,
@@ -237,26 +264,35 @@ export const makeCitation = Effect.gen(function*() {
     if (!binding) return denied("reference_unavailable")
     const { passage: p, fileId, statement } = binding
     if (input.choice !== undefined && input.choice > binding.offered) return denied("invalid_choice")
-    const valid = () => bindings.read(input.reference) === binding &&
-      store.run(Queries.object, fileId)?.trashed === false &&
-      store.run(Queries.fileVersionAt, fileId, p.contentId) === binding.versionAt
+    // The three conditions are asked one by one, so that each refusal says what happened (B5).
+    const why = (): RefusalReason | undefined => {
+      if (bindings.read(input.reference) !== binding) return "reference_unavailable"
+      if (store.run(Queries.object, fileId)?.trashed !== false) return "in_trash"
+      if (store.run(Queries.fileVersionAt, fileId, p.contentId) !== binding.versionAt) return "changed"
+      return undefined
+    }
     const readNote = () => view.note(p.contentId).pipe(Effect.timeout(2500), Effect.orElseSucceed(() => undefined))
-    const check = Effect.fnUntraced(function*() {
-      if (!valid()) return undefined
+    const check = Effect.fnUntraced(function*(): Effect.fn.Return<Buffer | RefusalReason> {
+      const first = why()
+      if (first) return first
       const note = yield* readNote()
-      if (!note?.found || !valid() || note.epoch !== p.note.epoch || "sha256:" + note.sha256 !== p.note.contentId ||
-        sha256(note.markdown) !== note.sha256) return undefined
+      if (!note) return "note_unavailable"
+      const second = why()
+      if (second) return second
+      if (!note.found || note.epoch !== p.note.epoch || "sha256:" + note.sha256 !== p.note.contentId ||
+        sha256(note.markdown) !== note.sha256) return "changed"
       return Buffer.from(note.markdown)
     })
     const note = yield* check()
-    if (!note) return denied("changed")
+    if (typeof note === "string") return denied(note)
     const end = p.range.offset + p.range.bytes
     if (p.range.offset < 0 || p.range.bytes <= 0 || end > note.length ||
       (note[p.range.offset]! & 192) === 128 || (end < note.length && (note[end]! & 192) === 128)) return denied("invalid_location")
     citationTrace("CITATION_VALIDATED", { ...fields, offset: p.range.offset, bytes: p.range.bytes })
     const version = store.run(Queries.file, fileId)?.version
-    if (!version || !valid()) return denied("changed")
-    if (version.size > largest) return denied("original_size_limit")
+    const stale = why()
+    if (stale) return denied(stale)
+    if (!version) return denied("changed")
     const headerEnd = p.kind === "media" ? note.indexOf("\n---\n\n") : -1
     const stream = headerEnd > 0 ? /^audio_stream: (\d{1,10})$/m.exec(note.toString("utf8", 0, headerEnd))?.[1] : undefined
     const words = (text: string) => text.normalize("NFC").toLowerCase().trim().replace(/\s+/gu, " ")
@@ -268,38 +304,48 @@ export const makeCitation = Effect.gen(function*() {
       citationTrace("CITATION_QUOTATION", { ...fields, quotation: i + 1, matches: hits,
         context_only: !hits && !!quote && words(Array.from(p.context).slice(0, 200).join("")).includes(quote) })
     }
+    // A text is searched in memory, up to 50 MiB; any other kind is read from the descriptor and has no bound of its own on its size.
+    const inMemory = p.kind !== "media" && binding.target.kind === "text"
     let offset: number | undefined
-    let preview = yield* workers.withPermit(Effect.scoped(Effect.gen(function*() {
-      if (!valid()) return undefined
+    const outcome = yield* workers.withPermit(Effect.scoped(Effect.gen(function*() {
+      const waiting = why()
+      if (waiting) return { refused: waiting } as const
+      if (inMemory && version.size > textLimit) return { kind: "passage", reason: "limit" } as const
       const op = yield* beginRead(channel, p.contentId.slice(7), {
         answer_operation_id: binding.operationId, preview_operation_id: operationId, citation_id: binding.citationId
       })
-      const original = yield* blobs.open(p.contentId, previewOpen(op, 1), largest).pipe(Effect.result)
-      if (original._tag === "Failure" || !original.success.bytes || original.success.size !== version.size) {
+      const opened = yield* blobs.open(p.contentId, op, inMemory ? textLimit : undefined).pipe(Effect.result)
+      if (opened._tag === "Failure") {
         op.state.result = "error"
-        return undefined
+        return { refused: failedOpen(opened.failure) } as const
       }
-      const bytes = original.success.bytes
-      if (!valid()) return undefined
+      const original = opened.success
+      if (original.size !== version.size) {
+        op.state.result = "error"
+        return { refused: "missing_original" } as const
+      }
+      const reading = why()
+      if (reading) return { refused: reading } as const
       const source = note.toString("utf8", p.range.offset, end)
-      const result = yield* project(binding, note, source,
-        stream === undefined ? undefined : Number(stream), bytes, input.choice, workspace.env.PATH)
-      // A renderer can outlive a replacement. Reopen and verify the named
-      // blob before returning, under the same size and concurrency limits.
-      if (result.kind !== "passage") {
-        const verified = yield* blobs.open(p.contentId, previewOpen(op, 2), largest).pipe(Effect.result)
-        if (verified._tag === "Failure" || verified.success.size !== version.size) {
-          op.state.result = "error"
-          return undefined
-        }
+      const result = yield* project(binding, note, source, stream === undefined ? undefined : Number(stream),
+        { descriptor: original.handle.fd, bytes: original.bytes }, input.choice, workspace.env.PATH)
+      // A renderer can outlive a replacement or a write in place: the entry, its inode, its size and both its times are compared
+      // with what they were before the hash. Nothing is sent if they differ, and the original is not hashed again.
+      // Asked for every result, a passage included: a write during the rendering is refused whatever the renderer made of it.
+      const same = yield* original.unchanged.pipe(Effect.result)
+      if (same._tag === "Failure") {
+        op.state.result = "error"
+        return { refused: "original_unreadable" } as const
       }
       yield* blobs.guard
-      if (result.kind === "text" && binding.target.kind === "text") offset = originalOffset(bytes, source, result.text)
+      if (result.kind === "text" && binding.target.kind === "text" && original.bytes) offset = originalOffset(original.bytes, source, result.text)
       return result
-    }))).pipe(Effect.orElseSucceed(() => undefined))
-    if (!preview) return denied("missing_original")
+    }))).pipe(Effect.orElseSucceed(() => ({ refused: "original_unreadable" }) as const))
+    if ("refused" in outcome) return denied(outcome.refused)
+    let preview: Preview = outcome
     if (preview.kind === "passage" && preview.reason === "invalid_choice") return denied("invalid_choice")
-    if (!(yield* check())) return denied("changed")
+    const after = yield* check()
+    if (typeof after === "string") return denied(after)
     if (preview.kind === "passage" && preview.choices) {
       binding.offered = preview.choices.length
       binding.offeredBy = operationId
@@ -332,10 +378,13 @@ export const makeCitation = Effect.gen(function*() {
     citationTrace("CITATION_RETURNED", {
       ...fields, kind: preview.kind, matches: preview.kind === "passage" ? preview.choices?.length : 1, fallback: preview.kind === "passage",
       reason: preview.kind === "passage" ? preview.reason : "ready",
-      ...(preview.kind === "time" ? {} : { precision: preview.precision, line_choice: preview.lineChoice, content_lines: preview.contentLines }),
+      ...(preview.kind === "time" ? { clip_method: preview.clipMethod } : { precision: preview.precision, line_choice: preview.lineChoice, content_lines: preview.contentLines }),
       choices: preview.kind === "passage" ? preview.choices?.length : undefined,
       ...fragmentFields(preview, offset)
     })
+    // How the clip was reached is for the log; the person and the agent are given the clip.
+    const { clipMethod: _method, ...clip } = preview.kind === "time" ? preview : { ...preview, clipMethod: undefined }
+    if (preview.kind === "time") preview = clip as Preview
     return { operationId, answerOperationId: binding.operationId, workspace: workspace.id, purpose: fields.purpose, ...(statement ? { statement } : {}), passage: p.n,
       fileId, contentId: p.contentId, noteContentId: p.note.contentId, epoch: p.note.epoch, preview } as const
   })
@@ -343,11 +392,16 @@ export const makeCitation = Effect.gen(function*() {
     const entry = bindings.read(input.reference)
     const binding = entry?.channel === channel && entry.workspaceId === workspace.id ? entry : undefined
     const fields = readFields(operationId, input.choice, channel, binding)
-    return yield* read(operationId, input, channel, binding, fields).pipe(Effect.onExit(exit => Effect.sync(() => {
+    // One clock for the whole request (B4): the wait for a place, both readings of the note, the hash and the rendering. When it is over the
+    // reading stops, the descriptor closes and the place is free.
+    const timed = yield* read(operationId, input, channel, binding, fields).pipe(Effect.timeoutOption(limitMs), Effect.onExit(exit => Effect.sync(() => {
       if (Exit.isFailure(exit)) {
         if (Cause.hasInterrupts(exit.cause)) citationTrace("CITATION_CANCELLED", { ...fields, reason: "cancelled" })
         else citationTrace("CITATION_FAILED", { ...fields, reason: "unexpected" })
       }
     })))
+    return Option.isSome(timed) ? timed.value : refuse(operationId, binding, fields, "original_timeout")
   })
 })
+
+export const makeCitation = makeCitationWith(previewMs)

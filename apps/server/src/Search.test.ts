@@ -10,13 +10,17 @@ import { commit, remote } from "@knowledge-os/lake/testing"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import { Config, Context, Effect, Exit, FileSystem, type Scope } from "effect"
 import { createHash } from "node:crypto"
-import { readdirSync, readFileSync } from "node:fs"
+import { chmodSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { createServer, type Server } from "node:http"
+import { DatabaseSync } from "node:sqlite"
 import { dirname, join } from "node:path"
 import { vi } from "vitest"
 import { NoteUnavailable, PipelineReadError, type Availability } from "./PipelineView.ts"
 import { defaultLaunch, pipelineStderr } from "./PipelineProcess.ts"
 import { stepEnvironment } from "./PipelineEnvironment.ts"
 import { defaultGraphLaunch } from "./GraphRun.ts"
+import { searchStateOf } from "./Operations.ts"
 import { make, searchChild, searchEnvironment, searchFields, searchLaunch } from "./Search.ts"
 import { startFakeChild, writeStub } from "./SearchFake.ts"
 import type { FragmentMetadata } from "./PipelineResult.ts"
@@ -43,6 +47,8 @@ interface PipelineFake {
   noteFail: NoteUnavailable | undefined
   /** Added to the feed's positions: a smaller number than before is a new store. */
   feedOffset: number
+  /** How many of the next requests for the stream's ID fail while the pipeline is ready. */
+  publisherFailsLeft?: number
 }
 
 const pipeline = (): PipelineFake => ({
@@ -108,9 +114,14 @@ const viewOf = (fake: PipelineFake) => ({
     return fakeFeed(fake, after, limit, true)
   }),
   // As the pipeline view answers: only a ready pipeline names its stream.
-  searchPublisher: Effect.suspend(() => fake.availability.state === "ready"
-    ? Effect.succeed(fake.publisherId ?? null)
-    : Effect.fail(new PipelineReadError({ reason: "pipeline_unavailable", retryable: true }))),
+  searchPublisher: Effect.suspend(() => {
+    if (fake.availability.state !== "ready") return Effect.fail(new PipelineReadError({ reason: "pipeline_unavailable", retryable: true }))
+    if ((fake.publisherFailsLeft ?? 0) > 0) {
+      fake.publisherFailsLeft = (fake.publisherFailsLeft ?? 0) - 1
+      return Effect.fail(new PipelineReadError({ reason: "pipeline_unavailable", retryable: true }))
+    }
+    return Effect.succeed(fake.publisherId ?? null)
+  }),
   note: (contentId: string, includeFragmentMetadata = false) =>
     fake.noteFail !== undefined
       ? Effect.fail(fake.noteFail)
@@ -137,6 +148,10 @@ const harness = Effect.fnUntraced(function*(over: {
   readonly refuseFullMetadata?: boolean
   readonly workspace?: string
   readonly pipelineWaitMs?: number
+  /** SPEC-324, C3a, test 25: the real `kos-search` (`prepare`, `serve`) on a temporary index, its embedder a loopback double at this URL. */
+  readonly real?: { readonly embedUrl: string; readonly capabilitiesFail?: boolean }
+  /** The folder of an earlier run: the same data directory and index, started again. */
+  readonly root?: string
 } = {}) {
   const fs = yield* FileSystem.FileSystem
   const hostPath = yield* Config.String("PATH")
@@ -145,12 +160,13 @@ const harness = Effect.fnUntraced(function*(over: {
   const store = Context.get(copy.context, LakeStore)
   const child = yield* Effect.acquireRelease(Effect.promise(() => startFakeChild(over.maxNoteRequestBytes)), (fake) => Effect.promise(() => fake.close()))
   child.refuseFullMetadata = over.refuseFullMetadata ?? false
-  const root = yield* fs.makeTempDirectoryScoped()
+  const root = over.root ?? (yield* fs.makeTempDirectoryScoped())
   const data = join(root, "data")
   const blobs = join(root, "blobs")
   yield* fs.makeDirectory(data, { recursive: true })
   yield* fs.makeDirectory(blobs, { recursive: true })
   const stub = writeStub(join(root, "stub"))
+  if (over.real !== undefined) writeModels(realpathSync(data), over.real.embedUrl)
   const prepared = join(root, "prepared.jsonl")
   const pipe = over.fake ?? pipeline()
 
@@ -162,7 +178,7 @@ const harness = Effect.fnUntraced(function*(over: {
           if (!text.startsWith("{")) continue
           try {
             const record = JSON.parse(text)
-            if (record.function === "Search" || record.child === "search") lines.push(record)
+            if (record.function === "Search" || record.child === "search" || /INDEX|RELAY|DROPP/.test(record.block ?? "")) lines.push(record)
           } catch {
             // Not one of ours.
           }
@@ -179,7 +195,14 @@ const harness = Effect.fnUntraced(function*(over: {
     dataDir: data,
     blobDir: blobs,
     disabled: over.disabled === true,
-    launch: {
+    launch: over.real !== undefined ? {
+      cwd: root,
+      sync: ["node", "-e", "0"],
+      capabilities: over.real.capabilitiesFail === true ? ["node", "-e", "process.exit(1)"] : [realSearch, "capabilities"],
+      migrate: (index: string) => [realSearch, "prepare", "--index", index],
+      serve: (index: string) => [realSearch, "serve", "--index", index, "--port", "0"],
+      syncLimitMs: 20_000, migrateLimitMs: 60_000, startupMs: 60_000
+    } : {
       cwd: root,
       sync: ["node", "-e", "0"],
       ...(over.maxNoteRequestBytes === undefined ? {} : { capabilities: ["node", "-e", `console.log(${JSON.stringify(JSON.stringify({
@@ -209,8 +232,73 @@ const harness = Effect.fnUntraced(function*(over: {
     Effect.andThen(eventually(search.state.pipe(Effect.map((state) => state.state === "ready"))))
   )
   const complete = eventually(search.progress.pipe(Effect.map((progress) => progress.complete)))
-  return { search, child, pipe, copy, file, lines, blocks, wait, ready, complete, prepared: fs.readFileString(prepared) }
+  return { search, child, pipe, copy, file, lines, blocks, wait, ready, complete, root, data, prepared: fs.readFileString(prepared) }
 })
+
+// ---- the real search module (SPEC-324, C3a) -----------------------------------------------------------------------
+
+const realSearch = join(import.meta.dirname, "..", "..", "search", ".venv", "bin", "kos-search")
+
+// An invented models file for the embedder double on loopback, declared as a forwarding proxy of an invented provider.
+const writeModels = (directory: string, embedUrl: string) => {
+  const key = join(directory, "keys.env")
+  writeFileSync(key, 'EMBED_KEY="invented-key-0001"\n')
+  chmodSync(key, 0o600)
+  const models = join(directory, "models.toml")
+  writeFileSync(models, [
+    "version = 1", "[instance]", 'layer = "synthetic"',
+    "[providers.upstream]", 'protocol = ["embeddings"]', 'locality = "cloud"', 'base_url = "https://upstream.invalid/api/v1"',
+    "[providers.stub]", 'protocol = ["embeddings"]', 'locality = "cloud"', `base_url = ${JSON.stringify(embedUrl)}`, 'forwards_to = "upstream"',
+    `key = { file = ${JSON.stringify(key)}, var = "EMBED_KEY" }`,
+    "[jobs.embed]", 'use = ["stub:invented/embedder"]',
+    "[[egress]]", 'to = "upstream"', 'layers = ["synthetic"]', 'material = ["text", "transcripts", "queries"]', 'sources = "all"', ""
+  ].join("\n"))
+  chmodSync(models, 0o600)
+}
+
+/** A loopback embedder: OpenAI's `/embeddings` shape, an invented vector from each text, every text asked for kept. */
+const startEmbedder = () => Effect.acquireRelease(
+  Effect.promise(() => new Promise<{ server: Server; url: string; asked: Array<string> }>((resolve) => {
+    const asked: Array<string> = []
+    const server = createServer((request, response) => {
+      const chunks: Array<Buffer> = []
+      request.on("data", (chunk: Buffer) => chunks.push(chunk))
+      request.on("end", () => {
+        const input = (JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}").input ?? []) as Array<string>
+        for (const text of input) if (text !== "probe") asked.push(text)
+        const data = input.map((text, index) => {
+          const digest = createHash("sha256").update(text).digest()
+          return { index, embedding: Array.from({ length: 8 }, (_, k) => digest[k]! / 255 + 0.01) }
+        })
+        response.setHeader("Content-Type", "application/json")
+        response.end(JSON.stringify({ data, provider: "Invented", usage: { prompt_tokens: 5 * input.length, cost: 1e-7 } }))
+      })
+    })
+    server.listen(0, "127.0.0.1", () => resolve({ server, url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, asked }))
+  })),
+  (embedder) => Effect.promise(() => new Promise<void>((done) => { embedder.server.close(() => done()) }))
+)
+
+/** What the index holds, read from its file: the notes by content with their note, run and sequence number, and the number of vectors. */
+const readIndex = (data: string) => {
+  const file = readdirSync(data, { recursive: true, withFileTypes: true })
+    .find((entry) => entry.isFile() && entry.name === "index.sqlite3")
+  if (file === undefined) return undefined
+  const db = new DatabaseSync(join(file.parentPath, file.name), { readOnly: true })
+  try {
+    const notes = db.prepare("SELECT content_id, note_content_id, publication_seq FROM notes ORDER BY content_id").all() as Array<
+      { content_id: string; note_content_id: string; publication_seq: number | null }>
+    const publisher = (db.prepare("SELECT value FROM meta WHERE key = 'publisher_id'").get() as { value: string | null } | undefined)?.value
+    const vectors = (db.prepare("SELECT count(*) AS n FROM vectors").get() as { n: number }).n
+    const docs = (db.prepare("SELECT count(*) AS n FROM docs").get() as { n: number }).n
+    const trashed = (db.prepare("SELECT content_id FROM in_trash ORDER BY content_id").all() as Array<{ content_id: string }>).map((row) => row.content_id)
+    return { notes, publisher, vectors, docs, trashed }
+  } catch {
+    return undefined
+  } finally {
+    db.close()
+  }
+}
 
 const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Scope>) =>
   effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer))
@@ -1319,7 +1407,7 @@ describe("the child's lines", () => {
   it("keeps the marks, the recitation and the per-item verdict lines of the meaning check and only their vocabulary (SPEC-325)", () => {
     const core = `${op} request_id=00000000-0000-4000-8000-000000000002 attempt_id=00000000-0000-4000-8000-000000000003 writer_round=1`
     const { kept, dropped } = relay(
-      `[search_trace][ANSWER_MARKED] ${core} candidate=1 marks=quote_not_verbatim,year_inferred`,
+      `[search_trace][ANSWER_MARKED] ${core} candidate=1 marks=quote_not_verbatim,year_inferred,number_not_in_cited years_apart=2`,
       `[search_trace][ANSWER_RECITED] ${core} candidate=1 via=support cites_added=1 cites_dropped=0`,
       `[search_trace][ANSWER_VERDICT] ${core} candidate=1 check_ordinal=1 item=statement verdict=supported reason_code=matches absence=false support_count=2 passages_in_view=5 check_state=done`,
       `[search_trace][ANSWER_VERDICT] ${core} candidate=0 check_ordinal=0 item=missing verdict=supported reason_code=missing_given absence=true support_count=0 passages_in_view=5 check_state=done`,
@@ -1329,6 +1417,7 @@ describe("the child's lines", () => {
     )
     assert.deepStrictEqual([kept.map((line) => line.block), dropped],
       [["ANSWER_MARKED", "ANSWER_RECITED", "ANSWER_VERDICT", "ANSWER_VERDICT", "ANSWER_CHECK_UNAVAILABLE"], ["undefined", "undefined"]])
+    assert.deepInclude(kept[0]!.fields, { years_apart: 2 })      // SPEC-330: how many years stand beside a day that no cited line puts together
     assert.deepInclude(kept[2]!.fields, { item: "statement", reason_code: "matches", absence: false, support_count: 2, passages_in_view: 5 })
     assert.deepInclude(kept[4]!.fields, { statements_withheld: 3, missing_withheld: true })
   })
@@ -1604,4 +1693,297 @@ describe("the child's lines", () => {
     assert.deepStrictEqual(kept, [])
     assert.lengthOf(dropped, 3)
   })
+})
+
+// ---- SPEC-324, C3a, test 25: search keeps its index while the pipeline is away ------------------------------------------
+// The real `kos-search prepare` and `serve` on a temporary index; only the pipeline's view and the embedder are doubles.
+
+const A = "00000000-0000-4000-8000-0000000000a1"
+const B = "00000000-0000-4000-8000-0000000000b2"
+const textOf = (word: string) => `# Inspection ${word}\n\nThe ${word} bracket on the north quay holds under load.\n`
+
+const settled = (embedder: { asked: Array<string> }, data: string) => Effect.gen(function*() {
+  let last = -1
+  let still = 0
+  yield* eventually(Effect.gen(function*() {
+    yield* Effect.sleep("250 millis")
+    still = embedder.asked.length === last ? still + 1 : 0
+    last = embedder.asked.length
+    return still >= 3 && (readIndex(data)?.vectors ?? 0) > 0
+  }))
+})
+
+/** Fills the index under `fake` (two notes) through a first start, waits for the vectors, stops. Gives the folder, the embedder and the index. */
+const firstStart = Effect.fnUntraced(function*(fake: PipelineFake) {
+  const fs = yield* FileSystem.FileSystem
+  const embedder = yield* startEmbedder()
+  const root = yield* fs.makeTempDirectoryScoped()
+  fake.publisherId = A
+  writeNote(fake, idOf("a"), textOf("first"))
+  writeNote(fake, idOf("b"), textOf("draft"))
+  writeNote(fake, idOf("d"), textOf("fourth"))
+  writeNote(fake, idOf("b"), textOf("second"))             // `b` is written again: its number is 4, `a`'s is 1, `d`'s is 3
+  yield* Effect.scoped(Effect.gen(function*() {
+    const h = yield* harness({ fake, root, real: { embedUrl: embedder.url } })
+    yield* h.complete
+    yield* settled(embedder, h.root + "/data")
+  }))
+  const index = readIndex(root + "/data")!
+  assert.deepStrictEqual(index.notes.map((note) => [note.content_id, note.publication_seq]), [[idOf("a"), 1], [idOf("b"), 4], [idOf("d"), 3]])
+  assert.strictEqual(index.publisher, A)
+  return { root, embedder, index }
+})
+
+const reasons = (lines: Array<Line>) => lines.filter((line) => line.block === "INDEX_PREPARED").map((line) => `${line.action}:${line.reason ?? "-"}`)
+const wrote = (lines: Array<Line>) => lines.filter((line) => ["NOTE_INDEXED", "NOTE_EPOCH_UPDATED", "NOTE_PUBLICATION", "NOTE_REMOVED"].includes(line.block))
+
+describe("search keeps its index while the pipeline is away (C3a)", () => {
+  it.live("25a: a start with the pipeline down keeps the index, sends and removes nothing, and finds the note", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const { root, embedder, index } = yield* firstStart(fake)
+      const asked = embedder.asked.length
+      fake.availability = { state: "down", reason: "repeating_failure" }
+      yield* Effect.scoped(Effect.gen(function*() {
+        const h = yield* harness({ fake, root, real: { embedUrl: embedder.url } })
+        yield* h.file(idOf("a"))
+        yield* eventually(h.search.state.pipe(Effect.map((state) => state.state === "ready")))
+        yield* Effect.sleep("1500 millis")           // the step loop has had its turns
+        assert.deepStrictEqual(readIndex(root + "/data"), index)
+        assert.deepStrictEqual(reasons(h.lines), ["opened:-"])
+        assert.strictEqual(embedder.asked.length, asked)
+        assert.lengthOf(wrote(h.lines), 0)
+        // The note is found by a real search request, from the index it has.
+        const found = yield* eventually(Effect.gen(function*() {
+          const answer = yield* h.search.query("op-found", { query: "first bracket quay", limit: 10, unitsPerNote: 3, versions: "current", filters: {} }).pipe(Effect.result)
+          return answer._tag === "Success" && JSON.stringify(answer.success).includes(idOf("a"))
+        }))
+        assert.isDefined(found)
+        // What the page says meanwhile: waiting for the pipeline (the function of the status, over what is observed here).
+        const observed = (pipelinePhase: string, pipelineDisabled = false) => searchStateOf({
+          stopped: false, pipelineDisabled, pipelinePhase, searchState: "ready", indexQueue: { reason: null, count: 0 }, vectorsWaiting: false
+        }).state
+        assert.strictEqual(observed(fake.availability.state), "waiting_for_pipeline")
+        assert.strictEqual(observed(fake.availability.state, true), "pipeline_disabled")
+      }))
+    })), 120_000)
+
+  it.live("25b: the pipeline comes back with the same ID: nothing is computed again, and only the note that changed is sent", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const { root, embedder, index } = yield* firstStart(fake)
+      const asked = embedder.asked.length
+      fake.availability = { state: "down", reason: "repeating_failure" }
+      yield* Effect.scoped(Effect.gen(function*() {
+        const h = yield* harness({ fake, root, real: { embedUrl: embedder.url } })
+        yield* eventually(h.search.state.pipe(Effect.map((state) => state.state === "ready")))
+        yield* Effect.sleep("500 millis")
+        writeNote(fake, idOf("b"), textOf("changed"), 1)                   // meanwhile
+        fake.availability = { state: "ready" }
+        yield* h.complete
+        yield* settled(embedder, root + "/data")
+        const after = readIndex(root + "/data")!
+        assert.strictEqual(after.publisher, A)
+        assert.strictEqual(after.notes.find((note) => note.content_id === idOf("a"))!.note_content_id,
+          index.notes.find((note) => note.content_id === idOf("a"))!.note_content_id)
+        assert.notStrictEqual(after.notes.find((note) => note.content_id === idOf("b"))!.note_content_id,
+          index.notes.find((note) => note.content_id === idOf("b"))!.note_content_id)
+        const again = embedder.asked.slice(asked)
+        assert.isAbove(again.length, 0)
+        assert.isTrue(again.every((text) => !text.includes("first")), "no vector of the unchanged note is computed again")
+        assert.isTrue(again.some((text) => text.includes("changed")))
+        assert.deepStrictEqual(reasons(h.lines).filter((reason) => reason.startsWith("emptied")), [])
+      }))
+    })), 120_000)
+
+  it.live("25c: ready with another ID: emptied, and only its notes are found; ready with none: as on the present code", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const { root, embedder } = yield* firstStart(fake)
+      fake.publisherId = B
+      fake.rows.length = 0
+      fake.notes.clear()
+      fake.events.length = 0
+      writeNote(fake, idOf("c"), textOf("third"))
+      yield* Effect.scoped(Effect.gen(function*() {
+        const h = yield* harness({ fake, root, real: { embedUrl: embedder.url } })
+        yield* h.complete
+        yield* settled(embedder, root + "/data")
+        const after = readIndex(root + "/data")!
+        assert.strictEqual(after.publisher, B)
+        assert.deepStrictEqual(after.notes.map((note) => note.content_id), [idOf("c")])
+      }))
+    })), 120_000)
+
+  it.live("25d: one failed request for the ID with a ready pipeline keeps the index; so does a pipeline still starting beyond the wait", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const { root, embedder, index } = yield* firstStart(fake)
+      const asked = embedder.asked.length
+      fake.publisherFailsLeft = 1
+      yield* Effect.scoped(Effect.gen(function*() {
+        const h = yield* harness({ fake, root, real: { embedUrl: embedder.url } })
+        yield* h.complete                                              // the next request for the ID answers: prepared again with it
+        yield* settled(embedder, root + "/data")
+        assert.deepStrictEqual(readIndex(root + "/data")!.notes, index.notes)
+        assert.strictEqual(embedder.asked.length, asked)
+        assert.deepStrictEqual(reasons(h.lines).filter((reason) => reason.startsWith("emptied")), [])
+      }))
+      fake.availability = { state: "starting" }
+      yield* Effect.scoped(Effect.gen(function*() {
+        const h = yield* harness({ fake, root, real: { embedUrl: embedder.url }, pipelineWaitMs: 300 })
+        yield* eventually(h.search.state.pipe(Effect.map((state) => state.state === "ready")))
+        yield* Effect.sleep("1000 millis")
+        assert.deepStrictEqual(readIndex(root + "/data")!.notes, index.notes)
+        assert.strictEqual(embedder.asked.length, asked)
+      }))
+    })), 180_000)
+
+  it.live("25e: the same ID with older numbers (a store put back alone): only the store's texts are found after the comparison", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const { root, embedder } = yield* firstStart(fake)
+      // The store put back from a copy: the same ID. `a` has the number the index holds, with another text; `b` a lower number (2, the index
+      // holds 4) and an older text; `d` is not in it any more.
+      fake.rows.length = 0
+      fake.notes.clear()
+      fake.events.length = 0
+      writeNote(fake, idOf("a"), textOf("older-a"))
+      writeNote(fake, idOf("b"), textOf("older-b"))
+      yield* Effect.scoped(Effect.gen(function*() {
+        const h = yield* harness({ fake, root, real: { embedUrl: embedder.url } })
+        yield* h.complete
+        yield* settled(embedder, root + "/data")
+        const after = readIndex(root + "/data")!
+        assert.strictEqual(after.publisher, A)
+        assert.deepStrictEqual(after.notes.map((note) => [note.content_id, note.note_content_id, note.publication_seq]), [
+          [idOf("a"), `sha256:${sha(textOf("older-a"))}`, 1], [idOf("b"), `sha256:${sha(textOf("older-b"))}`, 2]
+        ])
+        assert.isTrue(embedder.asked.some((text) => text.includes("older-b")))
+      }))
+    })), 120_000)
+
+  it.live("25f: a file in the trash during the outage stays hidden; an index of another version is emptied also with an unknown ID", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const { root, embedder, index } = yield* firstStart(fake)
+      fake.availability = { state: "down", reason: "repeating_failure" }
+      yield* Effect.scoped(Effect.gen(function*() {
+        const h = yield* harness({ fake, root, real: { embedUrl: embedder.url } })
+        const a = yield* h.file(idOf("a"))
+        yield* eventually(h.search.state.pipe(Effect.map((state) => state.state === "ready")))
+        yield* h.copy.run(Objects.trash({ id: a.id }))
+        yield* eventually(Effect.sync(() => readIndex(root + "/data")?.trashed.includes(idOf("a")) === true))
+        assert.deepStrictEqual(readIndex(root + "/data")!.notes, index.notes)           // kept, and marked as in the trash
+        const found = yield* h.search.query("op-trash", { query: "first bracket quay", limit: 10, unitsPerNote: 3, versions: "current", filters: {} })
+        assert.notInclude(JSON.stringify(found), idOf("a"))
+      }))
+      // Another version of the index: emptied whatever the pipeline's ID.
+      const db = new DatabaseSync(readdirSync(root + "/data", { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name === "index.sqlite3").map((entry) => join(entry.parentPath, entry.name))[0]!)
+      db.prepare("UPDATE meta SET value = '0' WHERE key = 'index_version'").run()
+      db.close()
+      yield* Effect.scoped(Effect.gen(function*() {
+        const h = yield* harness({ fake, root, real: { embedUrl: embedder.url } })
+        yield* eventually(h.search.state.pipe(Effect.map((state) => state.state === "ready")))
+        yield* Effect.sleep("500 millis")
+        assert.deepStrictEqual(readIndex(root + "/data")!.notes, [])
+      }))
+    })), 180_000)
+
+  it.live("a removal that fails keeps the note in the queue and is tried again: the note is removed, then sent", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      fake.publisherId = A
+      const h = yield* harness({ fake, maxNoteRequestBytes: 8_000, retryMs: 60 })
+      const target = `/v1/notes/${encodeURIComponent(idOf("a"))}`
+      // The index holds this note from a later position (a store put back from a copy); the removal is refused once.
+      h.child.notes.set(idOf("a"), { noteContentId: `sha256:${sha(textOf("later"))}`, epoch: 1, markdown: textOf("later"),
+        publication: { publisher_id: A, seq: 9 } } as any)
+      h.child.fail.set(target, 503)
+      writeNote(fake, idOf("a"), textOf("older"))
+      yield* h.wait(() => h.child.requests.some((call) => call.method === "DELETE" && call.path === target))
+      yield* Effect.sleep("300 millis")
+      assert.strictEqual(h.child.notes.get(idOf("a"))!.markdown, textOf("later"))      // neither removed nor sent while it fails
+      h.child.fail.delete(target)
+      yield* h.wait(() => h.child.notes.get(idOf("a"))?.markdown === textOf("older"))
+      assert.strictEqual(h.child.notes.get(idOf("a"))!.publication?.seq, 1)
+    })), 60_000)
+
+  it.live("25c: ready with none: the index is emptied of another stream's notes, as on the present code", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const { root, embedder } = yield* firstStart(fake)
+      delete fake.publisherId
+      fake.rows.length = 0
+      fake.notes.clear()
+      fake.events.length = 0
+      writeNote(fake, idOf("c"), textOf("third"))
+      yield* Effect.scoped(Effect.gen(function*() {
+        const h = yield* harness({ fake, root, real: { embedUrl: embedder.url } })
+        yield* h.complete
+        assert.include(reasons(h.lines), "emptied:publisher_changed")
+        assert.deepStrictEqual(readIndex(root + "/data")!.notes.map((note) => note.content_id), [idOf("c")])
+      }))
+    })), 120_000)
+
+  it.live("25d: search killed during the outage starts again and keeps the index; the pipeline switched off keeps it too", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const { root, embedder, index } = yield* firstStart(fake)
+      const asked = embedder.asked.length
+      fake.availability = { state: "down", reason: "repeating_failure" }
+      yield* Effect.scoped(Effect.gen(function*() {
+        const h = yield* harness({ fake, root, real: { embedUrl: embedder.url } })
+        yield* eventually(h.search.state.pipe(Effect.map((state) => state.state === "ready")))
+        const serving = execFileSync("pgrep", ["-f", `kos-search serve --index .*${root.split("/").at(-1)}`]).toString().trim().split("\n").map(Number)
+        for (const pid of serving) process.kill(pid, "SIGKILL")             // only the children of this test: their command line names its folder
+        yield* eventually(Effect.sync(() => reasons(h.lines).length >= 2))
+        yield* eventually(h.search.state.pipe(Effect.map((state) => state.state === "ready")))
+        assert.deepStrictEqual(reasons(h.lines), ["opened:-", "opened:-"])
+        assert.deepStrictEqual(readIndex(root + "/data"), index)
+        assert.strictEqual(embedder.asked.length, asked)
+      }))
+      fake.availability = { state: "down", reason: "disabled" }
+      yield* Effect.scoped(Effect.gen(function*() {
+        const h = yield* harness({ fake, root, real: { embedUrl: embedder.url }, env: { PIPELINE_DISABLED: "true" } })
+        yield* eventually(h.search.state.pipe(Effect.map((state) => state.state === "ready")))
+        yield* Effect.sleep("800 millis")
+        assert.deepStrictEqual(reasons(h.lines), ["opened:-"])
+        assert.deepStrictEqual(readIndex(root + "/data"), index)
+      }))
+    })), 180_000)
+
+  it.live("a failed capabilities call is not known, not none: the index is kept, with the pipeline down or ready (review M1)", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const { root, embedder, index } = yield* firstStart(fake)
+      const asked = embedder.asked.length
+      for (const availability of [{ state: "down", reason: "repeating_failure" }, { state: "ready" }] as const) {
+        fake.availability = availability
+        yield* Effect.scoped(Effect.gen(function*() {
+          const h = yield* harness({ fake, root, real: { embedUrl: embedder.url, capabilitiesFail: true } })
+          yield* eventually(h.search.state.pipe(Effect.map((state) => state.state === "ready")))
+          yield* Effect.sleep("1500 millis")
+          assert.notInclude(reasons(h.lines), "emptied:publisher_changed")
+          assert.deepStrictEqual(readIndex(root + "/data"), index)
+          assert.strictEqual(embedder.asked.length, asked)
+        }))
+      }
+    })), 180_000)
+
+  it.live("a note whose read failed during the comparison is checked again when it is retried (review M2)", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      fake.publisherId = A
+      writeNote(fake, idOf("a"), textOf("older"))
+      fake.noteFail = new NoteUnavailable({ reason: "pipeline_unavailable", retryable: true } as any)
+      const h = yield* harness({ fake, maxNoteRequestBytes: 8_000, retryMs: 60 })
+      h.child.notes.set(idOf("a"), { noteContentId: `sha256:${sha(textOf("later"))}`, epoch: 1, markdown: textOf("later"),
+        publication: { publisher_id: A, seq: 9 } } as any)
+      yield* Effect.sleep("500 millis")
+      assert.strictEqual(h.child.notes.get(idOf("a"))!.markdown, textOf("later"))
+      fake.noteFail = undefined
+      yield* h.wait(() => h.child.notes.get(idOf("a"))?.markdown === textOf("older"))
+    })), 60_000)
 })

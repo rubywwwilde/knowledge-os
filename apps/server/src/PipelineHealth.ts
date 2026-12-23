@@ -1,17 +1,23 @@
 // Only closed codes may cross the child boundary. Bucket together work in the
 // same state and attempt, never identities. No sampling a prefix as a total.
 import { Schema } from "effect"
+import { failureClasses } from "./FailureClasses.ts"
 import { Operation } from "./PipelineResult.ts"
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
-const ErrorCode = Schema.Literals(["attempts_exhausted", "unsupported_format", "source_changed", "source_missing",
-  "model_timeout", "model_unreachable", "model_answer_invalid", "empty_source", "unsupported",
-  "conversion_failed", "description_failed", "unexpected", "step_failed"])
+// Every code of the one class table (SPEC-324) and every check code of the container runtime crosses as it is; `step_failed` stands
+// only for a code that is in neither, so a known reason is never lost on its way to the status (Amendment 1, C3).
+export const checkCodes = ["docker_unavailable", "docker_timeout", "docker_missing", "context_not_local", "image_missing", "image_mismatch"] as const
+const ErrorCode = Schema.Literals([
+  ...new Set([...Object.values(failureClasses).flat(), ...checkCodes,
+    "unsupported", "conversion_failed", "description_failed", "model_not_configured", "step_failed"])
+] as [string, ...Array<string>])
 const WorkerGroup = Schema.Struct({
   stage: Schema.Literals(["submission", "restart", "convert", "describe"]),
-  state: Schema.Literals(["running", "eligible", "exhausted", "failed", "held"]),
-  reason: Schema.Union([ErrorCode, Schema.Literals(["restart", "queued", "taking_in", "working", "speech_disabled", "weights_missing", "retry", "harness_runtime_unavailable"])]),
-  attempts: Count, count: Schema.Int.check(Schema.isGreaterThan(0)), oldestWaitMs: Schema.NullOr(Count), retryInMs: Schema.NullOr(Count)
+  state: Schema.Literals(["running", "eligible", "exhausted", "failed", "held", "skipped"]),
+  reason: Schema.Union([ErrorCode, Schema.Literals(["restart", "queued", "taking_in", "working", "retry"])]),
+  attempts: Count, count: Schema.Int.check(Schema.isGreaterThan(0)), oldestWaitMs: Schema.NullOr(Count), retryInMs: Schema.NullOr(Count),
+  check: Schema.optional(Schema.NullOr(ErrorCode))
 })
 export const WorkerHealth = Schema.Struct({
   operation: Operation,
@@ -32,6 +38,7 @@ export interface QueueGroup {
   readonly count: number
   readonly oldestWaitMs: number | null
   readonly retryInMs: number | null
+  readonly check?: string | null | undefined
 }
 
 export function buckets() {

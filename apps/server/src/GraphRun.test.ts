@@ -1383,6 +1383,20 @@ describe("workspace graph schedule", () => {
     PATH: hostPath, ...(minutes === undefined ? {} : { MEMORY_OS_GRAPH_INTERVAL_MINUTES: minutes })
   })
 
+  it("starts a scheduled run on a local server that takes no key, and still refuses a key given by a variable", async () => {
+    // SPEC-327 D7: the check reports `key: none` and `keySource: none` for a local provider with no key named.
+    for (const [over, expected] of [
+      [{ key: "none", keySource: "none" }, 1], [{ key: "none", keySource: "env" }, 0], [{ key: "missing", keySource: "none" }, 0],
+      [{ key: "found", keySource: "env" }, 0]
+    ] as const) {
+      const t = clock()
+      const world = await open({ timer: t.timer, env: setting("01"), workspace: "a",
+        check: Effect.sync(() => ({ ...local, row: { ...local.row, ...over } })) })
+      await t.advance(60_000)
+      expect(world.asked, JSON.stringify(over)).toHaveLength(expected)
+    }
+  })
+
   it("waits a full interval, coalesces delays, refreshes the check and cancels on shutdown", async () => {
     const t = clock()
     let row: import("./ModelConfigCheck.ts").ExtractGraphJob = local.row
@@ -1527,5 +1541,94 @@ describe("workspace graph schedule", () => {
   it("adds a mandatory recipient guard only to scheduled commands", () => {
     const request = { data: "/graph", mcp: "http://127.0.0.1:8100/mcp", operationId: id(4) }
     expect(defaultGraphLaunch.command({ ...request, scheduled: true })).toEqual([...defaultGraphLaunch.command(request), "--scheduled-local"])
+  })
+
+  // SPEC-324, Amendment 1, C2: the bound judges what happened to the notes, not the process outcome alone.
+  describe("the bound judges the notes of each scheduled run", () => {
+    type Note = readonly ["done" | "not_done" | "unchanged", string]
+    /** What the module printed for one run: a log line for each note, and the output line with the totals (the module's own shapes). */
+    const ranWith = (notes: ReadonlyArray<Note>, over: { stopped?: string; notStarted?: number } = {}) => {
+      const count = (result: string) => notes.filter(([each]) => each === result).length
+      const stderr = notes.map(([result, reason], n) => result === "unchanged"
+        ? `2027-02-01 10:00:01,000 [IMP:9][extract][NOTE_RUN_SKIPPED] run=${id(100 + n)} operation_id=${id(1)} reason=unchanged`
+        : `2027-02-01 10:00:01,000 [IMP:9][extract][NOTE_RUN_FINISHED] run=${id(100 + n)} operation_id=${id(1)} result=${result} reason=${reason} enriched=0`)
+      const incomplete = count("not_done") > 0 || over.stopped !== undefined
+      return {
+        exit: incomplete ? 7 : 0, stderr,
+        stdout: JSON.stringify({
+          command: "process", outcome: incomplete ? "not_done" : "done", notes: notes.length, done: count("done"), unchanged: count("unchanged"),
+          skipped: 0, not_done: count("not_done"), claims_refused: 0,
+          ...(over.stopped === undefined ? {} : { stopped: over.stopped, not_started: over.notStarted ?? 0 })
+        })
+      }
+    }
+    const gone: Note = ["not_done", "model_unavailable"]
+    const world = async (scenarios: ReadonlyArray<Scenario>) => {
+      const t = clock()
+      const w = await open({ timer: t.timer, env: setting("1"), check: Effect.succeed(local), workspace: "bound", scenario: (n) => scenarios[n - 1] ?? {} })
+      // One scheduled tick: the run starts and ends before the next.
+      const tick = async () => {
+        const before = w.asked.length
+        await t.advance(60_000)
+        expect(w.asked).toHaveLength(before + 1)
+        await until(async () => (await w.status()).last?.operationId === w.asked[before]!.operationId, "the run's end")
+      }
+      return { ...w, tick, advance: t.advance }
+    }
+    const stopped = () => blocks("SERVICE_STOPPED_REPEATING").filter((record) => record.service === "graph")
+
+    it("stops at the third run that started notes and left them all `model_unavailable`, also when each ended with the endpoint down", async () => {
+      const down = ranWith([gone], { stopped: "model_endpoint_unavailable", notStarted: 2 })
+      const w = await world([down, ranWith([gone]), down])
+      await w.tick()
+      expect((await w.status()).last).toMatchObject({ outcome: "not_done", stopped: "model_endpoint_unavailable" })
+      await w.tick()
+      expect(stopped()).toHaveLength(0)
+      await w.tick()
+      expect(stopped()).toHaveLength(1)
+      expect(stopped()[0]).toMatchObject({ code: "model_unavailable", failed_runs: 3 })
+      expect(blocks("GRAPH_RUN_FINISHED").map((record) => record.counted)).toEqual([true, true, true])
+      // The schedule is held: the next tick starts nothing.
+      await w.advance(60_000)
+      expect(w.asked).toHaveLength(3)
+      expect(blocks("GRAPH_SCHEDULE_HELD").at(-1)).toMatchObject({ reason: "repeating_failure", code: "model_unavailable" })
+      await w.close()
+    })
+
+    it("does not stop for runs ended by the check before their first note, and does not reset the count", async () => {
+      const before = ranWith([], { stopped: "model_endpoint_unavailable", notStarted: 4 })
+      const w = await world([ranWith([gone]), ranWith([gone]), before, before, before, before, ranWith([gone])])
+      await w.tick(); await w.tick()
+      for (let n = 0; n < 4; n++) await w.tick()
+      expect(stopped()).toHaveLength(0)
+      expect(blocks("GRAPH_RUN_FINISHED").slice(2, 6).map((record) => record.counted)).toEqual([false, false, false, false])
+      await w.tick()
+      expect(stopped()).toHaveLength(1)
+      expect(stopped()[0]).toMatchObject({ failed_runs: 3 })
+      await w.close()
+    })
+
+    it("resets the count when a note is finished, and not when notes only end `unchanged`", async () => {
+      const w = await world([
+        ranWith([gone]), ranWith([gone]), ranWith([["done", "-"], gone]),
+        ranWith([gone]), ranWith([gone]), ranWith([["unchanged", "-"]]), ranWith([gone])
+      ])
+      for (let n = 0; n < 5; n++) await w.tick()
+      expect(stopped()).toHaveLength(0)
+      await w.tick()                                  // only `unchanged` notes: the count stays at two
+      expect(stopped()).toHaveLength(0)
+      await w.tick()
+      expect(stopped()).toHaveLength(1)
+      await w.close()
+    })
+
+    it("leaves the count alone for a run whose notes ended otherwise", async () => {
+      const w = await world([ranWith([gone]), ranWith([gone]), ranWith([["not_done", "schema_failed"]]), ranWith([gone])])
+      for (let n = 0; n < 3; n++) await w.tick()
+      expect(stopped()).toHaveLength(0)
+      await w.tick()
+      expect(stopped()).toHaveLength(1)
+      await w.close()
+    })
   })
 })

@@ -11,6 +11,7 @@
 // The console keeps its own copy (apps/server/src/SearchCommand.ts); a test here requires an entry
 // for every code of `Engines` and `SearchState` in apps/server/src (Search.ts).
 import { ClaimDetails, EvidenceStatus, ReviewDetails } from "./ClaimEvidence.ts"
+import { basisWords, yearWords } from "@knowledge-os/lake/DateBasis"
 import { Option, Schema } from "effect"
 import { api } from "./workspace.ts"
 
@@ -468,7 +469,10 @@ export const readWritten = (body: unknown): Option.Option<Written> =>
     return Option.isSome(read) ? { ...rest, index: read.value } : rest
   })
 
-export const writtenLimit = 75_000
+// The page waits for a written answer longer than the server does (`answerWaitMs` in apps/server/src/Search.ts, 195 s: a slow local
+// model's reply, its check and the search before them, SPEC-327). If the page gave up first, a finished answer would be lost and
+// "Try again" would pay for it a second time. The 15 seconds over are for the server's reply to arrive.
+export const writtenLimit = 210_000
 
 // The address asks for the graph's links with `graph=1` (SPEC-106); any other address, `graph=0` included (retired), asks for the
 // default: no `graph` is sent, and the server does not read the graph without it (SPEC-326 Amendment 2).
@@ -578,18 +582,8 @@ export const showsCheckFailed = (written: Written): boolean =>
   checkFailed(written) && !(written.answer.state === "rejected" && written.answer.reason === "check_unavailable")
 export const scopeWords = "in the passages found"
 export const moreWords = (count: number): string => `more in the sources (${count})`
-export const yearWords = (q: { readonly written: string; readonly year: number; readonly basis: string }): string =>
-  `${q.written} · year ${q.year} inferred ${basisWords(q.basis)}`
-// The code of what a year was inferred from, as a phrase a reader can follow; a code Web does not know is shown as its words.
-export const basisWords = (basis: string): string => {
-  const known: Record<string, string> = {
-    modified_time_weak: "from the file's last-change date, which is a weak guide",
-    modified_time: "from the file's last-change date",
-    document_date: "from a date written in the document",
-    explicit: "from the text"
-  }
-  return known[basis] ?? `from ${basis.replaceAll("_", " ")}`
-}
+// Where the year of a day comes from is said in one place for every page (SPEC-330): the Lake package's `DateBasis`.
+export { basisWords, yearWords }
 // The statements shown at once, and those Web collapses under "more in the sources" (the child marks them `overflow`; none is removed).
 export const shownStatements = (written: Written) => written.answer.statements.filter((s) => s.overflow !== true)
 export const overflowStatements = (written: Written) => written.answer.statements.filter((s) => s.overflow === true)
@@ -608,15 +602,16 @@ export const linksOf = (written: Written): number | undefined =>
 export const joinedWords = "joined through the graph"
 export const checkedWords = "checked against the source"
 // SPEC-326 Amendment 2: the mark `number_not_in_cited` says only that a number was not matched in the cited passages (SPEC-325 B1.4
-// decides the mark, also for "3" against "03"); it never says that the number is absent or wrong.
-export const numberWords = "a number here was not matched in the cited passages; check it"
+// decides the mark, also for "3" against "03"); it never says that the number is absent or wrong. SPEC-330: it is also set when a year
+// stands beside a day that no cited line puts together. The server sets it again from the final citations, so it is shown beside `recited` too.
+export const numberWords = "a number or a year here was not matched in the cited passages; check it"
 export const proofWords = (status?: "changed" | "unavailable") =>
   status === "changed" ? "Source changed · request a fresh answer" : "Source could not be verified"
 
 export const marksOf = (statement: Written["answer"]["statements"][number]): ReadonlyArray<string> => [
   ...(statement.facts.length > 0 ? [joinedWords] : []),
   ...(statement.marks?.includes("scope_passages_found") ? [scopeWords] : []),
-  ...(statement.marks?.includes("number_not_in_cited") && !statement.marks.includes("recited") ? [numberWords] : []),
+  ...(statement.marks?.includes("number_not_in_cited") ? [numberWords] : []),
   ...(statement.yearQualifiers ?? (statement.yearQualifier ? [statement.yearQualifier] : [])).map(yearWords),
   ...(statement.check === "unavailable" ? [proofWords(statement.evidenceStatus)] : []),
   ...(statement.check === "unresolved" || statement.qualifier

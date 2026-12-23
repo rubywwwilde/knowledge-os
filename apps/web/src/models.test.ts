@@ -98,6 +98,19 @@ describe("the Models page's words", () => {
     assert.strictEqual(stateSentence(answer({ state: "disabled" })), disabledWords)
     assert.strictEqual(stateSentence(answer({ state: "check_failed", reason: "invalid_model_config" })), refusedWords("invalid_model_config"))
     assert.strictEqual(stateSentence(answer()), undefined)
+    // SPEC-327 B1: a refused cloud recipient is named with its provider; another reason by its code.
+    const refused = (...refusals: Array<{ reason: string; provider: string | null }>) =>
+      stateSentence(answer({ state: "check_failed", reason: "invalid_model_config", refusals }))!
+    for (const reason of ["cloud_forbidden", "customer_layer_cloud"]) {
+      const said = refused({ reason, provider: "cloudy" }, { reason, provider: "other" }, { reason, provider: "cloudy" })
+      assert.include(said, "cloudy, other")
+      assert.include(said, "only models on this computer")
+      assert.notInclude(said, "invalid_model_config")
+    }
+    assert.include(refused({ reason: "config_unparsable", provider: null }), "config_unparsable")
+    const both = refused({ reason: "cloud_forbidden", provider: "cloudy" }, { reason: "key_missing", provider: null })
+    assert.include(both, "cloudy")
+    assert.include(both, "key_missing")
   })
 
   it("has words for every code of the check, and shows any other code as itself", () => {
@@ -157,5 +170,12 @@ describe("workspace health", () => {
     assert.isUndefined(readHealth(answer({ operationId, health: { ...health, workspace: "other" } })))
     assert.isUndefined(readHealth(answer({ health })))
     assert.isUndefined(readHealth(answer({ operationId, health: { ...health, marker: "private" } })))
+  })
+})
+
+describe("the instance that forbids cloud models (SPEC-327 B1)", () => {
+  it("says so in the page's head, and says nothing when the setting is off", () => {
+    assert.ok(headLines(answer({ localOnly: true })).includes("Cloud models: forbidden on this instance"))
+    assert.ok(!headLines(answer()).includes("Cloud models: forbidden on this instance"))
   })
 })

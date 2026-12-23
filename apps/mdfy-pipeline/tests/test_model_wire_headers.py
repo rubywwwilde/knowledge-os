@@ -65,7 +65,7 @@ def test_one_page_reader_keeps_one_session_and_another_reader_a_new_one(provider
     for _ in range(2):
         reader = roles.page_reader("a" * 64)
         for ordinal in (1, 2):
-            with pytest.raises(ModelError, match="^model_refused$"):      # the stub answers a refusal; only the headers matter
+            with pytest.raises(ModelError, match="^model_unavailable$"):      # the stub answers 5xx (SPEC-327 B2: an outage); only the headers matter
                 reader(ordinal, b"\x89PNG", "scan")
             seen.append(header(provider, "x-opencode-session"))
     assert None not in seen and seen[0] == seen[1] and seen[2] == seen[3] and seen[0] != seen[2]

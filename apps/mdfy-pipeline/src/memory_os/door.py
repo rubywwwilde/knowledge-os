@@ -16,7 +16,7 @@ from threading import Condition, Event, Thread
 from time import monotonic
 from uuid import UUID, uuid7
 
-from . import door_steps, failure_classes, vision_trace
+from . import dependencies, door_steps, failure_classes, later_reading, vision_trace
 from .converters import docling_route, granite_route
 from .door_source import (TAKE_MEDIA_SECONDS, MediaHashLane, SourceRefusal, check_document_source,
                           check_media_source, hash_source)
@@ -40,6 +40,16 @@ logger = logging.getLogger(__name__)
 
 # The facts every line of a unit carries (`Door._run_step`): a route's own trace call must not name them again.
 UNIT_IDENTIFIERS = ("item_id", "sha256", "epoch", "unit")
+
+
+@dataclass
+class _DependencyState:
+    """What the worker knows of one dependency in this process (SPEC-324, Amendment 1, C1)."""
+
+    checked: bool = False   # its check has finished once in this process
+    down: bool = False
+    code: str = "-"
+    next: float = 0.0       # the monotonic time of its next check while it is down
 
 
 class DoorError(Exception):
@@ -197,13 +207,34 @@ class Door:
         # held on a dependency (it also carries the check that held it). Neither uses an attempt while it waits.
         self._retry_at: dict[str, tuple[int, str, float]] = {}
         self._held_deps: dict[str, tuple[int, str, float, str]] = {}   # item -> (epoch, step, recheck at, the dependency waited on)
+        # SPEC-324, Amendment 1, C1: the register of dependencies, what the worker knows of each, the units the trace has said are held on
+        # each (one `UNITS_HELD` per unit and outage), and whether this start has brought back the units of C5.
+        self._rows: list = []
+        self._dep: dict[str, _DependencyState] = {}
+        self._held_noted: dict[str, set] = {}
+        self._recovered = False
+        self._recover_ids: deque[str] = deque()
+        self._reading = later_reading.LaterReading(self, None)   # SPEC-327 B2: the later reading of pictures
+        self._weights_row = None
         self.docling_folder: Path | None = None
         self.granite_state = None   # the state this door installed at start (SPEC-115); reset only if still current
+
+    def _say(self, importance: int, block: str, **facts) -> None:
+        """A line of the worker that belongs to no unit."""
+        _trace(importance, "worker", block, self.service_operation, **facts)
 
     def start(self) -> None:
         self.store = DoorStore(self.instance, self.service_operation)
         self.started_at = timestamp()
         self._restore_retries()
+        rows = dependencies.register(self.roles)
+        self._dep = {row.name: _DependencyState() for row in rows}
+        # The page model and the speech weights hold no unit by the generic rule (SPEC-327): each has its own.
+        self._rows = [row for row in rows if row.scope in ("step", "unit")]
+        self._reading = later_reading.LaterReading(self, next((row for row in rows if row.scope == "pages"), None))
+        self._weights_row = next((row for row in rows if row.scope == "weights"), None)
+        dependencies.prune(self.instance, list(self._dep))
+        self._restore_holds()
         _trace(8, "start", "STORE_OPENED", self.service_operation, head=self.store.head(),
                due=self.store.due_count(), schema_version=SCHEMA_VERSION,
                page_configured=bool(self.roles.page),
@@ -229,6 +260,8 @@ class Door:
             _trace(10, "start", "FAULT_ARMED", self.service_operation, sha256=self.fault.sha256,
                    step=self.fault.step, mode=self.fault.mode)
         docling_available = self._start_docling()
+        with self.changed:
+            later_reading.clean_up(self.store, lambda importance, block, **facts: _trace(importance, "start", block, self.service_operation, **facts))
         self._start_granite(docling_available)
         self._start_diagnostics_sweep()
         self._start_leftovers_sweep()
@@ -247,13 +280,22 @@ class Door:
         def say(importance: int, block: str, **facts) -> None:
             _trace(importance, "start", block, self.service_operation, **facts)
 
+        def noting(importance: int, block: str, **facts) -> None:
+            say(importance, block, **facts)
+            if block == "HARNESS_LEFTOVERS_SWEPT" and (facts.get("reason") != "-" or facts.get("failed")):
+                self._sweep_blocked = True       # Docker did not answer or a listing failed: the sweep runs again at the next passed check
+
         def sweep() -> None:
             try:
-                harness_worker.sweep_leftovers(say, layer)
+                harness_worker.sweep_leftovers(noting, layer)
             except Exception:  # noqa: BLE001 - a sweep that fails never stops the service
                 say(8, "HARNESS_LEFTOVERS_SWEPT", containers=0, volumes=0, failed=1, reason="sweep_failed")
 
-        Thread(target=sweep, name="harness-leftovers", daemon=True).start()
+        def launch() -> None:
+            Thread(target=sweep, name="harness-leftovers", daemon=True).start()
+
+        self._sweep_launch = launch
+        launch()
 
     def _start_diagnostics_sweep(self) -> None:
         """SPEC-081 amendment 12, part 4: says the diagnostics mode once and keeps the retention of
@@ -317,7 +359,7 @@ class Door:
         with self.changed:
             unit = self.worker_state.get("unit")
             if unit is not None:
-                released = self.store.release_attempt(unit)
+                released = self._reading.release() or self.store.release_attempt(unit)
                 _trace(8, "stop", "ATTEMPT_RELEASED", self.service_operation, unit=unit, released=released)
         self.stop()
 
@@ -778,6 +820,14 @@ class Door:
                 restart_position[entry.item_id] = position
         # An item that is a queued restart and still due is listed once, as the restart.
         due_rows = [row for row in self.store.due_rows() if row[1] != running_item and row[1] not in restart_position]
+        # SPEC-327 B2 and B3: a description that waits for its pictures is not due and has no position; after the conversions the readings that
+        # can start now and the due descriptions take turns.
+        waiting = self._reading.waiting()
+        readings = self._reading.ready()
+        due_rows = ([row for row in due_rows if row[3] == "waiting"]
+                    + self._reading.in_turn([(entry.receipt, entry.item_id, entry.sha256, "waiting") for entry in readings],
+                                            [row for row in due_rows if row[3] != "waiting" and row[1] not in waiting]))
+        only_read = {entry.item_id for entry in readings if entry.describe != "waiting"}
         held = self._held_media(running_item)
         if held:
             due_rows.sort(key=lambda row: row[1] in held)  # stable within both groups
@@ -790,7 +840,7 @@ class Door:
         return SimpleNamespace(
             running_item=running_item, running_step=state.get("step") if running_item is not None else None,
             running_unit=running_unit, entries=entries, restart_position=restart_position,
-            due_position=due_position, due=due, due_rows=due_rows, attempts=self.store.attempt_counts(ids), lost=lost)
+            due_position=due_position, due=due, due_rows=due_rows, only_read=only_read, for_pictures=waiting, attempts=self.store.attempt_counts(ids), lost=lost)
 
     def _refusal_of(self, digest: str | None) -> dict | None:
         kept = self._kept_refusal(digest)
@@ -834,7 +884,9 @@ class Door:
         previous = None
         if item["note_sha256"] is None and item["previous_note_sha256"] is not None:
             previous = {"epoch": item["previous_epoch"], "sha256": item["previous_note_sha256"]}
+        unread = self._reading.word(item_id)
         return {
+            **({"unread_pages": unread} if unread is not None else {}),
             "item_id": item_id, "sha256": item["sha256"], "kind": item["kind"], "epoch": item["epoch"],
             "received_at": item["received_at"], "final": self._final(item), "state": state, "stage": stage,
             "reason": reason, "stages": {"convert": convert, "describe": describe}, "activity": activity,
@@ -902,18 +954,22 @@ class Door:
 
     def _counts(self, ctx: SimpleNamespace) -> dict:
         items = self.store.item_count()
-        waiting = set(ctx.due) | set(ctx.restart_position)
+        waiting = set(ctx.due) | set(ctx.restart_position) | ctx.for_pictures
         waiting.discard(ctx.running_item)
         running = 1 if ctx.running_item is not None and self.store.has_item(ctx.running_item) else 0
         pending_items = {item["item_id"] for digest in self.pending_digests
                          if (item := self.store.item_light(digest)) is not None}
-        busy = waiting | pending_items | ({ctx.running_item} if running else set())
+        # A file that is only read later stays final: its note stands (SPEC-327 B2).
+        busy = (waiting - ctx.only_read) | pending_items | ({ctx.running_item} if running and not self._only_read(ctx.running_item) else set())
         failed = self.store.failed_ids() - busy
         queued = sum(1 for entry in ([self.taking] if self.taking else []) if not self.store.has_item(entry.digest))
         queued += sum(1 for _position, entry in ctx.entries
                       if isinstance(entry, Submission) and not self.store.has_item(entry.digest))
         return {"items": items, "queued": queued, "waiting": len(waiting), "running": running,
                 "idle": items - len(waiting) - running, "final": items - len(busy), "failed": len(failed)}
+
+    def _only_read(self, item_id: str) -> bool:
+        return self._reading.running is not None and "waiting" not in self.store.step_state(item_id)[1:]
 
     def lookup(self, digests: list[str], operation: str) -> dict:
         with self.changed:
@@ -1045,12 +1101,16 @@ class Door:
 
     def _held_media(self, running_item: str | None = None) -> dict[str, int]:
         """Under changed, share the same outage and ordering between the worker and queue projections."""
-        if not getattr(getattr(self.roles, "effective", None), "offline", False):
+        offline = getattr(getattr(self.roles, "effective", None), "offline", False)
+        # SPEC-327 B4 D4: the hold no longer needs the offline policy. Recordings wait whenever speech weights are configured and cannot be
+        # read, and go on by themselves; no weights configured is the owner's setting (`media_not_configured`), never a hold.
+        configured = getattr(self.roles, "whisper", None)
+        if not offline and not (configured is not None and configured[0]):
             return {}
         waiting = self.store.waiting_media()
         if running_item is not None:
             waiting.pop(running_item, None)
-        if getattr(self.roles.effective, "text_only", False):
+        if getattr(getattr(self.roles, "effective", None), "text_only", False):
             return waiting
         if waiting and monotonic() >= self._weights_retry_at:
             if model_config.weights_readable(self.roles.whisper[0]):
@@ -1071,7 +1131,17 @@ class Door:
                        self.service_operation, item_id=item_id, epoch=epoch,
                        reason="speech_disabled" if disabled else "weights_missing")
         self._held_epochs = waiting
+        self._observe_weights(bool(waiting))
         return bool(waiting)
+
+    def _observe_weights(self, held: bool) -> None:
+        """The register's row for the speech weights follows the hold, and its return is seen also when no recording waits any more."""
+        row = self._weights_row
+        if row is None or held == self._dep[row.name].down:
+            return
+        verdict = self._run_check(row, "recheck")
+        if (verdict.state == "down") != self._dep[row.name].down:
+            self._apply_checks([(row, verdict, "recheck" if self._dep[row.name].checked else "start")])
 
     def _restore_retries(self) -> None:
         """A restart keeps each scheduled retry, with the time left, and the counted starts (SPEC-324, B6)."""
@@ -1085,119 +1155,263 @@ class Door:
             _trace(8, "start", "RETRY_RESTORED", self.service_operation, item_id=item_id, epoch=fields["epoch"],
                    step=fields["step"], in_seconds=int(left), used=fields.get("used", "-"))
 
-    def _not_due_now(self) -> frozenset[str]:
-        """Under changed: the items that wait for a retry time or a dependency; an entry of an older epoch is dropped."""
-        now = monotonic()
+    def _restore_holds(self) -> None:
+        """A restart holds again every unit that was held on a dependency of its own (Docling's), before any start: the dependency is
+        checked first, and only an `up` lets the unit start. A row that no longer exists or is not in use releases the unit."""
+        interval = failure_classes.dependency_recheck()
+        rows = {row.name: row for row in self._rows if row.scope == "unit"}
+        for item_id, fields in self.store.held_dependencies().items():
+            row = rows.get(fields.get("dependency"))
+            if row is None or not row.active():
+                continue
+            self._held_deps[item_id] = (fields["epoch"], fields["step"], monotonic() + interval, row.name)
+            _trace(8, "start", "HOLD_RESTORED", self.service_operation, item_id=item_id, epoch=fields["epoch"], step=fields["step"],
+                   dependency=row.name)
+
+    def _not_due_now(self, now: float | None = None, waiting: set[str] | None = None) -> frozenset[str]:
+        """Under changed: the items that wait for a retry time or a Docling recheck, and the descriptions that wait for their pictures; an
+        entry of an older epoch is dropped. It reads no body: thousands may wait for hours."""
+        now = monotonic() if now is None else now
         skip = set()
         for registry in (self._retry_at, self._held_deps):
             for item_id, (epoch, _step, due, *_rest) in list(registry.items()):
-                item = self.store.item(item_id)
-                if item is None or item["epoch"] != epoch or not pending(item):
+                state = self.store.step_state(item_id)
+                if state is None or state[0] != epoch or "waiting" not in state[1:]:
                     del registry[item_id]
                 elif registry is self._held_deps or due > now:
                     skip.add(item_id)
-        return frozenset(skip)
+        return frozenset(skip | (waiting or set()))
 
-    def _next_wake(self) -> float | None:
-        """Seconds until the earliest scheduled retry or dependency recheck, or None when nothing is scheduled."""
-        times = [entry[2] for entry in (*self._retry_at.values(), *self._held_deps.values())]
-        return max(0.0, min(times) - monotonic()) if times else None
+    def _step_held(self, step: str) -> bool:
+        """Under changed: whether a dependency that every unit of this step needs is down, so that none of them starts."""
+        return any(self._dep[row.name].down for row in self._rows if row.scope == "step" and step in row.steps)
 
-    def _observe(self, dependency: str, state: str, check: str | None = None) -> None:
-        """The worker's own last observation of a dependency, with its time, for the Operations view (SPEC-324, B1). The host
-        reads this file; a read of health never probes. Codes only: no address, no path."""
-        path = self.instance / "dependencies.json"
-        try:
-            try:
-                rows = json.loads(path.read_text())
-            except (OSError, ValueError):
-                rows = {}
-            rows[dependency] = {"state": state, "check": check or "-",
-                                "observed_at": datetime.now(UTC).isoformat(timespec="seconds")}
-            temporary = path.with_name(path.name + ".tmp")
-            temporary.write_text(json.dumps(rows, sort_keys=True))
-            os.replace(temporary, path)
-        except OSError:
-            pass
-
-    def _recheck_dependencies(self) -> None:
-        """Under changed: at most once per interval and per dependency, the worker's own check of that dependency for the units
-        held on it; a pass releases those units only. A read of health never calls this."""
-        if not self._held_deps:
-            return
-        now = monotonic()
-        for dependency in sorted({entry[3] for entry in self._held_deps.values()}):
-            held = {item_id: entry for item_id, entry in self._held_deps.items() if entry[3] == dependency}
-            if min(entry[2] for entry in held.values()) > now:
-                continue
-            interval = failure_classes.dependency_recheck()
-            check = self._check_dependency(dependency)
-            if check is not None:
-                self._observe(dependency, "down", check)
-                _trace(9, "worker", "DEPENDENCY_CHECKED", self.service_operation, dependency=dependency,
-                       outcome="down", check=check, held=len(held))
-                for item_id, (epoch, step, _due, _dep) in held.items():
-                    self._held_deps[item_id] = (epoch, step, monotonic() + interval, dependency)
-                continue
-            self._observe(dependency, "up")
-            _trace(9, "worker", "DEPENDENCY_CHECKED", self.service_operation, dependency=dependency,
-                   outcome="up", check="-", held=len(held))
-            for item_id, (epoch, step, _due, _dep) in held.items():
-                _trace(9, "worker", "UNITS_RELEASED", self.service_operation, item_id=item_id, epoch=epoch, step=step,
-                       dependency=dependency)
-                del self._held_deps[item_id]
-
-    def _check_dependency(self, dependency: str) -> str | None:
-        """The check of one dependency: None when it passes, else the code of the check that failed."""
-        if dependency == "docling_runtime":
-            from .converters import docling_route
-
-            return None if docling_route.runtime()[0] == "available" else "docling_unavailable"
-        from . import harness_worker
-
-        harness_worker.SANDBOX_ENDPOINT = None   # a stale verification must not hide an outage
-        try:
-            harness_worker.sandbox_checked(lambda i, block, **facts: _trace(i, "worker", block, self.service_operation, **facts))
-        except harness_worker.SandboxRefused as refusal:
-            return refusal.check
+    def _held_by(self, step: str) -> tuple[str, int] | None:
+        """Under changed: the code that holds the step and the seconds left to its next check, for the status."""
+        for row in self._rows:
+            state = self._dep[row.name]
+            if row.scope == "step" and step in row.steps and state.down:
+                return state.code, max(0, int(state.next - monotonic()))
         return None
 
-    def _retry_or_hold(self, item: Row, step: str, unit: str, counted: int, result, trace) -> bool:
-        """Under changed. A reversible failure is re-queued in the same epoch, at most `MAX_ATTEMPTS` starts in all; a failure
-        that waits on a dependency is held with no attempt used. True when the result was taken here and nothing is
-        finished. The class is chosen by `failure_classes.class_of` (SPEC-324, B2)."""
+    def _needed(self, row, describing: bool, converting: bool = False) -> bool:
+        """Under changed: whether a check of this row would really run now it is due (rule 1 and rule 4): a step's dependency when a unit
+        of the step waits (or C5 has units to bring back), a unit's dependency only while a unit is held on it."""
+        if row.scope == "unit":
+            # Before its first start in this process, a unit's dependency is asked once as every other is (C1, rule 1).
+            return (converting and row.active() and not self._dep[row.name].checked) or any(
+                entry[3] == row.name for entry in self._held_deps.values())
+        return (row.active() or self._dep[row.name].down) and (
+            describing or (row.name == dependencies.CONTAINER and self._recovery_wanted()))
+
+    def _next_wake(self, describing: bool, converting: bool = False, now: float | None = None) -> float | None:
+        """Seconds until the next thing that can start work, or None when nothing is scheduled. Only a time still ahead counts: a time
+        that has passed and did not start anything belongs to a unit that is held, and the loop would turn on it without end. The three
+        readings of a turn (`_checks_due`, `_not_due_now`, this) share one `now`, so that a time that passes between them is not lost."""
+        now = monotonic() if now is None else now
+        times = [entry[2] for entry in self._retry_at.values() if entry[2] > now and not self._step_held(entry[1])]
+        for row in self._rows:
+            state = self._dep[row.name]
+            if state.down and state.next > now and self._needed(row, describing, converting):
+                times.append(state.next)
+        return max(0.0, min(times) - now) if times else None
+
+    def _observe(self, dependency: str, state: str, check: str | None = None) -> None:
+        dependencies.record(self.instance, dependency, state, check)
+
+    def _recovery_wanted(self) -> bool:
+        return not self._recovered and bool(self._recoverable())
+
+    def _recoverable(self) -> list[str]:
+        """C5's units, without those whose pictures are read first (SPEC-327, B2.3)."""
+        return [item_id for item_id in self.store.recoverable_descriptions() if not self._reading.keeps_back(item_id)]
+
+    def _checks_due(self, describing: bool, converting: bool = False, now: float | None = None) -> list:
+        """Under changed: the dependencies the worker must check before it starts anything else. Before the first start in this process
+        of a step that needs one, its check has finished (rule 1); a dependency that is down is checked again at the recheck
+        interval, once however many units wait (rule 4). `now` is the turn's one reading of the clock."""
+        now = monotonic() if now is None else now
+        due = []
+        for row in self._rows:
+            state = self._dep[row.name]
+            if not self._needed(row, describing, converting):
+                continue
+            if not state.checked or (state.down and now >= state.next):
+                due.append(row)
+        return due
+
+    def _run_check(self, row, cause: str):
+        """Outside the lock: one check. A check that raises is no outage: it is logged and read as passing."""
+        trace = lambda importance, block, **more: _trace(importance, "worker", block, self.service_operation, **more)   # noqa: E731
+        try:
+            return row.check(trace)
+        except Exception as error:   # noqa: BLE001
+            _trace(10, "worker", "DEPENDENCY_CHECK_FAILED", self.service_operation, dependency=row.name, cause=cause,
+                   error_class=type(error).__name__)
+            return dependencies.UP
+
+    def _apply_checks(self, results: list, exclude: tuple | None = None) -> None:
+        """Under changed: record what the checks found, hold or release. `exclude` is the unit that is running: it is held or counted
+        by its own decision."""
+        interval = failure_classes.dependency_recheck()
+        for row, verdict, cause in results:
+            state = self._dep[row.name]
+            noted = self._held_noted.get(row.name, set())
+            held = len(noted)                         # every unit traced held in this outage, once
+            state.checked = True
+            self._reading.saw(row.name, verdict.state)
+            _trace(9, "worker", "DEPENDENCY_CHECKED", self.service_operation, cause=cause, dependency=row.name,
+                   outcome=verdict.state, check=verdict.code, held=held)
+            if verdict.state == "down":
+                self._observe(row.name, "down", verdict.code)
+                state.code = verdict.code
+                state.next = monotonic() + interval
+                if not state.down:
+                    state.down = True
+                    if row.scope == "unit":
+                        for item_id, entry in list(self._held_deps.items()):
+                            if entry[3] == row.name:
+                                self._note_held(row, item_id, entry[0], entry[1], False, interval)
+                    if row.scope == "step":
+                        for item_id, epoch in self.store.descriptions_waiting():
+                            if exclude is None or (item_id, epoch, "describe") != exclude:
+                                self._note_held(row, item_id, epoch, "describe", False, interval)
+                continue
+            self._observe(row.name, "up" if verdict.state == "up" else "failing", None if verdict.state == "up" else verdict.code)
+            held_here = any(entry[3] == row.name for entry in self._held_deps.values())
+            if verdict.state == "owner":
+                if state.down or held_here:
+                    self._release(row)
+                continue
+            if state.down or held_here:
+                self._release(row)
+            if row.name == dependencies.CONTAINER and self._sweep_blocked and self._sweep_launch is not None:
+                self._sweep_blocked = False
+                self._sweep_launch()                  # Docker is back: the leftovers of the earlier process are removed now
+            if row.name == dependencies.CONTAINER and not self._recovered:
+                self._recover_units()
+
+    def _note_held(self, row, item_id: str, epoch: int, step: str, counted: bool, interval: float, **facts) -> None:
+        """One `UNITS_HELD` per unit and outage, also for a unit held before any start."""
+        noted = self._held_noted.setdefault(row.name, set())
+        key = (item_id, epoch, step)
+        if key in noted:
+            return
+        noted.add(key)
+        _trace(9, "worker", "UNITS_HELD", self.service_operation, item_id=item_id, epoch=epoch, stage=step, dependency=row.name,
+               reason=self._dep[row.name].code, counted=counted, recheck_s=int(interval), **facts)
+
+    def _note_waiting(self) -> None:
+        """Under changed: a unit that begins to wait while its dependency is down is held at once and traced once, as the units that
+        waited when it went down were."""
+        interval = failure_classes.dependency_recheck()
+        for row in self._rows:
+            if row.scope == "step" and self._dep[row.name].down:
+                for item_id, epoch in self.store.descriptions_waiting():
+                    self._note_held(row, item_id, epoch, "describe", False, interval)
+
+    def _release(self, row) -> None:
+        state = self._dep[row.name]
+        state.down = False
+        state.code = "-"
+        for item_id, epoch, step in sorted(self._held_noted.pop(row.name, set())):
+            _trace(9, "worker", "UNITS_RELEASED", self.service_operation, item_id=item_id, epoch=epoch, stage=step, dependency=row.name)
+        for item_id, entry in list(self._held_deps.items()):
+            if entry[3] == row.name:
+                del self._held_deps[item_id]
+
+    def _local_recipient(self) -> bool:
+        recipients = getattr(self.roles, "harness_recipients", None) or {}
+        names = dependencies.HARNESS_JOBS
+        return all(name in recipients and recipients[name].get("free") is True for name in names)
+
+    RECOVER_BATCH = 25
+    _sweep_blocked = False          # the start's sweep of leftovers found Docker not answering
+    _sweep_launch = None
+
+    def _recover_units(self) -> None:
+        """C5, under changed, once per start and after the first passed check of the container runtime: a description that c3cb007 ended
+        `skipped / model_not_configured` because it read a stopped Docker as a missing image is opened again, once. With a cloud recipient
+        the start would spend money, so it is left for a person to press "Retry now". The units are opened a batch at a time, between
+        turns of the loop, so that a status read never waits for thousands of them."""
+        self._recovered = True
+        self._recover_ids = deque(self._recoverable() if self._local_recipient() else ())
+
+    def _recover_batch(self) -> None:
+        """Under changed: the next batch of C5's units, from the list taken once at the first passed check. A unit that cannot be opened
+        (no stored base) is passed over and is not asked again; one that a person or a later reading started meanwhile is left alone."""
+        for _ in range(min(self.RECOVER_BATCH, len(self._recover_ids))):
+            item_id = self._recover_ids.popleft()
+            if (item_id, "describe") not in self.store.skipped:
+                continue
+            before = self.store.item_light(item_id)
+            reused = self.store.reopen_for_description(item_id)
+            if reused is None:
+                continue
+            self.last_refusals.pop(before["sha256"], None)
+            self.last_ended.pop(before["sha256"], None)
+            _trace(9, "worker", "UNIT_RECOVERED", self.service_operation, item_id=item_id, sha256=before["sha256"],
+                   old_check="image_missing", epoch=reused["epoch"])
+
+    def _judge(self, item: Row, step: str, result) -> tuple | None:
+        """Outside the lock, after a failure of class reversible or dependency and before the attempt is counted: the checks of the
+        dependencies this step used (rule 2). `("hold", row, verdict)`, `("owner", row, verdict)`, or None when all pass."""
         if result.outcome not in ("failed", "skipped"):
-            return False
+            return None
         kind = failure_classes.class_of(result.reason, getattr(result, "detail", None), getattr(result, "check", None))
-        dependency = "docling_runtime" if str(result.reason).startswith("docling") else "container_runtime"
-        if dependency == "docling_runtime":
-            self._observe("docling_runtime", "failing", result.reason)
-        if kind == "dependency":
-            self.store.release_attempt(unit)
+        if kind not in ("reversible", "dependency"):
+            return None
+        results = [(row, self._run_check(row, "failure"), "failure") for row in self._rows if row.uses(step, result)]
+        if not results:
+            return None
+        with self.changed:
+            self._apply_checks(results, exclude=(item["item_id"], item["epoch"], step))
+        for row, verdict, _cause in results:
+            if verdict.state == "down":
+                return "hold", row, verdict
+        for row, verdict, _cause in results:
+            if verdict.state == "owner":
+                return "owner", row, verdict
+        return None
+
+    def _retry_or_hold(self, item: Row, step: str, unit: str, counted: int, result, trace, verdict) -> str:
+        """Under changed. `taken`: the unit is held on a dependency or re-queued, and nothing is finished. `exhausted`: this start was the
+        last one the unit may have. `finish`: the result stands. A failure that waits on a dependency whose own check says it is
+        down is held, and its first such start of the epoch's step is released, stored apart from a requested stop; later ones count.
+        When every check passes the start counts as reversible, whatever the code (SPEC-324, Amendment 1, C1)."""
+        if result.outcome not in ("failed", "skipped"):
+            return "finish"
+        kind = failure_classes.class_of(result.reason, getattr(result, "detail", None), getattr(result, "check", None))
+        if kind not in ("reversible", "dependency"):
+            return "finish"
+        if verdict is not None and verdict[0] == "hold":
+            row = verdict[1]
+            stays = self.store.hold_start(step, item, unit, row.name if row.scope == "unit" else None)
+            if stays and counted + 1 >= MAX_ATTEMPTS:
+                return "exhausted"
             interval = failure_classes.dependency_recheck()
-            self._held_deps[item["item_id"]] = (item["epoch"], step, monotonic() + interval, dependency)
-            if dependency == "container_runtime":
-                self._observe("container_runtime", "down", getattr(result, "check", None))
-            trace(9, "UNITS_HELD", stage=step, dependency=dependency, reason=result.reason,
-                  check=getattr(result, "check", None) or "-", recheck_s=int(interval))
-            return True
-        if kind != "reversible" or result.outcome != "failed":
-            return False
+            if row.scope == "unit":
+                self._held_deps[item["item_id"]] = (item["epoch"], step, monotonic() + interval, row.name)
+            self._note_held(row, item["item_id"], item["epoch"], step, stays, interval, unit=unit)
+            return "taken"
         used = counted + 1
         if used >= MAX_ATTEMPTS:
-            return False
+            return "exhausted"
         delay = failure_classes.retry_delays()[used - 1]
         due_at = (datetime.now(UTC) + timedelta(seconds=delay)).isoformat(timespec="microseconds")
         seq = self.store.schedule_retry(item, step, result.reason, due_at, used)
         self._retry_at[item["item_id"]] = (item["epoch"], step, monotonic() + delay)
         trace(9, "RETRY_SCHEDULED", stage=step, reason=result.reason, event=seq, used=used, limit=MAX_ATTEMPTS,
               delay_s=int(delay))
-        return True
+        return "taken"
 
     def _work(self) -> None:
         operation = self.service_operation
         try:
             while not self.stopping.is_set():
+                checks, reading = [], None
+                if self._reading.judge():
+                    continue
                 with self.changed:
                     if self.stopping.is_set():
                         break
@@ -1205,6 +1419,8 @@ class Door:
                         # SPEC-324, B5: while an update closes the app, no queued request, no watched-folder intake and no unit starts.
                         self.changed.wait(1.0)
                         continue
+                    if self._recover_ids:
+                        self._recover_batch()        # one batch a turn: the queue and `due()` are served in the same turn
                     if self.queue:
                         entry = self.queue[0]
                         item = None
@@ -1212,28 +1428,57 @@ class Door:
                     else:
                         entry = None
                         held = self._hold_media()
-                        self._recheck_dependencies()
-                        item = self.store.due(hold_media=held, skip=self._not_due_now())
-                        if item is None:
-                            timed = held and not getattr(self.roles.effective, "text_only", False)
-                            waits = [value for value in (max(0.0, self._weights_retry_at - monotonic()) if timed else None,
-                                                         self._next_wake()) if value is not None]
-                            self.changed.wait(min(waits) if waits else None)
+                        describing = self.store.step_waiting("describe")
+                        converting = self.store.step_waiting("convert")
+                        turn = later_reading.now()          # one reading of the clocks for the whole turn
+                        checks = self._checks_due(describing, converting, turn.steady)
+                        checks += self._reading.checks(checks, turn)
+                        if self._reading.gave_back(turn) and self._recovered:
+                            self._recover_units()               # a unit of C5 whose pictures came first and that no longer waits for them
                             continue
-                        operation = str(uuid7())
-                        unit = str(uuid7())
-                        step = "convert" if item["convert"] == "waiting" else "describe"
-                        started = monotonic()
-                        seq, recovering, counted = self.store.started(item, unit, step)
-                        self.worker_state = {
-                            "state": "working", "item": item["item_id"], "unit": unit, "step": step,
-                        }
-                        self.changed.notify_all()
-                        _trace(8, step, "START_COMMITTED", operation, item_id=item["item_id"],
-                               sha256=item["sha256"], epoch=item["epoch"], unit=unit,
-                               step=step, event=seq, recovering=recovering)
+                        item = None
+                        if not checks:
+                            self._note_waiting()
+                            self._reading.note(turn)
+                            item = self.store.due(hold_media=held, hold_describe=self._step_held("describe"),
+                                                  skip=self._not_due_now(turn.steady, self._reading.waiting(turn)))
+                            if item is None or item["convert"] != "waiting" and not self._reading.yields():
+                                reading = self._reading.start(turn)   # SPEC-327 B3: after every conversion, in turn with the descriptions
+                        if not checks and reading is None:
+                            if item is None:
+                                timed = held and not getattr(self.roles.effective, "text_only", False)
+                                waits = [value for value in (max(0.0, self._weights_retry_at - monotonic()) if timed else None,
+                                                             self._next_wake(describing, converting, turn.steady), self._reading.wake(turn)) if value is not None]
+                                if not self._recover_ids:
+                                    self.changed.wait(min(waits) if waits else None)
+                                continue
+                            operation = str(uuid7())
+                            unit = str(uuid7())
+                            step = "convert" if item["convert"] == "waiting" else "describe"
+                            if step == "describe":
+                                self._reading.description_started()
+                            started = monotonic()
+                            seq, recovering, counted = self.store.started(item, unit, step)
+                            self.worker_state = {
+                                "state": "working", "item": item["item_id"], "unit": unit, "step": step,
+                            }
+                            self.changed.notify_all()
+                            _trace(8, step, "START_COMMITTED", operation, item_id=item["item_id"],
+                                   sha256=item["sha256"], epoch=item["epoch"], unit=unit,
+                                   step=step, event=seq, recovering=recovering)
+                if checks:
+                    # Outside the lock: a Docker that hangs delays no read of the status (rule 5).
+                    results = []
+                    for row in checks:
+                        cause = "recheck" if self._dep[row.name].checked else "start"
+                        results.append((row, self._run_check(row, cause), cause))
+                    with self.changed:
+                        self._apply_checks(results)
+                    continue
                 if entry is not None:
                     self._take(entry)
+                elif reading is not None:
+                    self._reading.run(*reading)
                 else:
                     self._run_step(item, step, unit, operation, started, counted)
         except Exception as error:
@@ -1391,16 +1636,21 @@ class Door:
             os._exit(70)
         raise RuntimeError("injected fault")
 
+    @staticmethod
+    def _unit_trace(item: Row, epoch: int, unit: str, operation: str, step: str):
+        identifiers = dict(zip(UNIT_IDENTIFIERS, (item["item_id"], item["sha256"], epoch, unit)))
+
+        def trace(importance, block, /, **facts):
+            _trace(importance, step, block, operation, **identifiers, **facts)
+
+        return trace
+
     def _run_step(self, item: Row, step: str, unit: str, operation: str, started: float,
                   counted: int = 0) -> None:
         self._barrier(self.hooks.post_start)
         if self.stopping.is_set():
             return
-        identifiers = dict(zip(UNIT_IDENTIFIERS, (item["item_id"], item["sha256"], item["epoch"], unit)))
-
-        def trace(importance, block, /, **facts):
-            _trace(importance, step, block, operation, **identifiers, **facts)
-
+        trace = Door._unit_trace(item, item["epoch"], unit, operation, step)
         media = item["kind"] == "media"
         deadline = started + (1200 if step == "convert" else door_steps.DESCRIBE_SECONDS)
         if counted >= MAX_ATTEMPTS:
@@ -1410,12 +1660,19 @@ class Door:
         else:
             try:
                 self._inject(item, step)
-                with vision_trace.unit(trace):
+                with vision_trace.unit(trace), self._reading.gate(step):
                     result = self._execute(item, step, unit, trace, started, deadline, media)
             except Exception as error:
                 # A unit fails alone: whatever a step raised ends this unit, and the worker goes on.
                 trace(10, "UNIT_FAILED", stage=step, reason="unexpected", error_class=_class(error))
                 result = door_steps.StepResult("failed", "unexpected")
+        verdict = None
+        if counted < MAX_ATTEMPTS and not self.stopping.is_set():
+            verdict = self._judge(item, step, result)   # outside the lock: a hanging Docker delays no read of the status
+            if verdict is not None and verdict[0] == "owner":
+                # The check says the setup is the owner's (an image that is not there): the unit ends with that code.
+                trace(10, "UNIT_FAILED", stage=step, reason="model_not_configured", check=verdict[2].code)
+                result = door_steps.StepResult("skipped", "model_not_configured", detail="sandbox_unverified", check=verdict[2].code)
         with self.changed:
             if self.stopping.is_set():
                 return
@@ -1423,12 +1680,13 @@ class Door:
                 del self._retry_at[item["item_id"]]
             if result.outcome == "done" and getattr(result, "route", None) == "docling":
                 self._observe("docling_runtime", "up")
-            if self._retry_or_hold(item, step, unit, counted, result, trace):
+            decision = "finish" if counted >= MAX_ATTEMPTS or (verdict is not None and verdict[0] == "owner") \
+                else self._retry_or_hold(item, step, unit, counted, result, trace, verdict)
+            if decision == "taken":
                 self._idle()
                 return
-            if (counted + 1 >= MAX_ATTEMPTS and result.outcome == "failed"
-                    and failure_classes.class_of(result.reason, getattr(result, "detail", None)) == "reversible"):
-                # The third start of a reversible failure: the unit ends exhausted, the last code stays in the trace.
+            if decision == "exhausted":
+                # The last start the unit may have: it ends exhausted, the last code stays in the trace.
                 trace(10, "UNIT_FAILED", stage=step, reason="attempts_exhausted", attempt=counted + 1, last_reason=result.reason)
                 result = door_steps.StepResult("failed", "attempts_exhausted")
             if media and result.outcome == "done":

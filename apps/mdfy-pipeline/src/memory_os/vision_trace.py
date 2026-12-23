@@ -27,6 +27,11 @@ def slot(choice):
         yield
 
 
+def picture(ordinal):
+    """The picture's own number: an Office reader's ordinal can be a slide or a sheet, and its slot knows the picture."""
+    return (_slot.get() or {}).get("picture", ordinal)
+
+
 def _result(reason):
     if reason is None:
         return {"provider_outcome": "ok"}
@@ -38,7 +43,7 @@ def _result(reason):
         outcome = "timeout"
     elif reason == "model_answer_truncated":
         outcome = "cut"
-    elif reason in ("model_answer_invalid", "model_unreachable", "model_response_limit", "invalid_page_answer"):
+    elif reason in ("model_answer_invalid", "model_unreachable", "model_unavailable", "model_response_limit", "invalid_page_answer"):
         outcome = "failed"
     else:
         outcome, reason = "failed", "preflight"

@@ -12,6 +12,7 @@
     "./File": "./src/File.ts",
     "./MediaType": "./src/MediaType.ts",
     "./Schema": "./src/Schema.ts",
+    "./DateBasis": "./src/DateBasis.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {

@@ -33,6 +33,16 @@ ALLOWANCE_CAUSES = ("insufficient_quota", "billing_hard_limit_reached", "credit_
 # SPEC-096 part 7: a note run makes up to three passes; a pass's own share, PASS_USD, binds on settled spend (Amendment (h)); the note and command
 # caps bind on reservations.
 PASS_SECONDS = 600                       # one pass (the runner's bound; the broker's control stays within its 720)
+LOCAL_WAIT_SECONDS = 285                 # SPEC-327 B0: a local recipient's broker waits this long for the next byte (equal to the pipeline's; a test compares)
+LOCAL_BRIDGE_SECONDS = 300               # the bridge and the agent's idle limit wait 15 seconds more, so the broker names the reason
+CLOUD_BRIDGE_SECONDS = 45
+
+
+def pass_seconds(local, left):
+    """One pass's own time: a local recipient's pass has no limit of its own (the note's time ends it), a cloud one keeps `PASS_SECONDS`."""
+    return left if local else min(PASS_SECONDS, left)
+
+
 NOTE_SECONDS = 1800                      # a note run's passes end by this less HORIZON_MARGIN, counted from its first pass
 HORIZON_MARGIN = 30
 MIN_PASS_SECONDS = 180                   # a pass starts only while this much remains to the horizon

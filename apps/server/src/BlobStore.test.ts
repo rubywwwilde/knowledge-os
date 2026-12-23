@@ -9,7 +9,7 @@ import { Effect, Fiber, FileSystem, Layer, Logger, Result, type Scope } from "ef
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { lstat, readFile, rename } from "node:fs/promises"
+import { chmod, lstat, open as openFile, readFile, rename, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -626,4 +626,61 @@ describe("Intake verification", () => {
         assert.deepStrictEqual((yield* held).incoming, [])
       }))
   }
+
+  // SPEC-328, B1: a preview hashes the original once and, after rendering, asks the reader whether the entry still looks as it did before the hash.
+  const logged = () => {
+    const lines: Array<string> = []
+    const op: any = { id: "x", fields: {}, state: {}, observe: () => Effect.void, step: () => undefined,
+      log: (block: string) => { lines.push(block) }, failure: (code: string, _c: string, block = "ORIGINAL_FAILED") => { lines.push(block + ":" + code) } }
+    return { lines, op }
+  }
+
+  withStore("hashes once for a preview and sees after the rendering that nothing wrote to the file", (folder) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      yield* fs.writeFileString(`${folder}/a.md`, "# Notes")
+      const stored = yield* blobs.put(`${folder}/a.md`, yield* look(`${folder}/a.md`))
+      const { lines, op } = logged()
+      yield* Effect.scoped(Effect.gen(function*() {
+        const opened = yield* blobs.open(stored.contentId, op, undefined)
+        assert.isUndefined(opened.bytes)
+        yield* opened.unchanged
+      }))
+      assert.deepStrictEqual(lines, ["BLOB_OPENED", "BLOB_VERIFIED", "BLOB_UNCHANGED", "BLOB_CLOSED"])
+    }))
+
+  const afterOpen = (change: (path: string, before: Awaited<ReturnType<typeof lstat>>) => Promise<void>) => (folder: string) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const blobs = yield* BlobStore
+      yield* fs.writeFileString(`${folder}/a.md`, "# Notes")
+      const stored = yield* blobs.put(`${folder}/a.md`, yield* look(`${folder}/a.md`))
+      const path = blobs.pathOf(stored.contentId)!
+      const { lines, op } = logged()
+      const before = yield* Effect.promise(() => lstat(path))
+      const failure = yield* Effect.scoped(Effect.gen(function*() {
+        const opened = yield* blobs.open(stored.contentId, op, undefined)
+        yield* Effect.promise(() => change(path, before))
+        return yield* Effect.flip(opened.unchanged)
+      }))
+      assert.strictEqual(failure.code, "BLOB_CHANGED")
+      assert.include(lines, "BLOB_REFUSED")
+      assert.notInclude(lines, "BLOB_UNCHANGED")
+    })
+
+  withStore("refuses after the rendering a write in place, also with the modification time put back",
+    afterOpen(async (path, before) => {
+      await chmod(path, 0o600)
+      const handle = await openFile(path, "r+")
+      await handle.write("X", 0)
+      await handle.close()
+      await utimes(path, before.atime, before.mtime)          // the modification time can be put back; the change time cannot
+    }))
+
+  withStore("refuses after the rendering an entry replaced by a file with the same bytes",
+    afterOpen(async (path) => {
+      await writeFile(path + ".new", "# Notes")
+      await rename(path + ".new", path)
+    }))
 })

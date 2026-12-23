@@ -1,0 +1,5 @@
+#!/bin/sh
+# store backup | restore [ID | --from DIR] [--to DIR] | back | new-store
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/update.conf"
+exec "$KWIZ_PYTHON" "$here/updater.py" store "$@" --clone "$KWIZ_CLONE" --state "$KWIZ_STATE" --plist "$KWIZ_PLIST"

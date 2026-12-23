@@ -47,10 +47,10 @@ The commands in this document are for bash or zsh. If the Mac's login shell is a
 
 Knowledge OS needs the Node major that `engines.node` in `package.json` names. If the Mac's default Node is older, or other services rely on it, give Knowledge OS its own Node instead of upgrading the shared one.
 
-Homebrew's versioned formula, such as `node@24`, installs next to the default Node but shares Homebrew's libraries with it (`libuv`, `simdjson`, `sqlite` and others). Installing it can upgrade those libraries under the Node that is already there. Node's official build for macOS links against no Homebrew library, so it can't break anything else:
+Homebrew's versioned formula, such as `node@24`, installs next to the default Node but shares Homebrew's libraries with it (`libuv`, `simdjson`, `sqlite` and others). Installing it can upgrade those libraries under the Node that is already there. Node's official build for macOS links against no Homebrew library, so it can't break anything else. Put the latest 24.x from https://nodejs.org/dist/ in place of `v24.x.y`:
 
 ```sh
-V=v24.x.y   # the latest 24.x from https://nodejs.org/dist/
+V=v24.x.y
 D=~/.local/share/knowledge-os
 mkdir -p $D/downloads && cd $D/downloads
 curl -fsSLO https://nodejs.org/dist/$V/node-$V-darwin-arm64.tar.gz
@@ -82,11 +82,11 @@ pnpm build
 
 ### The pipeline's tools
 
-The server converts files to Markdown with the Python pipeline in `apps/mdfy-pipeline`, which it starts through `uv` ([development.md](development.md), "The pipeline"). Install `uv` ([docs.astral.sh/uv](https://docs.astral.sh/uv/)); nothing converts without it. For audio and video also install `ffmpeg`, which brings `ffprobe`, for example with Homebrew. Then, in a new terminal, so that a newly installed `uv` is found, print the folder each one is in, for the plist's `PATH` below. A `.` instead of a folder means the program isn't installed; leave that one out of `PATH`:
+The server converts files to Markdown with the Python pipeline in `apps/mdfy-pipeline`, which it starts through `uv` ([development.md](development.md), "The pipeline"). Install `uv` ([docs.astral.sh/uv](https://docs.astral.sh/uv/)); nothing converts without it. For audio and video also install `ffmpeg`, which brings `ffprobe`, for example with Homebrew. Then, in a new terminal, so that a newly installed `uv` is found, print the folder each one is in, for the plist's `PATH` below. A `.` instead of a folder means the program isn't installed; leave that one out of `PATH`. The second line is needed only with audio and video:
 
 ```sh
 dirname "$(command -v uv)"
-dirname "$(command -v ffmpeg)"   # only with audio and video
+dirname "$(command -v ffmpeg)"
 ```
 
 Install the pipeline's environment once by hand, while the Mac is online. It downloads Python 3.14 when the Mac has none, and the pipeline's packages, which takes minutes. Without this step the server's first start does the same download, logs only `ENVIRONMENT_SYNC_STARTED` while it waits, and, if that takes more than 10 minutes, gives up and starts over:
@@ -111,13 +111,13 @@ For the local model, put its folder on the Mac and add `SEARCH_EMBEDDING_MODEL` 
 
 **One upstream for meaning.** A cloud `embed` job through a router such as OpenRouter is pinned to one upstream in `models.toml`: `[jobs.embed.request]` with `provider = { order = ["DeepInfra"], allow_fallbacks = false }` (`docs/models.example.toml`). A provider that serves the model itself (an `https` host other than `openrouter.ai`) has one upstream and needs no pin: it is held to its provider's name. Through a router, unpinned, the router picks an upstream per call and the same query can give different vectors, so different candidates. The index records the upstream its vectors were made under (`meta.embed_upstream`, never part of the model's name, so a change of upstream never empties it by itself). At each start the module logs `EMBED_UNPINNED` (the job is not pinned; `routing` says why) and `EMBED_UPSTREAM_MISMATCH` (the index holds vectors made under another upstream, or under an unknown one: every index built before this check), and it keeps serving. Each search answer's `engines.vectorsUpstream` says `pinned`, `unpinned` or `mismatch`. An index that was filled for a while under another upstream, or unpinned, is marked mixed (`unpinned`) before the first such batch, so it logs the mismatch under any pin, even after the models file names the first upstream again, until the reindex below. A mismatch that follows a change of the embed model or of `dimensions` clears itself seconds later, when the first answer of the new model empties the vectors and the filler embeds everything again; no step is needed. With fallbacks off, an outage of the upstream turns meaning search `unavailable` and words still answer, and a slow spell of that upstream is not escaped by the query's hedge, which goes to the same upstream.
 
-**Reindexing under one upstream.** To rebuild the vectors under the pinned upstream, with the server stopped, delete the index's database and start the server again; the module rebuilds the index from the pipeline's notes and the Lake and records the pinned upstream before it stores a vector:
+**Reindexing under one upstream.** To rebuild the vectors under the pinned upstream, stop the server, delete the index's database with the line below, and start the server again; the module rebuilds the index from the pipeline's notes and the Lake and records the pinned upstream before it stores a vector:
 
 ```sh
-# the server stopped
 rm -f "<DATA_DIR>/search/index.sqlite3" "<DATA_DIR>/search/index.sqlite3-wal" "<DATA_DIR>/search/index.sqlite3-shm"
-# start the server
 ```
+
+**A part put back from a copy.** Put back the whole `DATA_DIR` from one copy. If only a part of it is put back (for example the pipeline's store alone), delete its `search` folder before the start: search keeps its index while the pipeline is away and cannot tell, until the pipeline's ID is read, that the index holds later notes than the restored store; it then removes such a note and sends the store's text, but until then it can still show them. The folder is rebuilt at the start.
 
 Deleting only the database keeps `answer_spend.sqlite3`, the answer's spend ledger of the day. Until `index.complete` is true, results may miss notes, as after any rebuild. Only the embedding is paid: measured on a small stand, about USD 0.0064 per 1,000 passages on DeepInfra at USD 0.01 per million tokens, more for longer passages or many cards; no ceiling is claimed. Count the passages with `index.units` of the `search` answer, and the real charge as the sum of `cost` on the fill's `PROVIDER_CALL job=embed purpose=fill` lines.
 
@@ -158,7 +158,7 @@ The description of each note (Enrich) runs only in the Harness: an agent in a se
 - `MEMORY_OS_DSH_PILOT_CAP_USD`, the most the Harness may spend, in USD (such as `5`): in a UTC day under `owner`, in the life of the process under `synthetic`. It is required under both: without it every description ends `model_not_configured` (`pilot_cap_unset` under `owner`, `harness_budget_config` under `synthetic`).
 - Both Harness jobs in `models.toml`, exactly as `docs/models.example.toml` shows them.
 - Docker on this Mac, with its folder on the plist's `PATH` (`dirname "$(command -v docker)"`), whose current context is local: `docker context inspect` shows an endpoint that starts with `unix://`. A remote context is refused.
-- The pinned image, for `linux/arm64`, loaded into that Docker ([install.md](install.md), "The Harness image"). The image is checked by its ID before the first description of each start of the pipeline, and again before the next one after a refusal; a missing or different image ends each description `model_not_configured` (`sandbox_unverified` in the log, with `HARNESS_SANDBOX_CHECKED outcome=refused` and the check that failed).
+- The pinned image, for `linux/arm64`, loaded into that Docker ([install.md](install.md), "The Harness image"). The image is checked by its ID before the first description of each start of the pipeline, and again before the next one after a refusal; a missing or different image ends each description `model_not_configured` (`sandbox_unverified` in the log, with `HARNESS_SANDBOX_CHECKED outcome=refused` and the check that failed). "Missing" is said only after Docker itself answered (`docker version` names a server): a Docker that is not running is `docker_unavailable`, a dependency that is waited for, never `image_missing`. A description ended `image_missing` by an earlier release because Docker was down is opened again once at the first start of this release, when its models are local; with a cloud recipient it stays skipped until you press **Retry now** on the skipped descriptions in the Models page.
 
 A PDF, Word, PowerPoint, spreadsheet, HTML, EPUB or picture is described only when the Docling route converted it ("The Docling route" below); a file an earlier reader converted keeps its note without a description (`section_map_unavailable`).
 
@@ -251,7 +251,7 @@ chmod 600 "<DATA_DIR>/models.toml"
 | `[instance] layer` | Whose material the instance holds: `synthetic` (invented), `owner` or `customer`. With `customer`, a provider declared `cloud` refuses the start. |
 | `[providers.NAME]` | A place requests go: `protocol`, `locality` (`local` on this Mac, on `127.0.0.1`, or `cloud`), `base_url` (a Chat Completions address such as `https://api.openai.com/v1`, or `http://127.0.0.1:<port>/v1`; `localhost` is refused), and a key as a reference. A local provider has no key. A cloud provider on `127.0.0.1` is a forwarding proxy and names `forwards_to`. |
 | `[jobs.NAME]` | `read_pages` (pictures: scans, photos and diagrams in documents, every PDF page that is a scan or holds a picture or a drawn shape, as one image of the whole page, and for HTML and EPUB the text near each picture), `harness_generate` and `harness_review` (the Harness passes that describe each note: a summary, contents and facts; the note's text goes to the provider; both are required for a description to run, and the review job may differ from the generation job), `recognize_speech` (audio and video, recognised on the Mac) and `embed` (search) `rerank` (search's reranker), `extract_graph` and `extract_graph_harness` (the graph's extraction, see "The graph run") and `answer` (the short answer search writes from the passages it found, with `spend_cap_per_answer` and `spend_cap_per_day` in USD; the question and the passages go to its model, so a cloud model needs a rule naming `text`, `transcripts` and `queries` with `sources = "all"` and the model, and without the job the search page shows no answer block). `use = ["provider:model"]` names one entry; `use = []` turns the job off. |
-| `[[egress]]` | What may leave the Mac: to which provider and model, for which layers, which material (`text`, `pages`, `transcripts`, and `queries` for the search jobs and the answer job), from `all` or `listed` sources (raw SHA-256 digests; `shasum -a 256 <file>` prints one). A job on a cloud provider needs a rule that can match it, or the start is refused. A recording's transcript reaches any model, a local one too, only by a rule that names `transcripts`; without one the recording keeps its transcript and its description ends `speech_text_not_authorized`. |
+| `[[egress]]` | What may leave the Mac: to which provider and model, for which layers, which material (`text`, `pages`, `transcripts`, and `queries` for the search jobs and the answer job), from `all` or `listed` sources (raw SHA-256 digests; `shasum -a 256 <file>` prints one). A job on a cloud provider needs a rule that can match it, or the start is refused. A recording's transcript reaches any model, a local one too, only by a rule that names `transcripts`; without one the recording keeps its transcript and its description ends `speech_text_not_authorized`. A rule with `listed` sources opens only the recordings it lists, for the same provider and model: the answer model, the reranker and the graph take passages recording by recording, and nothing of an unlisted recording reaches them. A cloud answer model or reranker needs `sources = "all"`. The local meaning index (`SEARCH_EMBEDDING_MODEL`) runs inside the search process on this Mac and needs no rule, for recordings too; a cloud `embed` job does. |
 
 Run `uv run --locked memory-os config check --config "<DATA_DIR>/models.toml"` in `apps/mdfy-pipeline` before the start: it says which model does each job, whether each key is found, and what leaves the Mac ("Nothing leaves this Mac." when nothing does), and it prints every reason the file is refused. It never prints a key, a key file's path, a Keychain name, a weights path or an address.
 
@@ -315,8 +315,8 @@ Add a folder in the web app: open `#folder` in the sidebar, press "Add folder" a
   - On a Mac a clone keeps the file's Finder tags, its quarantine mark and its Hidden flag, so a blob of a hidden file is hidden in Finder too. The bytes are the same either way.
   - A clone also keeps the mark of a file that was left out of Time Machine, with `tmutil addexclusion` or by an app. So a blob taken from such a file is left out of the backup, as the file is. Nothing in the app or the log says which blobs these are. Until the blob store takes the mark off its own copies, take it off by hand: `xattr -d com.apple.metadata:com_apple_backup_excludeItem <blob>` (it fails on a blob that doesn't have the mark, and changes nothing).
 - Neither `DATA_DIR` nor the blob store can be inside a watched folder. Such a folder is refused in the app, with the reason.
-- Back up the blob store together with `DATA_DIR`: the Lake names a file's bytes by their hash, and the bytes of earlier versions are nowhere else.
-- After a restore from a backup, or a move of `DATA_DIR` to another disk, every browser that synced before stops syncing, shows that the server's history was replaced, until its site data is cleared; what it held stays readable but can't reach the server, and later changes are lost on reload. Move the current folder aside and copy the backup into an empty place; never copy it over the existing files, which keeps the file the server compares. Keep `DATA_DIR` on a local disk, not on a network, File Provider or iCloud-synced folder, whose files can change identity and stop every browser for nothing.
+- Back up the blob store together with `DATA_DIR` and the graph store (`GRAPH_DATA_DIR`): the Lake names a file's bytes by their hash, and the bytes of earlier versions are nowhere else. A copy by hand names all three folders; `store backup` ([operations.md](operations.md), "Backing up and restoring") copies them together and checks every original.
+- After a restore from a backup, or a move of `DATA_DIR` to another disk, every browser that synced before stops syncing and shows that the server's history was replaced, until you press **Load restored history** once in it; what it held stays readable but can't reach the server until then. Move the current folder aside and copy the backup into an empty place; never copy it over the existing files, which keeps the file the server compares. Keep `DATA_DIR` on a local disk, not on a network, File Provider or iCloud-synced folder, whose files can change identity and stop every browser for nothing.
 - Keep a copy of `DATA_DIR` before you update. An update can migrate the pipeline's store (`mdfy-pipeline/door.sqlite3` in `DATA_DIR`) to its current schema (`SCHEMA_VERSION` in `apps/mdfy-pipeline/src/memory_os/door_store.py`) at its first start (`MIGRATION_STARTED` and `MIGRATION_FINISHED` in the log). A rollback to an earlier version then refuses that store (`unsupported_schema`) and the pipeline stays down: restore the copy of `DATA_DIR` taken before the update, as for any earlier schema change.
 - A watched folder is an object in the Lake, under `#folder`, and every file is in it. The server remembers which object stands for which folder, and which of them it was asked to watch, in `watched-folders.json` in `DATA_DIR`. A folder that is no longer watched stays in the Lake with its files as they were.
 - A folder you rename or move on the same disk stays the same folder once you add it at its new path. The log says which folder the server took it for: `the server hasn't watched ... before. It is a new folder in the Lake.`, `the folder that was at ... is at ... now.` or `another directory is at ... than when the server last watched it.`
@@ -347,7 +347,7 @@ Whisper, and the weights it needs, are checked only when a recording arrives, no
 
 Last, add a folder holding one small PDF with selectable text and, with Whisper set, one short recording. Each row's "Processing" column reaches "Ready", or "Not enriched" when no description ran, and the file's page shows the note. Hovering "Not enriched" shows why, and the log's `HARNESS_NOT_PUBLISHED` line gives the detail (`harness_reason`): `model_not_configured` without `MEMORY_OS_DSH_PROFILE` (`profile_missing`), without one of the two Harness jobs, under `owner` without `MEMORY_OS_DSH_PILOT_CAP_USD` (`pilot_cap_unset`), or when Docker or the image fails its check (`sandbox_unverified`); `egress_not_allowed` when the profile is not the layer (`profile_refused`), a Harness job is not as the example shows it or no rule matches its model (`route_refused`), or no rule lets this file's text, or a recording's transcript, go (`source_refused`); `section_map_unavailable` for a file an earlier reader converted instead of Docling. A recording that no `transcripts` rule allows shows "Not enriched" with `speech_text_not_authorized`. A recording shown as "Not read" whose hover says `media_not_configured` means the models file has no `recognize_speech` job (or, with no file, the running agent has no `MEMORY_OS_WHISPER_MODEL`); `media_dependency_unavailable` means the Whisper file, `ffmpeg` or `ffprobe` is wrong.
 
-Changes made during this check stay in the history. To start empty, stop the agent, wait until it is gone, delete what `DATA_DIR` holds except `models.toml` (the file is yours, not history, and the agent needs it at its next start), and load the agent again. Replace `<DATA_DIR>` with the `DATA_DIR` value from the plist, such as `/Users/USER/Library/Application Support/Knowledge OS`, and keep the quotes: the path has spaces. With `BLOB_DIR` set to a folder outside `DATA_DIR`, replace `<BLOB_DIR>` the same way; otherwise leave out its line. Each line runs only when the one before it succeeded, so a wrong label stops everything before anything is deleted. The `chmod` lets `rm` delete blobs of read-only files without asking:
+Changes made during this check stay in the history. **On an install that was set up** ([install.md](install.md), "First start, in order", step 3) start empty with `store new-store` and do not use the commands below: they delete the marks the launcher looks for, and the app would not start again. On an install that was not set up, stop the agent, wait until it is gone, delete what `DATA_DIR` holds except `models.toml` (the file is yours, not history, and the agent needs it at its next start), and load the agent again. Replace `<DATA_DIR>` with the `DATA_DIR` value from the plist, such as `/Users/USER/Library/Application Support/Knowledge OS`, and keep the quotes: the path has spaces. With `BLOB_DIR` set to a folder outside `DATA_DIR`, replace `<BLOB_DIR>` the same way; otherwise leave out its line. Each line runs only when the one before it succeeded, so a wrong label stops everything before anything is deleted. The `chmod` lets `rm` delete blobs of read-only files without asking:
 
 ```sh
 plutil -lint ~/Library/LaunchAgents/<label>.plist &&
@@ -394,6 +394,8 @@ knowledge.example.com {
 
 Caddy keeps the `Host` header and passes WebSockets on by default. Keep the API token out of the Caddyfile and out of any repository.
 
+Opening a citation into a large original can take up to 90 seconds on a slow disk. A client or a proxy with a shorter limit than that (60 seconds is usual) ends the request first.
+
 ## Workspaces
 
 One server can hold several workspaces ([model.md](model.md), "Workspace"). The install's own `DATA_DIR` is the default workspace, and nothing in it moves.
@@ -403,7 +405,7 @@ One server can hold several workspaces ([model.md](model.md), "Workspace"). The 
 - The children of a workspace other than the default get the server's environment without any `MEMORY_OS_*` name except the shared runtime paths (Docling, Whisper, pandoc, the note format). The optional graph interval is described under “The graph run”. The pipeline settings are an entry's `settings` in `workspaces.json`, edited by hand while the server is stopped: `MEMORY_OS_DSH_PROFILE`, `MEMORY_OS_DSH_PILOT_CAP_USD`, `MEMORY_OS_DSH_OWNER_DIAGNOSTICS_DAYS`, `MEMORY_OS_MENTION_TYPES_FILE` (an absolute path inside that workspace's directory) and `MEMORY_OS_HARNESS_NOTE_FORMAT`, all string values. A profile needs a pilot cap in the same entry. The values are checked at the start: a cap is a positive number, a profile is not empty, the diagnostics days are 1 to 7, the note format is `1` or `2` and the types file resolves inside the workspace's directory; a bad value stops the start as below. A new workspace has no `models.toml` until its owner writes one at `<data directory>/workspaces/<id>/models.toml`, and nothing of it leaves the Mac until then. Without these settings its descriptions send nothing; its other models come from that file. There is no route for the settings.
 - A file that does not follow these rules, or a workspace whose stack fails to build, stops the whole server before it listens, the default workspace included, with `WORKSPACES_INVALID reason=<code> workspace=<id or ->` in the log. To recover, stop the server, then fix what the line names (that workspace's directory or its entry's settings), or remove its entry from `workspaces.json` (its directory stays on disk and is not served), and start again.
 - A browser asking for the page of an ID that is not registered gets the web app's "no such workspace" page with status 404; other callers get a JSON 404.
-- Every workspace's data is under `DATA_DIR` (and the default's `BLOB_DIR` and `GRAPH_DATA_DIR`, if set apart), so a backup of those holds all workspaces, and restoring one restores all. After a restore every browser of every workspace stops syncing until its site data is cleared; move the current folder aside and copy the backup into an empty place.
+- Every workspace's data is under `DATA_DIR` (and the default's `BLOB_DIR` and `GRAPH_DATA_DIR`, if set apart), so a backup of those holds all workspaces, and restoring one restores all. After a restore every browser of every workspace stops syncing until **Load restored history** is pressed in it; move the current folder aside and copy the backup into an empty place.
 - Memory: each workspace has its own pipeline and search children, and the search child loads its own embedder and reranker weights. Memory grows by that much for each workspace. An idle workspace costs its children's memory and its disk.
 - Agents connect to a workspace at `https://<name>/w/<id>/mcp`; the default stays at `/mcp`. Spending is each workspace's own: its caps are in its `models.toml` and its settings, so the Harness's ceiling over the server is the sum of the workspaces' caps.
 
@@ -417,28 +419,28 @@ Check the result with a real restart.
 
 ## Update
 
-An update installs one commit of `main`. Write down the running commit first, as the way back:
+An update installs one commit of `main`. The second line prints the running commit: write it down first, as the way back.
 
 ```sh
 cd ~/Applications/knowledge-os
-git log --oneline -1                       # the running commit
+git log --oneline -1
 git fetch && git checkout <commit>
 pnpm install --frozen-lockfile && pnpm build
-(cd apps/mdfy-pipeline && uv sync --locked)  # quick unless uv.lock changed
-(cd apps/search && uv sync --locked)         # the same for the search module
+(cd apps/mdfy-pipeline && uv sync --locked)
+(cd apps/search && uv sync --locked)
 launchctl kickstart -k gui/$(id -u)/<label>
 ```
 
-The server restarts in a few seconds. When a module's `uv.lock` changed, its `uv sync` line downloads the new packages, which needs the network and can take minutes; without it, the server's start would do that download. A new Docling runtime or a new pinned Harness image is a step of its own, done before the restart ([install.md](install.md), "Update"): the pipeline refuses an image other than the pinned one. Every device loads the new version the next time it reloads the page, because the server asks browsers to check every file for changes.
+The server restarts in a few seconds. The two `uv sync` lines, for the pipeline and the search module, are quick unless a `uv.lock` changed. When a module's `uv.lock` changed, its `uv sync` line downloads the new packages, which needs the network and can take minutes; without it, the server's start would do that download. A new Docling runtime or a new pinned Harness image is a step of its own, done before the restart ([install.md](install.md), "Update"): the pipeline refuses an image other than the pinned one. Every device loads the new version the next time it reloads the page, because the server asks browsers to check every file for changes.
 
 ### An update that changes the Lake's tables
 
 Some updates change the tables each device builds from the Lake's history, without changing an event or a stored value; the update that made a new link cost the same however many links an object has, by adding three columns and an index to `relation_ends`, is one. The tables are kept in a file named by a fingerprint of their definition, so the new version finds no file of its own at its first start and builds its tables again from the history, on the server and in each browser at its next load. That takes as long as replaying the whole history, about 4,200 events a second on a recent laptop (61,000 events in 15 s), and the server starts answering only once it is done, so plan the start for a quiet time and measure it on a copy of `DATA_DIR` first.
 
-The earlier version's tables stay on disk beside the new ones, in `DATA_DIR/lake/<history>/<store>/`: the files `state<fingerprint>@6.db`, the earlier one with the older modification time. It is complete as of the update, and it is no longer read. Keep room on disk for both files, and keep the earlier one until the new version has started and been checked (see "Check it before the other devices use it"). Then delete it, so that going back can't read it (see "Going back"):
+The earlier version's tables stay on disk beside the new ones, in `DATA_DIR/lake/<history>/<store>/`: the files `state<fingerprint>@6.db`, the earlier one with the older modification time. It is complete as of the update, and it is no longer read. Keep room on disk for both files, and keep the earlier one until the new version has started and been checked (see "Check it before the other devices use it"). Then delete it, so that going back can't read it (see "Going back"). The first line lists the files, newest first: keep the first and delete the earlier one.
 
 ```sh
-ls -lt "$DATA_DIR"/lake/*/*/state*@6.db   # newest first: keep the first, delete the earlier one
+ls -lt "$DATA_DIR"/lake/*/*/state*@6.db
 rm "$DATA_DIR"/lake/<history>/<store>/state<earlier fingerprint>@6.db
 ```
 
@@ -474,7 +476,9 @@ The person who runs the copy has [the operations guide](operations.md). For whoe
 - `apps/updater/e2e/` holds the end-to-end checks of the updater (a real update, a kill and its recovery, repeated start failures) on a fresh protected synthetic store. They need a built checkout, so `python3 -m unittest test_updater` does not collect them; `apps/updater/e2e/e2e_common.py` lists the prerequisites and how to run each (`E2E_WORKTREE` and `E2E_WORK` are optional).
 - `Restore.command` (beside them, with the same `update.conf`) runs `updater.py restore`: the idempotent restore of a half restored web build folder, as the last resort before the documented backup restore.
 - `Update.command` and `Status.command` (with `update.conf` beside them: clone, state directory, plist, package folder) copy the updater into
-  `<state>/updates/<update ID>/` and run that copy. The first package that carries the launcher asks, once, to change the LaunchAgent's
+  `<state>/updates/<update ID>/` and run that copy. On an install that `setup` made (SPEC-329) they stand in `<state>/commands`, `KWIZ_PACKAGE` of its
+  `update.conf` names the folder a new version is put into (`commands/package`; a second `setup` keeps the path), and an accepted package replaces the
+  files of `commands` with the launcher; the former ones stay in `<state>/updates/<update ID>/former-commands`, and a rollback returns them. The first package that carries the launcher asks, once, to change the LaunchAgent's
   `ProgramArguments` (the launcher calls the server) and `KeepAlive` (`{SuccessfulExit: false}`: a graceful stop or a server that stopped
   itself for a repeating failure is not restarted). Every other key stays as it was; the old plist is kept beside it as `*.before-launcher`.
 - While `<state>/update-incomplete` exists and no updater is running, the launcher refuses to start the server, runs recovery and
@@ -487,8 +491,10 @@ The person who runs the copy has [the operations guide](operations.md). For whoe
 - A package's downloads are `URL|BYTES|SHA256` in `build_package.py --download`; the updater fetches each into
   `<state>/downloads/<update ID>/`, checks size and checksum before any change (a mismatch refuses the package), and names the folder to
   the install commands as `KWIZ_DOWNLOADS`.
-- The updater writes `<state>/release.json` (commit and manifest digest); the launcher passes them to the server as
-  `KWIZ_RELEASE_COMMIT` and `KWIZ_RELEASE_MANIFEST_DIGEST`. A rollback writes the previous release back.
+- The release the app shows is the commit of the clone, read by the launcher at each start and passed to the server as `KWIZ_RELEASE_COMMIT`: after a
+  first install, an update and an update by `git` alike. The launcher is a copy in the state directory: an install whose launcher is older than
+  this shows the last update's commit until `setup` has been run again and the app then restarted once more. The updater writes `<state>/release.json` (commit and manifest digest); while the clone is
+  at that commit the launcher passes the digest too, as `KWIZ_RELEASE_MANIFEST_DIGEST`. A rollback writes the previous release back.
 - While `<state>/intake-paused` exists the server accepts no upload, starts no graph run or retry, reads no watched folder and sends no
   index delivery, and the pipeline worker starts no unit (the server gives it the same marker as `MEMORY_OS_PAUSE_FILE`, derived from `KWIZ_UPDATER_STATE`: the protected profile refuses `MEMORY_OS_*` names in the server's own environment, so the launcher does not set it).
 - The server reads `KWIZ_UPDATER_STATE` (the state directory), `KWIZ_RELEASE_COMMIT` and `KWIZ_RELEASE_MANIFEST_DIGEST` for the Operations view.

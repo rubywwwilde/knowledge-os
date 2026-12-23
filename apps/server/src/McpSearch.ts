@@ -45,7 +45,7 @@ const reasons = new Set(`
   proxy_without_forwards_to forwards_to_invalid key_on_local_provider customer_layer_cloud job_provider_unknown job_protocol_mismatch
   job_must_be_local fallback_crosses_locality fallback_not_built same_as_invalid job_without_egress legacy_variable_with_file
   override_invalid override_provider_unknown override_provider_mismatch job_layer_not_allowed search_rule_invalid key_missing
-  key_file_unsafe answer_cap_invalid job_retired
+  key_file_unsafe answer_cap_invalid job_retired cloud_forbidden
   verified content_limit worker_unavailable missing_receipt conversion_pending byte_limit note_changed invalid_note empty
   index_failed receipt_changed history_changed
 `.trim().split(/\s+/))

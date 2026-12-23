@@ -33,8 +33,10 @@ export type Processing = {
   readonly note: boolean
   readonly noteSha256?: string
   // What the conversion did not read, by job and reason (SPEC-111 W2): only on `ready` and `ready_base`, and only
-  // when the service's convert stage carried a well-formed list.
+  // when the service's convert stage carried a well-formed list; and on `enriching` while the description waits for these pictures.
   readonly notRead?: ReadonlyArray<JobNotRun>
+  // Present (true), normally with `notRead`, while the pictures will be read by themselves when the page model answers again (SPEC-327 B2.6).
+  readonly readLater?: true
   // SPEC-114, S1: present (true) only on a final version whose last enrichment failed on the model's side, on its time, spend or
   // an error of ours, or hit the spend cap: the description can be run again from the stored base.
   readonly enrichAgain?: true
@@ -72,7 +74,11 @@ const of = (
   note: service?.note != null,
   ...(service?.note == null ? {} : { noteSha256: service.note.sha256 }),
   ...((state === "ready" || state === "ready_base") && service?.convert.jobsNotRun !== undefined
-    ? { notRead: service.convert.jobsNotRun }
+    ? { notRead: service.convert.jobsNotRun, ...(service.unreadPages === "due" ? { readLater: true as const } : {}) }
+    : {}),
+  // The text is there and the description waits for the pictures (SPEC-327 B2.6): "Waiting to enrich" alone would hide it.
+  ...(state === "enriching" && !running && service?.unreadPages === "first"
+    ? { ...(service.convert.jobsNotRun === undefined ? {} : { notRead: service.convert.jobsNotRun }), readLater: true as const }
     : {})
 })
 

@@ -60,6 +60,16 @@ Amended 2026-11-30: the owner approved a local reranker in search the same day, 
 
 1a, 2a, 3a, 4a, 5a, 6a, 7a, 8a, 9 and 10 as stated. The relay field that says where a setting came from is `origin` (not `source`, which the relay reserves); its values `file`, `env` and `built_in` join the closed value set the key already has, so the speech field keeps its strict form.
 
+## Amendment of 2026-12-22 (the product level's specification for local models only, part B5, and the owner's decision on how far a grant for a recording reaches)
+
+Choice 5a stays: a transcript reaches a model only by a rule that names `transcripts` for that provider. What changes is how far a rule with listed
+sources reaches. For a local recipient, the digests of the listed recordings go to the answer job, the reranker job and the graph's passages, and each
+passage is judged by its own recording, for the same provider and the same model only. A rule for all sources keeps its present meaning, a cloud answer or
+reranker job still needs `sources = "all"`, and every present refusal stays. The loader gives a local answer or rerank job `transcripts_listed`, the sorted
+digests that this recipient, model and layer may take.
+
+The meaning index that runs inside the search process needs no rule, for recordings too: the text does not leave that process. A cloud `embed` job keeps its rule.
+
 ## Consequences
 
 - `apps/mdfy-pipeline/src/memory_os/model_config.py` must stay standard-library only and import nothing from its package; a test guards it.

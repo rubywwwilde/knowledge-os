@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { constants } from "node:fs"
-import { lstat, open, statfs } from "node:fs/promises"
+import { lstat, open, readFile, stat as statFile, statfs } from "node:fs/promises"
 import { join } from "node:path"
 import { type BackupRoot, digest, identity, requireMatch } from "./KwizProfile.ts"
 import type { Workspace } from "./Workspace.ts"
@@ -58,7 +58,48 @@ async function verify(root: BackupRoot, setup: string, workspace: string) {
   return record
 }
 
+// SPEC-329, B2: an install without the protected profile keeps `last-copy.json` in the updater's state folder, written by `store backup`
+// after the copy was made and checked. This reads that record and the copy's own `copy.json` by name only: it hashes nothing.
+const lastCopy = Schema.decodeUnknownSync(Schema.Struct({
+  format: Schema.Literal(1), id: Schema.String.check(Schema.isPattern(/^[0-9A-Za-z-]{1,64}$/)), finished: Stamp, complete: Schema.Boolean,
+  originals_missing: Schema.Int, originals_damaged: Schema.Int
+}), { onExcessProperty: "ignore" })
+
+async function readJson(path: string): Promise<unknown> {
+  return JSON.parse(await readFile(path, "utf8"))
+}
+
+export async function wholeStoreCopyEvidence(stateDir: string | undefined) {
+  const none = (reason: string) => ({ source: "whole_store_copy", verifiedAt: null, capturedAt: null, ageMs: null, freshness: "unknown",
+    freshnessReason: "no_policy", restorability: "unknown", restoreReason: "not_checked", reason })
+  if (!stateDir) return none("not_set_up")
+  let setup: { backups?: unknown }
+  try { setup = (await readJson(join(stateDir, "setup.json"))) as { backups?: unknown } } catch { return none("not_set_up") }
+  let record
+  try { record = lastCopy(await readJson(join(stateDir, "last-copy.json"))) } catch { return none("no_copy") }
+  const copyFile = typeof setup.backups === "string" ? join(setup.backups, record.id, "copy.json") : null
+  if (!copyFile || !(await statFile(copyFile).then((entry) => entry.isFile(), () => false))) return none("copy_missing")
+  let days = 7
+  try {
+    const ops = (await readJson(join(stateDir, "ops.json"))) as { notice_after_days?: unknown }
+    if (typeof ops.notice_after_days === "number" && ops.notice_after_days > 0) days = ops.notice_after_days
+  } catch { /* the default stands */ }
+  const finished = Date.parse(record.finished)
+  const age = Date.now() - finished
+  const incomplete = !record.complete
+  return {
+    source: "whole_store_copy", verifiedAt: record.finished, capturedAt: record.finished, ageMs: age,
+    freshness: age > days * 86_400_000 ? "old" : "current", freshnessReason: age > days * 86_400_000 ? "older_than_limit" : null,
+    restorability: incomplete ? "incomplete" : "checksums_verified", restoreReason: incomplete ? "originals_missing" : "verified_at_capture",
+    reason: null
+  }
+}
+
 export async function backupEvidence(workspace: Workspace) {
+  if (!workspace.checkInput?.backupRoots && !workspace.checkInput?.setupId) {
+    // @effect-diagnostics-next-line processEnv:off
+    return wholeStoreCopyEvidence(process.env.KWIZ_UPDATER_STATE)
+  }
   const roots = workspace.checkInput?.backupRoots
   const setup = workspace.checkInput?.setupId
   const base = { source: "snapshot_receipt", freshness: "unknown", freshnessReason: "no_policy",

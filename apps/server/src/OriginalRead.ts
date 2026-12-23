@@ -40,11 +40,3 @@ export const beginRead = Effect.fnUntraced(function*(channel: "http" | "mcp", di
 })
 
 export type OriginalRead = Effect.Success<ReturnType<typeof beginRead>>
-
-// Preview reads keep both descriptors open until scope exit. Capture the
-// ordinal in the descriptor's own callbacks, including reverse-order closes.
-export const previewOpen = (read: OriginalRead, ordinal: 1 | 2): OriginalRead => ({
-  ...read,
-  log: (block, facts, importance) => read.log(block, { ...facts, open_ordinal: ordinal }, importance),
-  failure: (code, errorClass, block) => read.failure(code, errorClass, block, ordinal)
-})

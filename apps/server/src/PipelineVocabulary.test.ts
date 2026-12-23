@@ -40,6 +40,21 @@ const relay = (facts: string, models: ReadonlyArray<string> = [], name = "SOME_B
 
 const asText = (value: unknown) => value === null ? "None" : typeof value === "boolean" ? (value ? "True" : "False") : String(value)
 
+describe("the dependencies the worker names in its trace (SPEC-324, Amendment 1, C1)", () => {
+  // The register's names: the container runtime, Docling, and the speech weights, and one model endpoint per local recipient of a job
+  // (a job's name is part of it).
+  const names = ["container_runtime", "docling_runtime", "model_endpoint_harness_generate", "model_endpoint_harness_review", "model_endpoint_extract_graph", "model_endpoint_read_pages", "speech_weights"]
+  it("relays each real name in every event that carries it, the longer ones included", () => {
+    for (const block of ["DEPENDENCY_CHECKED", "UNITS_HELD", "UNITS_RELEASED", "MODEL_ENDPOINT_CHECKED"]) {
+      for (const name of names) {
+        const { relayed, dropped } = relay(`operation_id=${operation} dependency=${name}`, [], block)
+        expect(dropped, `${block} ${name}`).toEqual([])
+        expect(relayed[0]?.fields["dependency"], `${block} ${name}`).toBe(name)
+      }
+    }
+  })
+})
+
 describe("the module's vocabulary of trace keys", () => {
   it("lists keys with forms that exist, and samples that fit them", () => {
     expect(Object.keys(vocabulary.keys).length).toBeGreaterThan(200)

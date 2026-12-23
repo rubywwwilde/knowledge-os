@@ -43,6 +43,12 @@ MAX_OUTPUT = 16384
 MAX_STREAM = 4 * 1024 * 1024
 PROVIDERS = {"wafer", "deepinfra"}
 MAX_IO_SECONDS = 45
+# SPEC-327 B0: the wait for the next byte from a local recipient (loopback, `free`), once the connection is made. Not a setting: the
+# agent's own client gives up at about 301 seconds whatever it is told, so a longer wait would only repeat a request still open
+# at the model. The graph's broker holds the same number (a test compares them); the bridge and the agent wait 15 seconds longer.
+LOCAL_WAIT_SECONDS = 285
+LOCAL_PASS_CEILING_SECONDS = 1800
+CLOUD_PASS_CEILING_SECONDS = 720
 # A request is reserved at the provider's ceiling price (PROVIDER max_price) for an estimated token
 # count of bytes / BYTES_PER_TOKEN. UTF-8 text, Cyrillic included, runs at 2 bytes per token or
 # more, so this over-covers a request that is billed in full and never prices a cached prefix as new
@@ -372,11 +378,29 @@ class Budget:
             return False
 
 
-def _remaining(deadline):
+class UpstreamSilent(TimeoutError):
+    """A local recipient let its wait pass without a byte, after the connection was made (SPEC-327 B0)."""
+
+
+def _remaining(deadline, limit=None):
     amount = deadline - time.monotonic()
     if amount <= 0:
         raise RuntimeError("timeout")
-    return min(MAX_IO_SECONDS, amount)
+    return min(MAX_IO_SECONDS if limit is None else limit, amount)
+
+
+def _silent(deadline):
+    """Whether a timeout of a local wait was the model's silence: the wait passed in full. Near the end of a pass the wait is shortened to the
+    time left, and running out of that is the pass's own end, never a latched `upstream_silent`."""
+    return deadline - time.monotonic() > 1.0
+
+
+def _arm(connection, deadline):
+    """Give a connected socket to a local recipient the long wait, never past the end of the pass."""
+    try:
+        connection.sock.settimeout(_remaining(deadline, LOCAL_WAIT_SECONDS))
+    except AttributeError:
+        pass
 
 
 def _request(key, raw, deadline, recipient=None, session=None):
@@ -394,14 +418,22 @@ def _request(key, raw, deadline, recipient=None, session=None):
     }
     if recipient["session_header"] and session is not None:
         headers[recipient["session_header"]] = session
+    local = recipient.get("free") is True
+    connected = False
     try:
         observation = getattr(_active, "observation", None)
         if observation is not None:
             observation.dispatch()
+        if local:
+            connection.connect()          # connecting keeps the short wait; only what follows is the model's own time
+            connected = True
+            _arm(connection, deadline)
         connection.request("POST", recipient["path"], raw, headers)
         return connection, connection.getresponse()
-    except BaseException:
+    except BaseException as error:
         connection.close()
+        if connected and isinstance(error, TimeoutError) and _silent(deadline):
+            raise UpstreamSilent from None
         raise
 
 
@@ -554,6 +586,7 @@ class Call:
         self.max_tokens = payload["max_tokens"]
         self.request, self.upper, self.ceiling, self.basis = budget.reserve(len(self.raw), self.max_tokens, self.role)
         self.status = None
+        self.connection = None
         self.provider = None
         self.usage = {}
         self.figure = None        # the number at the recipient's `settled_cost` path, the last seen
@@ -571,6 +604,7 @@ class Call:
             observation.call = self
         connection, response = _request(self.key, self.raw, self.deadline, self.recipient, self.session)
         self.status = response.status
+        self.connection = connection
         if observation is not None:
             observation.status = response.status
             if response.status != 200:
@@ -802,6 +836,14 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     observation.result("ok")
         except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
+            if isinstance(error, UpstreamSilent):
+                # SPEC-327 B0: the first silent request ends the pass. It is latched like a refusal, so no later request is forwarded.
+                self.server.latch_once((504, "upstream_silent", "-"))
+                observation.result("timeout", "timeout")
+                _record("denied", role="generation", reason="upstream_silent", status=504, permanent=True)
+                if not reply_started:
+                    return self._reply(504, "upstream_silent", True, True)
+                return
             if isinstance(error, TimeoutError) or isinstance(error, RuntimeError) and str(error) == "timeout":
                 observation.result("timeout", "timeout")
             else:
@@ -858,7 +900,14 @@ class Handler(BaseHTTPRequestHandler):
         total = 0
         while total <= MAX_STREAM:
             _remaining(call.deadline)
-            line = response.readline(min(65537, MAX_STREAM + 1 - total))
+            if local and call.connection is not None:
+                _arm(call.connection, call.deadline)
+            try:
+                line = response.readline(min(65537, MAX_STREAM + 1 - total))
+            except TimeoutError:
+                if local and _silent(call.deadline):
+                    raise UpstreamSilent from None
+                raise
             if not line:
                 return
             total += len(line)
@@ -999,11 +1048,12 @@ def _bootstrap(argv):
     key, seconds = control["key"], control["seconds"]
     if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,512}", key):
         raise RuntimeError("key")
-    if type(seconds) not in (int, float) or not 0 < seconds <= 720:
-        raise RuntimeError("timeout")
     if argv != ["generation"]:
         raise RuntimeError("input")     # the one mode: the dead `review` and `structure` are removed (SPEC-099, E2)
     recipient = _recipient(control.get("recipient"))
+    ceiling = LOCAL_PASS_CEILING_SECONDS if recipient["free"] else CLOUD_PASS_CEILING_SECONDS
+    if type(seconds) not in (int, float) or not 0 < seconds <= ceiling:
+        raise RuntimeError("timeout")
     session_id = control.get("session_id")
     if session_id is not None and (not isinstance(session_id, str) or not re.fullmatch(
             r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", session_id)):

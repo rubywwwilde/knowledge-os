@@ -204,6 +204,27 @@ describe("SPEC-111 AC-2 notRead follows the convert stage's list, on ready and r
     })
   }
 
+  it("says the pictures will be read by themselves only when the service says a reading is due (SPEC-327 B2.6)", () => {
+    const later = (unreadPages?: "due" | "person") => processingOf(given(known({
+      convert: { state: "done", jobsNotRun: lost }, describe: { state: "done" }, note, final: true, ...(unreadPages === undefined ? {} : { unreadPages })
+    })), ready, undefined, 0)
+    assert.strictEqual(later("due").readLater, true)
+    assert.isFalse("readLater" in later("person"))
+    assert.isFalse("readLater" in later())
+  })
+
+  it("says so of a file whose description waits for its pictures, and not while the description runs (SPEC-327 B2.6)", () => {
+    const waiting = (more: object) => processingOf(given(known({
+      convert: { state: "done", jobsNotRun: lost }, describe: { state: "waiting" }, note, final: false, ...more
+    })), ready, undefined, 0)
+    const got = waiting({ unreadPages: "first" })
+    assert.deepStrictEqual([got.state, got.final, got.note, got.readLater, got.notRead], ["enriching", false, true, true, lost])
+    assert.strictEqual(waiting({ unreadPages: "first", running: "convert" }).readLater, true)
+    for (const other of [waiting({}), waiting({ unreadPages: "first", running: "describe" })]) {
+      assert.isFalse("readLater" in other || "notRead" in other)
+    }
+  })
+
   it("19 enriching: absent even with the list", () => {
     const got = processingOf(withList({ state: "waiting" }, false), ready, undefined, 0)
     assert.strictEqual(got.state, "enriching")

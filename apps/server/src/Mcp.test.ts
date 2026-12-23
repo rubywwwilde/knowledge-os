@@ -407,6 +407,63 @@ describe("MCP endpoint", () => {
       assert.strictEqual((yield* object("rename", { id: author.property.propertyId, name: "Written by" })).name, "Written by")
     })), 60_000)
 
+  it.live("says beside a day that an assertion made where its year comes from, and nothing beside a day typed by hand (SPEC-330)", () =>
+    live(Effect.gen(function*() {
+      const { copy } = yield* server
+      const mcp = yield* connect(copy.context)
+      const object = mcp.call(ObjectView)
+      const property = mcp.call(CreatedProperty)
+      const add = mcp.call(AddedValue)
+      const Dated = Schema.Struct({
+        properties: Schema.Array(Schema.Struct({
+          name: Schema.String,
+          values: Schema.Array(Schema.Struct({
+            object: ObjectView,
+            dateBasis: Schema.optional(Schema.Array(Schema.Struct({
+              written: Schema.optional(Schema.String), rule: Schema.optional(Schema.String), yearComputed: Schema.Literals(["yes", "no", "unknown"])
+            })))
+          }))
+        }))
+      })
+      const tasks = yield* object("create_type", { name: "Task" })
+      const due = yield* property("create_property", { id: tasks.id, name: "Due date", valueKind: "dates" })
+      const assertionType = yield* object("create_type", { name: "Assertion" })
+      const field = (name: string, valueKind: "objects" | "dates" | "texts") =>
+        property("create_property", { id: assertionType.id, name, valueKind }).pipe(Effect.map((made) => made.property.propertyId))
+      const fields = {
+        subject: yield* field("Subject", "objects"), relation: yield* field("Relation", "objects"), date: yield* field("Date", "dates"),
+        written: yield* field("Date as written", "texts"), refDate: yield* field("Reference date", "dates"),
+        rule: yield* field("Reference rule", "objects"), kind: yield* field("Time kind", "objects"), from: yield* field("Valid from", "dates")
+      }
+      const member = (name: string) => object("create_object", { name })
+      const day = (id: string, propertyId: string, value: string) => add("add_value", { id, propertyId, value: { date: value } })
+      const task = (name: string) => object("create_object", { name, typeId: tasks.id })
+      const made = (name: string, written: string, dayValue: string) =>
+        Effect.gen(function*() {
+          const subject = yield* task(name)
+          yield* day(subject.id, due.property.propertyId, dayValue)
+          const a = yield* object("create_object", { name: `assertion of ${name}`, typeId: assertionType.id })
+          yield* add("add_value", { id: a.id, propertyId: fields.subject, value: { objectId: subject.id } })
+          yield* add("add_value", { id: a.id, propertyId: fields.relation, value: { objectId: due.property.propertyId } })
+          yield* day(a.id, fields.date, dayValue)
+          yield* add("add_value", { id: a.id, propertyId: fields.written, value: { text: written, formatId: SystemTypeId.plaintext } })
+          yield* day(a.id, fields.refDate, "2026-05-14")
+          yield* day(a.id, fields.from, "2026-05-14")
+          yield* add("add_value", { id: a.id, propertyId: fields.rule, value: { objectId: (yield* member("modified time (weak)")).id } })
+          yield* add("add_value", { id: a.id, propertyId: fields.kind, value: { objectId: (yield* member("holds at")).id } })
+          return subject
+        })
+      const computed = yield* made("Report", "до 15 февраля", "2027-02-15")
+      const stated = yield* made("Budget", "1 марта 2027", "2027-03-01")
+      const typed = yield* task("Typed by hand")
+      yield* day(typed.id, due.property.propertyId, "2028-01-01")
+      const basis = (id: string) =>
+        mcp.call(Dated)("get_object", { id }).pipe(Effect.map((got) => got.properties.find((p) => p.name === "Due date")!.values[0]!.dateBasis))
+      assert.deepStrictEqual(yield* basis(computed.id), [{ written: "до 15 февраля", rule: "modified_time_weak", yearComputed: "yes" }])
+      assert.deepStrictEqual(yield* basis(stated.id), [{ written: "1 марта 2027", rule: "modified_time_weak", yearComputed: "no" }])
+      assert.isUndefined(yield* basis(typed.id))
+    })), 60_000)
+
   it.live("adds a text as a value, with the format the agent names, and changes its words and its format", () =>
     live(Effect.gen(function*() {
       const { copy } = yield* server

@@ -96,3 +96,28 @@ def test_order_and_metadata_fill_are_atomic_and_keep_the_unit_identity(tmp_path)
         assert with_changed_publisher.list_notes(None, 10) == ([], None)
     finally:
         with_changed_publisher.close()
+
+
+def test_prepare_with_keep_publisher_keeps_an_index_whose_pipeline_id_is_not_known(tmp_path):
+    """SPEC-324, C3a: `prepare --keep-publisher` is for an ID that could not be read. Not known is not none: the index is kept."""
+    from kos_search.cli import main
+    publisher = "00000000-0000-4000-8000-0000000000a1"
+    first = Index(tmp_path).open(publisher_id=publisher)
+    first.set_meta("probe", "kept")
+    first.close()
+
+    def read(key):
+        index = Index(tmp_path).open()
+        try:
+            return index.meta(key)
+        finally:
+            index.close()
+
+    assert main(["prepare", "--index", str(tmp_path), "--keep-publisher"]) == 0
+    assert read("probe") == "kept" and read("publisher_id") == publisher
+    assert main(["prepare", "--index", str(tmp_path), "--publisher-id", publisher]) == 0     # the same ID: kept
+    assert read("probe") == "kept"
+    assert main(["prepare", "--index", str(tmp_path)]) == 0                                  # none: another value than the index's, emptied as before
+    assert read("probe") is None
+    with pytest.raises(SystemExit):
+        main(["prepare", "--index", str(tmp_path), "--keep-publisher", "--publisher-id", publisher])

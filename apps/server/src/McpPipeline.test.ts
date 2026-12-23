@@ -456,6 +456,25 @@ describe("processing", () => {
       assert.isFalse("notRead" in answer.versions[1])
     })), 60_000)
 
+  it.live("says readLater only while the service says the pictures will be read by themselves (SPEC-327 B2.6)", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const convert = { state: "done" as const, jobsNotRun: [{ job: "read_pages", reason: "model_unreachable", units: 1 }] }
+      const note = { sha256: "b".repeat(64), bytes: 12 }
+      const base = { final: true, convert, describe: { state: "done" as const }, note }
+      pipeline.views[idOf("a")] = withService(known({ ...base, unreadPages: "due" }))
+      pipeline.views[idOf("b")] = withService(known({ ...base, unreadPages: "person" }))
+      pipeline.views[idOf("c")] = withService(known({ ...base, final: false, describe: { state: "waiting" }, unreadPages: "first" }))
+      const h = yield* harness(pipeline)
+      const a = yield* h.file(idOf("a"), "a.md")
+      const b = yield* h.file(idOf("b"), "b.md")
+      const c = yield* h.file(idOf("c"), "c.md")
+      const answer = yield* h.processing({ fileIds: [a.id, b.id, c.id] })
+      assert.strictEqual(answer.versions[0].readLater, true)
+      assert.isFalse("readLater" in answer.versions[1])
+      assert.deepStrictEqual([answer.versions[2].state, answer.versions[2].readLater, answer.versions[2].notRead], ["enriching", true, convert.jobsNotRun])
+    })), 60_000)
+
   it.live("read_note and GET /notes carry no notRead, though the service's stage has jobs_not_run (SPEC-111 W2)", () =>
     live(Effect.gen(function*() {
       const pipeline = fake()

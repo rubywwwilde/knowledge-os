@@ -1,9 +1,16 @@
 import { createSignal, For, onMount, Show } from "solid-js"
 import type { Health } from "./models.ts"
 import { api } from "./workspace.ts"
+import { pressAnswer, readOperationsAnswer, toChange, unreadLines, updateWords, vectorWords } from "./operationsWords.ts"
 import "./workspaceHealth.css"
 
 const words = (code: string | null) => code?.replaceAll("_", " ") ?? ""
+// SPEC-329, B2: why there is no copy to show, in the words of the person who runs `store backup`.
+const copyWords: Record<string, string> = {
+  not_set_up: "store commands are not set up yet (run setup)",
+  no_copy: "no copy has been made yet (run store backup)",
+  copy_missing: "the last copy is not in the backup folder"
+}
 const duration = (ms: number | null) => {
   if (ms === null) return "—"
   if (ms < 1000) return ms + " ms"
@@ -32,7 +39,7 @@ export function HealthPanel(props: { readonly health: Health }) {
         const service = () => h().services[name]
         return <div>
           <span>{name}</span>
-          <strong classList={{ "kos-health-alert": ["down", "stalled", "restarting"].includes(service().state) }}>{words(service().state)}</strong>
+          <strong classList={{ "kos-health-alert": ["down", "stalled", "restarting", "stopped"].includes(service().state) }}>{words(service().state)}</strong>
           <Show when={service().phase !== service().state && service().phase}>{(phase) => <small>{words(phase())}</small>}</Show>
           <Show when={service().reason}>{(reason) => <small>{words(reason())}</small>}</Show>
           <Show when={service().latestError}>{(error) => <small>Last error · {words(error().reason)} · {when(error().at)}</small>}</Show>
@@ -71,6 +78,7 @@ export function HealthPanel(props: { readonly health: Health }) {
         </tbody>
       </table>
       <Show when={h().services.search.vectors}>{(vectors) => <p>Vector index · {words(vectors().state)} · {vectors().pending} pending
+        <Show when={vectors().reason}>{(reason) => <> · {vectorWords[reason()] ?? words(reason())}</>}</Show>
         <Show when={vectors().retryInMs !== null}> · retry in {duration(vectors().retryInMs)}</Show></p>}</Show>
     </details>
     <details>
@@ -79,7 +87,7 @@ export function HealthPanel(props: { readonly health: Health }) {
         <For each={h().storage}>{(item) => <tr><th scope="row">{words(item.role)}</th>
           <td>{item.freeBytes?.toLocaleString() ?? words(item.reason)}</td></tr>}</For>
       </tbody></table>
-      <Show when={backup().verifiedAt} fallback={<p>Last verified backup unknown · {words(backup().reason)}</p>}>
+      <Show when={backup().verifiedAt} fallback={<p>Last verified backup unknown · {copyWords[backup().reason ?? ""] ?? words(backup().reason)}</p>}>
         {(at) => <p>Last verified backup · {when(at())} · snapshot age {duration(backup().ageMs)}</p>}
       </Show>
       <p class="kos-hint">Source · {words(backup().source)}. Freshness {words(backup().freshness)} · {words(backup().freshnessReason)}.
@@ -92,52 +100,70 @@ export function HealthPanel(props: { readonly health: Health }) {
 // SPEC-324, B1: the operations beside the health. The answer of `GET /operations/status` is read once on mount and after each
 // action; a press is the person's confirmation. Only codes, counts and times are shown.
 interface Operations {
-  readonly services: Record<string, { readonly stopped: boolean; readonly code?: string }>
+  readonly services: Record<string, { readonly stopped: boolean; readonly code?: string; readonly failures?: number }>
   readonly groups: ReadonlyArray<{
-    readonly stage: string; readonly state: string; readonly reason: string; readonly class: string; readonly count: number
-    readonly retryInMs: number | null; readonly startsUsed: number; readonly startsLimit: number | null
+    readonly stage: string; readonly state: string; readonly reason: string; readonly check?: string | null; readonly class: string; readonly count: number | null
+    readonly retryInMs: number | null; readonly startsUsed: number | null; readonly startsLimit: number | null
   }>
   readonly release: { readonly commit: string | null }
-  readonly update: { readonly known: boolean; readonly incomplete: boolean; readonly state: string | null; readonly reason: string | null }
+  readonly update: { readonly known: boolean; readonly incomplete: boolean; readonly state: string | null; readonly reason: string | null; readonly journalUnreadable?: boolean }
+  readonly unread: ReadonlyArray<{ readonly part: string; readonly reason: string }>
   readonly cleanup: { readonly at: string; readonly removed: number; readonly kept: number; readonly failed: number } | null
   readonly clients: number
   readonly dependencies?: ReadonlyArray<{ readonly dependency: string; readonly state: string; readonly reason: string | null; readonly observedAt: string | null }>
   readonly search?: { readonly state: string; readonly pending: number | null }
 }
 
+// A group the person can press: every stage that has a retry, in every state that ends a unit or leaves it for the person (a held
+// group waits for its dependency on its own and has no button). The index and the graph have their own groups (Amendment 1, C3).
 const retryable = (group: Operations["groups"][number]) =>
-  ["convert", "describe", "graph"].includes(group.stage) && ["failed", "exhausted"].includes(group.state) && group.class !== "not_a_failure"
+  ["convert", "describe", "graph", "index"].includes(group.stage) && ["failed", "exhausted", "skipped"].includes(group.state) && group.class !== "not_a_failure"
+  || group.stage === "index" && group.state === "held"
 
-export function OperationsPanel() {
+// What to change for a failure that is the owner's: one table of words, by the check when the group has one, else by the reason.
+const changeWords = (group: Operations["groups"][number]) =>
+  group.class === "owner" || group.state === "skipped" ? toChange[group.check ?? ""] ?? toChange[group.reason] ?? null : null
+
+/** `changed` is called after each press has been answered, so that the page's health card is read again and does not stay as it was. */
+export function OperationsPanel(props: { readonly changed?: () => void | Promise<void> } = {}) {
   const [ops, setOps] = createSignal<Operations | undefined>()
-  const [note, setNote] = createSignal("")
+  const [problem, setProblem] = createSignal("")        // what the read of the status could not give
+  const [note, setNote] = createSignal("")              // the answer to the last press: kept until the next press
   const load = async () => {
+    let status: number | undefined
+    let body: unknown
     try {
       const response = await fetch(api("/operations/status"))
-      if (response.status === 200) setOps(await response.json() as Operations)
+      status = response.status
+      body = status === 200 ? await response.json() : undefined
     } catch {
-      setNote("Operations could not be read.")
+      status = undefined
     }
+    const read = readOperationsAnswer(status, body)
+    setOps(read.ops as Operations | undefined)
+    setProblem(read.problem ?? "")
   }
   const post = async (path: string, body: object) => {
     setNote("")
     try {
       const response = await fetch(api(path), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
-      const answer = await response.json() as { outcome?: string; units?: number; reason?: string }
-      setNote(response.ok ? `${words(answer.outcome ?? "done")} · ${answer.units ?? 0} unit(s)` : `Refused · ${words(answer.reason ?? "unknown")}`)
+      setNote(pressAnswer(response.ok, await response.json() as Parameters<typeof pressAnswer>[1], words))
     } catch {
       setNote("The request did not reach the server.")
     }
     await load()
+    try { await props.changed?.() } catch { /* the card keeps what it shows; Refresh reads it again */ }
   }
   onMount(() => { void load() })
-  return <Show when={ops()}>{(data) => <section class="kos-health kos-operations" aria-labelledby="operations-title">
+  return <><Show when={problem()}><p class="kos-hint" role="status">{problem()}</p></Show>
+    <Show when={ops()}>{(data) => <section class="kos-health kos-operations" aria-labelledby="operations-title">
     <h2 id="operations-title" class="kos-search-name">Operations</h2>
-    <p class="kos-hint">Release {data().release.commit?.slice(0, 12) ?? "not reported"} · update {data().update.known ? words(data().update.state) || "none yet" : "not set up"}
+    <p class="kos-hint">Release {data().release.commit?.slice(0, 12) ?? "not reported"} · update {updateWords(data().update, words)}<Show when={data().update.reason}> · {words(data().update.reason)}</Show>
       <Show when={data().update.incomplete}> · an update was interrupted: open Status</Show>
       <Show when={data().cleanup}>{(cleanup) => <> · last cleanup removed {cleanup().removed}, kept {cleanup().kept}, failed {cleanup().failed}</>}</Show>
       · {data().clients} open tab(s)
       <Show when={data().search?.state === "rebuilding"}> · search is rebuilding, {data().search?.pending ?? "?"} note(s) left</Show></p>
+    <For each={unreadLines(data().unread)}>{(sentence) => <p class="kos-hint" role="status">{sentence}</p>}</For>
     <Show when={data().dependencies?.length}>
       <details>
         <summary>Dependencies (last observation by the worker)</summary>
@@ -148,15 +174,15 @@ export function OperationsPanel() {
       </details>
     </Show>
     <For each={Object.entries(data().services).filter(([, service]) => service.stopped)}>{([name, service]) =>
-      <p role="alert">{name} stopped after repeating failures ({words(service.code ?? null)}).
+      <p role="alert">{name} stopped {(service.failures ?? 2) > 1 ? "after repeating failures" : "at its first failure"} ({words(service.code ?? null)}).
         {" "}<button type="button" onClick={() => void post("/operations/resume", { service: name })}>Resume service</button></p>
     }</For>
     <For each={data().groups.filter(retryable)}>{(group) =>
-      <p>{group.count} · {group.stage} · {words(group.reason)} · {words(group.class)} · starts {group.startsUsed}
-        <Show when={group.startsLimit}>{(limit) => <> of {limit()}</>}</Show>
-        {" "}<button type="button" onClick={() => void post("/operations/retry", { stage: group.stage, reason: group.reason })}>Retry now</button></p>
+      <p>{group.count === null ? "The number of notes left is not known" : group.count === 0 ? "No note counted as waiting" : group.count} · {group.stage} · {words(group.reason)}{group.check ? " · " + words(group.check) : ""} · {words(group.class)} <Show when={group.startsUsed !== null}> · starts {group.startsUsed}<Show when={group.startsLimit}>{(limit) => <> of {limit()}</>}</Show></Show>
+        {" "}<button type="button" onClick={() => void post("/operations/retry", { stage: group.stage, reason: group.reason })}>Retry now</button>
+        <Show when={changeWords(group)}>{(text) => <span class="kos-hint"> · {text()}</span>}</Show></p>
     }</For>
     <p><a href={api("/operations/diagnostics")} download="diagnostics.json">Save diagnostics</a></p>
-    <Show when={note()}><p class="kos-hint" role="status">{note()}</p></Show>
   </section>}</Show>
+    <Show when={note()}><p class="kos-hint" role="status">{note()}</p></Show></>
 }

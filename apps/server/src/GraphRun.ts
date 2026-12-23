@@ -36,7 +36,7 @@ import { classOf, retrySettingsFrom } from "./FailureClasses.ts"
 import { graphInterval, scheduleGraph, type GraphTimer } from "./GraphSchedule.ts"
 import { recordDiagnostic, releaseCommit } from "./OperationsDiagnostics.ts"
 import { consecutiveFailureBound, registerService } from "./ServiceControl.ts"
-import { countNames, ProcessEvidence, noteEvent } from "./GraphProcessResult.ts"
+import { countNames, ProcessEvidence, noteEvent, scheduleVerdict } from "./GraphProcessResult.ts"
 import * as DataDir from "./DataDir.ts"
 import type { ExtractGraphJob } from "./ModelConfigCheck.ts"
 import { GraphJobCheck } from "./Pipeline.ts"
@@ -814,6 +814,15 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
       ...(skippedReasons === undefined ? {} : { skippedReasons }),
       ...(Object.keys(notDoneReasons).length === 0 ? {} : { notDoneReasons })
     }
+    // SPEC-324, Amendment 1, C2: the schedule's bound judges what happened to the notes, not the process outcome alone.
+    const verdict = run.trigger === "scheduled" && run.job.kind === "process" ? scheduleVerdict({
+      failedReversible: outcome === "failed" && reason !== undefined && classOf(reason) === "reversible" ? reason : undefined,
+      stopped: stoppedEarly,
+      notes: counts?.["notes"] ?? run.done + run.notDone + run.unchanged + run.skipped,
+      done: counts?.["done"] ?? run.done,
+      notDone: counts?.["notDone"] ?? run.notDone,
+      notDoneReasons
+    }) : undefined
     last = result
     MutableRef.update(state.ref, (machine): Machine => machine.tag === "closing" ? { tag: "closing", run: undefined } : { tag: "idle" })
     const ms = finishedAt - run.startedAt
@@ -827,13 +836,14 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
         }
         : {
           ...counts, stopped: stoppedEarly, evidence_issue: processResult?.issue,
+          ...(verdict === undefined ? {} : { counted: verdict.kind === "count" }),
           ...Object.fromEntries(Object.entries(skippedReasons ?? {}).map(([code, count]) => [`skipped_${code}`, count]))
         }),
       counts_from: countsFrom ?? "-", ms
     }, 9)
-    if (run.trigger === "scheduled" && run.job.kind === "process") {
-      const code = outcome === "failed" && reason !== undefined && classOf(reason) === "reversible" ? reason : null
-      if (scheduleBound?.record(code)) {
+    if (verdict !== undefined) {
+      if (verdict.kind === "reset") scheduleBound?.record(null)
+      else if (verdict.kind === "count" && scheduleBound?.record(verdict.code)) {
         const stopped = scheduleBound.stopped()
         trace("SERVICE_STOPPED_REPEATING", { service: "graph", trigger: "scheduled", code: stopped?.code, failed_runs: stopped?.count }, 10)
         try {
@@ -1022,8 +1032,8 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     if (judged.reason !== undefined) return yield* refuse(judged.reason)
     const { row, models } = judged
     if (trigger === "scheduled" && (judged.route !== "direct" || row?.locality !== "local" || row.egress !== "local" ||
-      (row.layer !== "synthetic" && row.layer !== "owner") || row.key !== "found" ||
-      (row.keySource !== "file" && row.keySource !== "keychain"))) return yield* refuse("scheduled_local_required")
+      (row.layer !== "synthetic" && row.layer !== "owner") || row.key !== "found" && !(row.key === "none" && row.keySource === "none") ||
+      (row.keySource !== "file" && row.keySource !== "keychain" && !(row.key === "none" && row.keySource === "none")))) return yield* refuse("scheduled_local_required")
     const route: Route = judged.route ?? "direct"
     const timing = route === "harness" ? (launch.harness ?? harnessTiming) : launch
     let settle: () => void = () => undefined

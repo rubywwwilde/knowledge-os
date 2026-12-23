@@ -59,6 +59,28 @@ export function located(target: Available, p: WrittenPassageType, search: Answer
   return { ...target, bbox: box }
 }
 
+// What the person is told when a place cannot be opened (SPEC-328, B5): the server's sentences, which the page repeats for its own cases.
+export const sentences: Readonly<Record<string, string>> = {
+  reference_unavailable: "This link no longer works. Ask the question again.",
+  in_trash: "The file is in the trash or was removed, so its place cannot be opened.",
+  changed: "The file or its note has changed since the answer. Ask the question again.",
+  note_unavailable: "The note could not be read just now. Try again in a minute.",
+  missing_original: "The stored original is missing or damaged, so its place cannot be shown. The note is still there.",
+  original_unreadable: "The original could not be read just now. Try again.",
+  original_timeout: "The place could not be opened in time. Try again.",
+  invalid_choice: "This place cannot be opened in the original. The note is still there.",
+  invalid_location: "This place cannot be opened in the original. The note is still there."
+}
+export const generalSentence = "This place could not be opened. Try again."
+export const sentenceOf = (reason: string | undefined) =>
+  reason !== undefined && Object.hasOwn(sentences, reason) ? sentences[reason]! : generalSentence
+// The object page's words when it has nothing to show: a trashed object is in the trash (the table's sentence when a place was being opened),
+// "no such object" is only for an ID the store does not know.
+export const missingObjectWords = (state: { readonly trashed: boolean; readonly citing: boolean }): string =>
+  !state.trashed ? "There is no such object." : state.citing ? sentences["in_trash"]! : "This object is in the trash or was removed."
+// The page waits longer than the server's 90 seconds, so that the server's answer comes first.
+export const pageWaitMs = 100_000
+
 export function clock(ms: number): string {
   const seconds = Math.floor(ms / 1000)
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}.${String(ms % 1000).padStart(3, "0")}`
@@ -78,6 +100,7 @@ export function activate(selected: Citation): Citation {
 const reportReasons = new Set(`
   activated requested interrupted cancelled storage_unavailable no_current_file navigation unavailable
   reference_unavailable invalid_preview changed note_unavailable note_unreadable range time page unverified
+  in_trash missing_original original_unreadable original_timeout
   no_witness no_original_match missing_geometry render_failed invalid_location invalid_choice no_location
   ambiguous limit text_marked preview_error region_rendered playing clip_loaded
 `.trim().split(/\s+/))
@@ -115,7 +138,10 @@ export type Verification = Verified | { readonly reason: string; readonly readId
 
 export async function verify(citation: Citation, leaving: AbortSignal, choice = citation.choice): Promise<Verification> {
   const { passage: p, target } = citation
-  const signal = AbortSignal.any([leaving, AbortSignal.timeout(10_000)])
+  const limit = new AbortController()
+  const timer = limit.signal
+  const pageClock = setTimeout(() => limit.abort(), pageWaitMs)
+  const signal = AbortSignal.any([leaving, timer])
   let readId: string | undefined
   try {
     if (leaving.aborted) return { reason: "cancelled" }
@@ -150,6 +176,8 @@ export async function verify(citation: Citation, leaving: AbortSignal, choice = 
     if (signal.aborted || !preview) return { reason: "unavailable", readId }
     return { citation, note, readId, preview }
   } catch {
-    return { reason: "unavailable", readId }
+    return { reason: timer.aborted && !leaving.aborted ? "original_timeout" : "unavailable", readId }
+  } finally {
+    clearTimeout(pageClock)
   }
 }

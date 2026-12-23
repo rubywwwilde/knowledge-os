@@ -35,6 +35,16 @@ describe("dependency rows and model versions read from what the worker recorded"
     expect(readDependencies(dir).find((row) => row.dependency === "docling_runtime")).toMatchObject({ state: "ok", observedAt: "2026-12-21T11:00:00+00:00" })
   })
 
+  it("shows the page model and the speech weights once the worker has looked at them (SPEC-327)", () => {
+    writeFileSync(join(dir, "mdfy-pipeline", "dependencies.json"), JSON.stringify({
+      model_endpoint_read_pages: { state: "down", check: "endpoint_unreachable", observed_at: "2026-12-21T11:00:00+00:00" },
+      speech_weights: { state: "down", check: "weights_missing", observed_at: "2026-12-21T12:00:00+00:00" }
+    }))
+    const rows = readDependencies(dir)
+    expect(rows.find((row) => row.dependency === "model_endpoint_read_pages")).toMatchObject({ state: "down", reason: "endpoint_unreachable" })
+    expect(rows.find((row) => row.dependency === "speech_weights")).toMatchObject({ state: "down", reason: "weights_missing" })
+  })
+
   it("keeps a plain label and drops an address, a path or an unknown reason", () => {
     writeFileSync(join(dir, "mdfy-pipeline", "model-versions.json"), JSON.stringify({
       a: { version: "good-label-1", reason: null }, b: { version: "http://x.invalid/m", reason: "whatever" }

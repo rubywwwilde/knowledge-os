@@ -1,8 +1,10 @@
 """Content-free, bounded observation under the worker's own condition."""
 
+import os
 from datetime import datetime
 from time import monotonic
 
+from . import failure_classes, later_reading
 from .door import Door, DoorError, Restart
 from .door_store import MAX_ATTEMPTS, timestamp
 
@@ -22,9 +24,13 @@ SELECT item_id, epoch, kind, 'describe', describe_at, describe, substr(describe_
 FROM items INDEXED BY failed_describe WHERE describe = 'failed'
 LIMIT 10001
 """
-_ERRORS = frozenset({"attempts_exhausted", "unsupported_format", "source_changed", "source_missing",
-                     "model_timeout", "model_unreachable", "model_answer_invalid", "empty_source",
-                     "unsupported", "conversion_failed", "description_failed", "unexpected"})
+# SPEC-324, Amendment 1, C3: every code of the class table and every check code is shown as it is; `step_failed` stands only for a
+# code that is in neither (a new code with no row yet), so no known reason is lost on its way to the status.
+CHECK_CODES = frozenset({"docker_unavailable", "docker_timeout", "docker_missing", "context_not_local", "image_missing", "image_mismatch"})
+_ERRORS = frozenset({code for codes in failure_classes.TABLE.values() for code in codes} | CHECK_CODES
+                    | {"unsupported", "conversion_failed", "description_failed", "model_not_configured"})
+# A skipped step that is no news for the person: nothing to read, or no description model was ever set up.
+_QUIET = frozenset({"no_eligible_text"})
 
 
 def summary(door: Door) -> dict:
@@ -39,10 +45,10 @@ def summary(door: Door) -> dict:
         latest = None
         now = datetime.fromisoformat(timestamp())
 
-        def observe(stage, state, reason, attempts, since=None, retry_ms=None):
-            key = stage, state, reason, attempts
+        def observe(stage, state, reason, attempts, since=None, retry_ms=None, check=None):
+            key = stage, state, reason, attempts, check
             group = groups.setdefault(key, dict(stage=stage, state=state, reason=reason, attempts=attempts,
-                                                count=0, oldestWaitMs=None, retryInMs=None))
+                                                count=0, oldestWaitMs=None, retryInMs=None, check=check))
             group["count"] += 1
             if since is not None:
                 elapsed = int((now - datetime.fromisoformat(since)).total_seconds() * 1000)
@@ -60,6 +66,10 @@ def summary(door: Door) -> dict:
                 observe("submission", "eligible", "queued", 0, entry.enqueued_at)
         if door.taking is not None:
             observe("submission", "running", "taking_in", 1)
+        for_pictures = door._reading.waiting()
+        reading = door._reading.running[0] if door._reading.running is not None else None
+        if reading is not None:
+            observe("convert", "running", "working", 0)
         for number, (item, epoch, kind, stage, at, status, code) in enumerate(rows):
             if number >= 10000 or monotonic() >= deadline:
                 raise DoorError(503, "observation_limit")
@@ -71,16 +81,23 @@ def summary(door: Door) -> dict:
                 observe(stage, "exhausted" if reason == "attempts_exhausted" else "failed", reason, attempts)
                 if latest is None or at > latest["at"]:
                     latest = dict(at=at, reason=reason)
-            elif worker.get("item") == item:
+            elif worker.get("item") == item and item != reading:
                 observe(stage, "running", "working", attempts)
             elif item in restart:
                 continue
             elif attempts >= MAX_ATTEMPTS:
                 observe(stage, "exhausted", "attempts_exhausted", attempts, at)
             elif item in door._held_deps and door._held_deps[item][:2] == (epoch, stage):
-                # SPEC-324: held on the container runtime; read from the worker's own last observation, never probed here.
-                observe(stage, "held", "harness_runtime_unavailable", attempts, at,
+                # SPEC-324: held on a dependency; read from the worker's own last observation, never probed here.
+                held = door._dep.get(door._held_deps[item][3])
+                observe(stage, "held", held.code if held and held.code != "-" else "harness_runtime_unavailable", attempts, at,
                         max(0, int((door._held_deps[item][2] - monotonic()) * 1000)))
+            elif stage == "describe" and door._held_by("describe") is not None:
+                code, seconds = door._held_by("describe")
+                observe(stage, "held", code, attempts, at, seconds * 1000)
+            elif stage == "describe" and item in for_pictures:
+                # SPEC-327 B2.6: the description waits for pictures that an outage of the page model left.
+                observe(stage, "held", later_reading.WAITING, attempts, at)
             elif item in door._retry_at and door._retry_at[item][:2] == (epoch, stage):
                 observe(stage, "eligible", "retry", attempts, at, max(0, int((door._retry_at[item][2] - monotonic()) * 1000)))
             elif kind == "media" and stage == "convert" and door._held_epochs.get(item) == epoch:
@@ -90,5 +107,22 @@ def summary(door: Door) -> dict:
                 observe(stage, "held", reason, attempts, at)
             else:
                 observe(stage, "eligible", "retry" if attempts else "queued", attempts, at)
+        for entry in door.store.unread.values():
+            # SPEC-327 B2.6: pictures nobody will read by itself wait for a person, in one group.
+            if door._reading.word(entry.item_id) == "person":
+                observe("convert", "failed", later_reading.PAGES, 0, entry.at)
+        configured = os.environ.get("MEMORY_OS_DSH_PROFILE") is not None
+        recovering = set(door._recover_ids)     # opened again in the turns that follow: waiting for its turn, not for an image
+        kept_back = door._reading.kept_back()   # opened again after their pictures: they wait as the other descriptions of that group do
+        for (item, stage), (_epoch, reason, check, _daemon, at) in door.store.skipped.items():
+            if item in recovering:
+                observe(stage, "eligible", "queued", 0, at)
+                continue
+            if item in kept_back:
+                observe(stage, "held", later_reading.WAITING, 0, at)
+                continue
+            if reason in _QUIET or (reason == "model_not_configured" and not configured):
+                continue
+            observe(stage, "skipped", reason if reason in _ERRORS else "step_failed", 0, at, check=check)
         return dict(activity="busy" if worker["state"] == "working" else "idle",
                     groups=list(groups.values()), latestError=latest, attemptLimit=MAX_ATTEMPTS)

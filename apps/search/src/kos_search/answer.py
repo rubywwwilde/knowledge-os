@@ -22,8 +22,8 @@ from urllib.parse import urlsplit
 
 from kos_search import claim_evidence, log, trace
 from kos_search.graph import GraphOutcome, GraphReader, empty_graph, select_by_code, select_facts
-from kos_search.jobs import (DEFAULT_SETTLED_COST, REFUSAL, SESSION_HEADER_FORM, USAGE_PATH_FORM, CloudJob, Job, Outcome, Secret, Timing,
-                             _strings, format_number, rotated_routing)
+from kos_search.jobs import (DEFAULT_SETTLED_COST, REFUSAL, SESSION_HEADER_FORM, USAGE_PATH_FORM, CloudJob, Consent, Job, Outcome, Secret, Timing,
+                             _strings, as_consent, format_number, listed_digests, rotated_routing, source_digest)
 from kos_search.normal import check_form
 from kos_search.rank import TEXT_CHARS, Malformed, check_request, log_entry
 from kos_search.spend import Ledger, today
@@ -189,6 +189,11 @@ class AnswerSpec:
     transcripts: bool
     cap_answer: float
     cap_day: float
+    listed: frozenset = frozenset()     # the recordings a rule names for this recipient and model (SPEC-327 B5)
+
+    @property
+    def consent(self) -> Consent:
+        return Consent(self.transcripts, self.listed)
 
 
 def parse_answer_job(data) -> tuple[str, AnswerSpec | str | None]:
@@ -218,6 +223,9 @@ def parse_answer_job(data) -> tuple[str, AnswerSpec | str | None]:
         caps.append(float(value))
     if not isinstance(data.get("transcripts"), bool):
         return "malformed_job", None
+    listed = listed_digests(data)
+    if listed is None or (listed and strings["locality"] != "local"):      # a cloud answer needs a rule for all sources
+        return "malformed_job", None
     # The provider's three keys (SPEC-091 Amendment 2, B1): outside SPEC-064's forms the job is malformed and no call is made. A key a
     # older answer lacks is the default (`usage.cost`, no session header, no allowance).
     header, settled, drawn = data.get("session_header"), data.get("settled_cost", DEFAULT_SETTLED_COST), data.get("drawn_allowance")
@@ -240,7 +248,7 @@ def parse_answer_job(data) -> tuple[str, AnswerSpec | str | None]:
         return "malformed_job", None
     job = Job(strings["provider"], "chat-completions", base.rstrip("/"), strings["model"], None, request.get("provider"),
               strings["locality"], None, dict(request), header, settled, drawn)
-    return "configured", AnswerSpec(job, data["transcripts"], caps[0], caps[1])
+    return "configured", AnswerSpec(job, data["transcripts"], caps[0], caps[1], listed)
 
 
 class _Refusal(ValueError):
@@ -388,17 +396,18 @@ def shown_limit(statements: list[dict]) -> int:
     return count
 
 
-def passages_of(result: dict, transcripts: bool) -> tuple[list[dict], int]:
+def passages_of(result: dict, transcripts) -> tuple[list[dict], int]:
     """The first 8 units of a search answer by `rank`, speech units and every unit of a note of kind `media` (a recording described
     by the Harness holds its transcript in `fragment` units) skipped unless transcripts may go; and how many were skipped on the
     way. `media` is the graph side's own test for a recording (`kind = 'media'`)."""
     flat = [(note, unit) for note in result["notes"] for unit in note["units"]]
     flat.sort(key=lambda pair: pair[1]["rank"])
+    consent = as_consent(transcripts)
     chosen, withheld = [], 0
     for note, unit in flat:
         if len(chosen) == MAX_PASSAGES:
             break
-        if (is_speech(unit) or note.get("kind") == "media") and not transcripts:
+        if (is_speech(unit) or note.get("kind") == "media") and not consent.goes(source_digest(note["contentId"])):
             withheld += 1
             continue
         passage = {"n": len(chosen) + 1, "cited": False, "contentId": note["contentId"],
@@ -634,6 +643,14 @@ def cue_form(text: str) -> str:
     return unicodedata.normalize("NFC", text).casefold().replace("ё", "е")
 
 
+def _number_marks(text, cites, forms, lines, skip):
+    """(number_missing, years_apart) of a statement against its cited passages: the digit runs of B1.4 and the years that no cited line
+    (text line or context line) puts beside their day (SPEC-330, point 2)."""
+    cited = [line for c in cites for line in (*lines[c], *forms[c][1].splitlines())]
+    apart = claim_evidence.years_apart(text, cited, skip)
+    return claim_evidence.number_missing(text, [part for c in cites for part in forms[c]], skip), apart
+
+
 def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = None, meaning=None, evidence=None, diagnostics=None) -> dict:
     """The model's answer against the passages sent: the shown statements, `missing`, the counts by reason, and the state.
 
@@ -723,10 +740,11 @@ def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = N
         if writer:
             writer.event("ANSWER_CHECKPOINT", ordinal, check_step="number")
         skip = {str(year["year"]) for year in years}
-        if claim_evidence.number_missing(text, [part for c in cites for part in forms[c]], skip):
+        missing_number, apart = _number_marks(text, cites, forms, lines, skip)
+        if missing_number or apart:
             marks.append("number_not_in_cited")
         if marks and writer:
-            writer.event("ANSWER_MARKED", ordinal, importance=7, marks=",".join(marks))
+            writer.event("ANSWER_MARKED", ordinal, importance=7, marks=",".join(marks), years_apart=apart)
         item = {"text": text, "cites": cites, "facts": listed, "kinds": list(statement.get("kinds", [])), "marks": marks,
                 "_ordinal": ordinal}
         if years:
@@ -771,6 +789,16 @@ def check(parsed: dict, passages: list[dict], query: str, facts: dict | None = N
             failures.update({n: ("meaning", "meaning") for n in {i["_ordinal"] for i in to_check} - {i["_ordinal"] for i in checked}})
             removed["meaning"] = before - len(checked)
         kept = checked if to_check else kept
+        if to_check:
+            # The mark follows the final citations, for numbers and years alike: it can appear or go (SPEC-330, point 2).
+            for item in kept:
+                skip = {str(year["year"]) for year in item.get("yearQualifiers", [])}
+                missing_number, apart = _number_marks(item["text"], item["cites"], forms, lines, skip)
+                marked = "number_not_in_cited" in item["marks"]
+                if marked != bool(missing_number or apart):
+                    item["marks"] = [m for m in item["marks"] if m != "number_not_in_cited"] + ([] if marked else ["number_not_in_cited"])
+                    if writer:
+                        writer.event("ANSWER_MARKED", item["_ordinal"], importance=7, marks=",".join(item["marks"]), years_apart=apart)
         if need_missing:
             verdict = summary.get("missingVerdict")
             if unavailable:
@@ -956,6 +984,8 @@ class Answerer:
         self.kind, self.value = kind, value                  # the description's parse; `value` an AnswerSpec when configured
         self.job = job
         self.timing = timing or (job.timing if job else Timing())
+        if kind == "configured" and value.job.locality == "local":
+            self.timing = self.timing.localized()        # SPEC-327 B0: a model on this Mac gets the longer answer and check times
         self.cache = cache or SearchCache()
         self.graph = graph or GraphReader(None)
         self.ledger = Ledger(directory) if kind == "configured" else None
@@ -1001,7 +1031,7 @@ class Answerer:
 
     def start(self) -> None:
         fields: dict = {"answer": self.kind, "reason": "-", "provider": "-", "model": "-", "locality": "-", "answer_key": "none",
-                        "transcripts": False, "cap_answer": "-", "cap_day": "-"}
+                        "transcripts": False, "transcripts_listed": 0, "cap_answer": "-", "cap_day": "-"}
         if self.kind == "refused":
             fields["reason"] = self.value if REFUSAL.fullmatch(str(self.value)) else "malformed_job"
         if self.kind == "configured":
@@ -1010,6 +1040,7 @@ class Answerer:
             keyless = spec.job.locality == "local" and self.job.key is not None and not self.job.key.reveal()
             fields.update(provider=spec.job.provider, model=spec.job.model, locality=spec.job.locality,
                           answer_key=_key_word(self.job.key_reason, self.job.key, keyless), transcripts=spec.transcripts,
+                          transcripts_listed=len(spec.listed),
                           cap_answer=format_number(spec.cap_answer), cap_day=format_number(spec.cap_day))
             if self.job.key is None and self.job.key_reason:
                 fields["reason"] = self.job.key_reason
@@ -1092,7 +1123,7 @@ class Answerer:
             else:
                 searched, search_id = search(request, operation_id), operation_id
                 self.cache.put(operation_id, request, searched)
-            chosen, withheld = passages_of(searched, spec.transcripts)
+            chosen, withheld = passages_of(searched, spec.consent)
             passages, over_budget = budget(chosen, reader)
             trace.selection(operation_id, search_id, reused is not None, searched["notes"], chosen, passages, MAX_PASSAGES)
             withheld += over_budget
@@ -1146,7 +1177,7 @@ class Answerer:
         graph = None
         if run.graph_on:
             # The graph is read only now, with the answer's call about to be sent (SPEC-105, "Where in the answer the graph is read").
-            read = self.graph.read(run.operation_id, request["query"], passages, reader, request, spec.transcripts)
+            read = self.graph.read(run.operation_id, request["query"], passages, reader, request, spec.consent)
             if read.done:
                 graph = read.outcome
             else:

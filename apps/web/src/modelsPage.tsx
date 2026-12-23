@@ -67,6 +67,11 @@ export function ModelsPage(): JSX.Element {
     running = undefined
     setShown(outcome.kind === "answer" ? { kind: "answer", answer: outcome.answer } : { kind: "silent" })
   }
+  /** Reads the answer again without the loading state, so that the Operations panel below keeps its note after a press. */
+  const reread = async () => {
+    const outcome = await fetchModels(new AbortController().signal)
+    if (outcome.kind === "answer") setShown({ kind: "answer", answer: outcome.answer })
+  }
   onMount(() => void load())
   onCleanup(() => running?.abort())
 
@@ -89,7 +94,7 @@ export function ModelsPage(): JSX.Element {
         <Match when={shown().kind === "answer" && (shown() as Extract<Shown, { kind: "answer" }>)}>
           {(done) => <>
             <Show when={readHealth(done().answer)} fallback={<p class="kos-hint">Workspace health unavailable for this read.</p>}>
-              {(health) => <><HealthPanel health={health()} /><OperationsPanel /></>}
+              {(health) => <><HealthPanel health={health()} /><OperationsPanel changed={reread} /></>}
             </Show>
             <Answer answer={done().answer} />
           </>}

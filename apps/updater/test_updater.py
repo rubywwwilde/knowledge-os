@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,8 @@ import updater
 from updater import Config, Platform, Refused, run_update
 
 HERE = Path(__file__).parent
+TEST_LOG = os.path.join(tempfile.mkdtemp(prefix="kwiz-test-log-"), "updater.log")
+os.environ["KWIZ_UPDATER_LOG"] = TEST_LOG   # never the user's own updater log
 
 
 def git(repo: Path, *args: str) -> str:
@@ -180,6 +183,19 @@ class Refusals(Base):
         self.assertEqual(caught.exception.reason, "prerequisite_missing")
         self.assertUntouched()
 
+    def test_the_same_package_is_refused_once_it_is_installed_and_accepted_after_a_failure_or_the_way_back(self):
+        pkg = self.package()
+        self.platform.check_ok = False
+        self.assertEqual(run_update(pkg, self.config, self.platform, "u1"), "rolled_back")
+        self.platform.check_ok = True
+        self.assertEqual(run_update(pkg, self.config, self.platform, "u2"), "done")          # accepted again after the failure
+        calls = list(self.platform.calls)
+        with self.assertRaises(Refused) as caught:
+            run_update(pkg, self.config, self.platform, "u3")
+        self.assertEqual((caught.exception.reason, self.head(), self.platform.calls), ("already_installed", self.second, calls))
+        git(self.clone, "checkout", "-q", "--detach", self.first)                            # the way back by hand
+        self.assertEqual(run_update(pkg, self.config, self.platform, "u4"), "done")
+
     def test_unreachable_download_and_too_little_space(self):
         pkg = self.package(downloads=["https://mirror.example.com/image|100|09ecb6ebc8bcefc733f6f2ec44f791abeed6a99edf0cc31519637898aebd52d8"], space_bytes=50)
         self.platform.reachable_urls = False
@@ -280,7 +296,7 @@ class Applying(Base):
         self.platform.restore_ok = False
         self.assertEqual(run_update(pkg, self.config, self.platform, "u6"), "rollback_failed")
         self.assertIn("ROLLBACK_FAILED", self.blocks())
-        self.assertFalse((self.state / "update-incomplete").exists())
+        self.assertTrue((self.state / "update-incomplete").exists())   # a failed rollback keeps the marker: no server on half-returned data (D6)
 
 
 class Interrupted(Base):
@@ -392,6 +408,44 @@ class LaunchConfig(Base):
         self.assertFalse(updater.install_launcher(self.config, platform, "y"))  # later packages do not touch it
 
 
+    def test_a_fresh_install_shows_the_commit_of_its_code_from_the_first_start(self):
+        plist = Path(self.tmp.name) / "agent.plist"
+        plist.write_text(PLIST)
+        self.config.plist = plist
+        shown = []
+
+        class Loaded(Fake):
+            def agent_arguments(inner): return ["python3", str(self.state / "launcher.py")]
+            def bootstrap(inner): shown.append(launcher.generation_environment(self.state).get("KWIZ_RELEASE_COMMIT"))
+        updater.install_launcher(self.config, Loaded(self.clone), "setup", confirmed=True)
+        self.assertEqual(shown, [self.first])
+        self.assertFalse((self.state / "release.json").exists())
+
+    def test_after_an_update_by_git_the_release_is_the_commit_in_the_clone_and_release_json_stays(self):
+        (self.state / "launcher-config.json").write_text(json.dumps({"clone": str(self.clone), "plist": None}))
+        written = json.dumps({"commit": self.first, "manifest_digest": "d" * 64})
+        (self.state / "release.json").write_text(written)
+        self.assertEqual(launcher.generation_environment(self.state)["KWIZ_RELEASE_MANIFEST_DIGEST"], "d" * 64)
+        git(self.clone, "checkout", "-q", "--detach", self.second)
+        env = launcher.generation_environment(self.state)
+        self.assertEqual((env["KWIZ_RELEASE_COMMIT"], "KWIZ_RELEASE_MANIFEST_DIGEST" in env), (self.second, False))
+        self.assertEqual((self.state / "release.json").read_text(), written)
+
+
+class Guides(unittest.TestCase):
+    def test_every_setting_the_guides_name_stands_in_the_code(self):
+        root, form = HERE.parents[1], re.compile(r"\b(?:KOS|KWIZ|MEMORY_OS)_[A-Z0-9_]*[A-Z0-9]\b")
+        named = {name for guide in ("install", "operations", "deployment") for name in form.findall((root / "docs" / (guide + ".md")).read_text())}
+        self.assertGreater(len(named), 20)
+        found = set()
+        for folder, names, files in os.walk(root / "apps"):
+            names[:] = [n for n in names if n not in ("node_modules", "dist", "tests", "e2e", "__pycache__") and not n.startswith(".")]
+            for name in files:
+                if name.endswith((".py", ".ts", ".tsx", ".mjs", ".js", ".sh", ".command")) and not name.startswith("test_") and ".test." not in name:
+                    found |= named & set(form.findall((Path(folder) / name).read_text(errors="replace")))
+        self.assertEqual(sorted(named - found), [])
+
+
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -399,7 +453,7 @@ class LauncherTests(unittest.TestCase):
         os.environ["KWIZ_UPDATER_LOG"] = str(self.state / "updater.log")
 
     def tearDown(self):
-        os.environ.pop("KWIZ_UPDATER_LOG", None)
+        os.environ["KWIZ_UPDATER_LOG"] = TEST_LOG
         self.tmp.cleanup()
 
     def run_launcher(self, *command: str, bound=3):
@@ -589,7 +643,7 @@ class PlistFidelity(unittest.TestCase):
         self.plist = self.tmp / "agent.plist"
         import plistlib
         self.plist.write_bytes(plistlib.dumps({"Label": "org.example.temp-label", "WorkingDirectory": str(self.tmp / "app"),
-                                               "EnvironmentVariables": {"MARK": "plist", "PORT": str(self.port)},
+                                               "EnvironmentVariables": {"MARK": "plist", "PORT": str(self.port), "KWIZ_UPDATER_LOG": TEST_LOG},
                                                "ProgramArguments": [sys.executable, "server.py"]}))
         self.state = self.tmp / "state"
         self.state.mkdir()
@@ -713,7 +767,7 @@ class BoundDirectory(Base):
         with mock.patch.object(updater.MacPlatform, "notify"), contextlib.redirect_stdout(out):
             code = updater.main(["update", "--clone", str(self.clone), "--state", str(self.state), "--package", str(package), "--no-reload"])
         self.assertEqual(code, 5)
-        self.assertIn("refused: update_incomplete", out.getvalue())
+        self.assertIn("(update_incomplete)", out.getvalue())
         self.assertIn("next_step", out.getvalue())
         self.assertEqual(self.head(), self.first)            # nothing was fetched or checked out
 
@@ -970,7 +1024,7 @@ class OneAtATime(unittest.TestCase):
         os.environ["KWIZ_UPDATER_LOG"] = str(self.state / "updater.log")
 
     def tearDown(self):
-        os.environ.pop("KWIZ_UPDATER_LOG", None)
+        os.environ["KWIZ_UPDATER_LOG"] = TEST_LOG
         self.tmp.cleanup()
 
     def test_a_second_run_cannot_take_the_lock_and_the_lock_goes_with_its_process(self):

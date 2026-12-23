@@ -136,6 +136,14 @@ export const startFakeChild = async (maxNoteRequestBytes?: number): Promise<Fake
         }
         if (`sha256:${sha(body.markdown)}` !== body.note_content_id) return send(response, 409, { error: "note_digest_mismatch" })
         const before = notes.get(contentId)
+        // As the real module: a lower number is `stale` and changes nothing; an equal number with another text is a conflict.
+        const oldSeq = before?.publication?.seq
+        if (body.publication !== undefined && oldSeq !== undefined && body.publication.publisher_id === before!.publication!.publisher_id) {
+          if (body.publication.seq === oldSeq && before!.noteContentId !== body.note_content_id) return send(response, 409, { error: "publication_conflict" })
+          if (body.publication.seq < oldSeq) {
+            return send(response, 200, { outcome: "unchanged", replaced: false, reader: "fallback", reader_refusal: null, units: 1, cards: 0, publication_outcome: "stale" })
+          }
+        }
         const outcome = before === undefined || before.noteContentId !== body.note_content_id
           ? "indexed"
           : before.epoch === body.epoch ? "unchanged" : "epoch_updated"

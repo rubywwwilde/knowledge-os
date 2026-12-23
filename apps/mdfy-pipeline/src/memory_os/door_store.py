@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid7
 
 
+from . import later_reading
 from .door_checkpoints import Checkpoints
 from .fragment_metadata import FragmentMetadata, prepare_accepted_harness_description
 from .routes import PROMOTABLE
@@ -164,6 +165,8 @@ class DoorStore:
                 self._migrate_to_10()
             self.publisher_id = self.db.execute("SELECT publisher_id FROM publication_stream WHERE id = 1").fetchone()[0]
             self._status_indexes()
+            self.skipped = self._skipped()
+            self.unread = later_reading.load(self.db)   # SPEC-327 B2: the files with unread pictures, kept in the same way
             if migrating:
                 self.migrated = True
                 _trace(9, "migrate", "MIGRATION_FINISHED", operation, to_version=SCHEMA_VERSION, items=items,
@@ -271,7 +274,8 @@ class DoorStore:
     def _status_indexes(self) -> None:
         with self.db:
             # Covering partial indexes: what is due and what failed is read without touching the rows, whose
-            # bodies sit in the middle of them. Created in place, without a schema version change.
+            # bodies sit in the middle of them. Created in place, without a schema version change. The backup and the check
+            # after an update know a store by its whole shape, indexes included (KwizBackup.py): a new one here is a new shape.
             self.db.execute("CREATE INDEX IF NOT EXISTS attempts_released ON attempts(released)")
             self.db.execute("CREATE INDEX IF NOT EXISTS due_convert ON items(receipt, item_id, sha256) "
                             "WHERE convert = 'waiting'")
@@ -280,6 +284,45 @@ class DoorStore:
             self.db.execute("CREATE INDEX IF NOT EXISTS failed_convert ON items(item_id) "
                             "WHERE convert IN ('failed', 'unsupported')")
             self.db.execute("CREATE INDEX IF NOT EXISTS failed_describe ON items(item_id) WHERE describe = 'failed'")
+
+    # ---- the skipped steps, kept in memory (SPEC-324, Amendment 1, C3) ----------------------------------------------------------
+
+    # `(item, step) -> (epoch, reason, check, daemon, at)`. Read once when the store opens; each method that changes an item refreshes
+    # that item's entries after its transaction has committed, never inside it. A query at each status read would touch the rows.
+    _SKIPPED_STEPS = (("convert", "convert", "reason", "stage_at", "skipped"),
+                      ("describe", "describe", "describe_reason", "describe_at", "description_skipped"))
+
+    def _skipped(self, item_id: str | None = None) -> dict[tuple[str, str], tuple]:
+        found: dict[tuple[str, str], tuple] = {}
+        marks = "" if item_id is None else " AND item_id = ?"
+        params = () if item_id is None else (item_id,)
+        for step, column, reason, at, change in self._SKIPPED_STEPS:
+            for row in self.db.execute(f"SELECT item_id, epoch, {reason}, {at} FROM items WHERE {column} = 'skipped'{marks}", params).fetchall():
+                found[(row[0], step)] = (row[1], row[2], None, None, row[3])
+            events = self.db.execute(
+                "SELECT e.item_id, e.fields FROM events e WHERE e.change = ?" + marks.replace("item_id", "e.item_id") +
+                " AND e.seq = (SELECT MAX(x.seq) FROM events x WHERE x.item_id = e.item_id AND x.change = e.change)",
+                (change, *params)).fetchall()
+            for event in events:
+                key = (event[0], step)
+                if key in found:
+                    fields = json.loads(event[1])
+                    if fields.get("epoch") == found[key][0]:
+                        found[key] = (*found[key][:2], fields.get("check"), fields.get("daemon"), found[key][4])
+        return found
+
+    def _refresh_skipped(self, item_id: str) -> None:
+        for key in [key for key in self.skipped if key[0] == item_id]:
+            del self.skipped[key]
+        self.skipped.update(self._skipped(item_id))
+        self.unread.pop(item_id, None)
+        self.unread.update(later_reading.load(self.db, item_id))
+
+    def recoverable_descriptions(self) -> list[str]:
+        """C5: the items whose description ended `skipped / model_not_configured` in the current epoch with the check `image_missing`
+        and without the mark that the daemon answered: c3cb007 stored a stopped daemon so."""
+        return [item for (item, step), (_epoch, reason, check, daemon, _at) in self.skipped.items()
+                if step == "describe" and reason == "model_not_configured" and check == "image_missing" and daemon != "answered"]
 
     def close(self) -> None:
         self.db.close()
@@ -316,12 +359,12 @@ class DoorStore:
         return self.db.execute("SELECT COUNT(*) FROM items").fetchone()[0]
 
     def due_rows(self) -> list[tuple[int, str, str, str]]:
-        """What the worker will take, in receipt order: (receipt, item_id, sha256, convert), read from indexes."""
-        found = {row[1]: tuple(row) for row in self.db.execute(
-            "SELECT receipt, item_id, sha256, 'waiting' FROM items WHERE convert = 'waiting'")}
-        for row in self.db.execute("SELECT receipt, item_id, sha256, convert FROM items WHERE describe = 'waiting'"):
-            found.setdefault(row[1], tuple(row))
-        return sorted(found.values())
+        """What the worker will take, in the order `due()` takes it: the conversions first, the descriptions after (SPEC-327 B3), each with
+        the fewest starts in the epoch's step first, then the oldest receipt: (receipt, item_id, sha256, convert)."""
+        rows = self.db.execute(
+            f"SELECT i.receipt, i.item_id, i.sha256, i.convert, ({self._STARTS}) AS starts FROM items i "
+            "WHERE i.convert = 'waiting' OR i.describe = 'waiting' ORDER BY i.convert != 'waiting', starts, i.receipt").fetchall()
+        return [tuple(row)[:4] for row in rows]
 
     def failed_ids(self) -> set[str]:
         rows = self.db.execute("SELECT item_id FROM items WHERE convert IN ('failed', 'unsupported')").fetchall()
@@ -392,18 +435,69 @@ class DoorStore:
     def waiting_media(self) -> dict[str, int]:
         return dict(self.db.execute("SELECT item_id, epoch FROM items WHERE convert = 'waiting' AND kind = 'media'"))
 
-    def due(self, *, hold_media: bool = False, skip: frozenset[str] = frozenset()) -> sqlite3.Row | None:
-        eligible = " AND NOT (convert = 'waiting' AND kind = 'media')" if hold_media else ""
+    # The starts of the current epoch's step that count against the unit or were released for an outage (SPEC-324, Amendment 1, C1, rule 6).
+    _STARTS = ("SELECT COUNT(*) FROM attempts a WHERE a.item_id = i.item_id AND a.epoch = i.epoch AND a.released IN (0, 2) "
+               "AND a.step = CASE WHEN i.convert = 'waiting' THEN 'convert' ELSE 'describe' END")
+
+    def due(self, *, hold_media: bool = False, hold_describe: bool = False,
+            skip: frozenset[str] = frozenset()) -> sqlite3.Row | None:
+        """The unit to start: the one with the fewest starts in its epoch and step, then the oldest, so that a unit that failed never
+        blocks the ones behind it. `hold_describe` leaves out every description by a condition on the step (a dependency they need is
+        down), whatever their number; `skip` holds single items (a scheduled retry, a Docling conversion) and is passed as one JSON
+        value, never as one variable each."""
+        where = "(i.convert = 'waiting' OR i.describe = 'waiting')"
+        params: list = []
+        if hold_media:
+            where += " AND NOT (i.convert = 'waiting' AND i.kind = 'media')"
+        if hold_describe:
+            where += " AND i.convert = 'waiting'"
         if skip:
-            # SPEC-324: items whose retry is scheduled for later, or that wait on a dependency, are not due now.
-            marks = ",".join("?" * len(skip))
-            return self.db.execute(
-                f"SELECT * FROM items WHERE {DUE}{eligible} AND item_id NOT IN ({marks}) ORDER BY receipt LIMIT 1",
-                tuple(skip),
-            ).fetchone()
-        return self.db.execute(
-            f"SELECT * FROM items WHERE {DUE}{eligible} ORDER BY receipt LIMIT 1",
-        ).fetchone()
+            where += " AND i.item_id NOT IN (SELECT value FROM json_each(?))"
+            params.append(json.dumps(sorted(skip)))
+        # SPEC-327 B3: by kind of work first. A waiting conversion is taken before any description, so a new file waits at most for the
+        # one description now running; inside a kind, the fewest starts and then the oldest, as before.
+        for kind in (" AND i.convert = 'waiting'", " AND i.convert != 'waiting'"):
+            fresh = self.db.execute(
+                f"SELECT i.* FROM items i WHERE {where}{kind} AND NOT EXISTS ({self._STARTS.replace('COUNT(*)', '1')}) "
+                "ORDER BY i.receipt LIMIT 1", params).fetchone()
+            if fresh is not None and kind.endswith("= 'waiting'"):
+                return fresh
+            found = self.db.execute(
+                f"SELECT i.*, ({self._STARTS}) AS starts FROM items i WHERE {where}{kind} ORDER BY starts, i.receipt LIMIT 1",
+                params).fetchone()
+            if found is not None:
+                return fresh if fresh is not None else found
+        return None
+
+    def step_waiting(self, step: str) -> bool:
+        """Whether any unit of this step is due (a description is due only when its conversion is not)."""
+        if step == "describe":
+            return self.db.execute("SELECT 1 FROM items WHERE describe = 'waiting' AND convert != 'waiting' LIMIT 1").fetchone() is not None
+        return self.db.execute("SELECT 1 FROM items WHERE convert = 'waiting' LIMIT 1").fetchone() is not None
+
+    def descriptions_waiting(self) -> list[tuple[str, int]]:
+        """`(item, epoch)` of every description that is due."""
+        return [(row[0], row[1]) for row in self.db.execute(
+            "SELECT item_id, epoch FROM items WHERE describe = 'waiting' AND convert != 'waiting'")]
+
+    def step_state(self, item_id: str) -> tuple[int, str, str | None] | None:
+        """`(epoch, convert, describe)` of an item without its bodies."""
+        row = self.db.execute("SELECT epoch, convert, describe FROM items WHERE item_id = ?", (item_id,)).fetchone()
+        return None if row is None else (row[0], row[1], row[2])
+
+    def hold_start(self, step: str, item: sqlite3.Row, unit: str, dependency: str | None = None) -> bool:
+        """The unit's start ended because a dependency went down. The first such start of the epoch's step is released (stored as
+        `released = 2`, apart from the `1` of a requested stop) and costs the unit nothing; every later one stays counted. True when
+        this start stays counted. A dependency of a unit's own (Docling's) is recorded with the release, in the same transaction, as a
+        hidden event that names it: a restart reads it and holds the unit before any start (Amendment 1, C1)."""
+        with self.db:
+            if dependency is not None:
+                self._event(item["item_id"], "dependency_held", timestamp(), epoch=item["epoch"], step=step, dependency=dependency)
+            first = self.db.execute("SELECT 1 FROM attempts WHERE item_id = ? AND epoch = ? AND step = ? AND released = 2 LIMIT 1",
+                                    (item["item_id"], item["epoch"], step)).fetchone() is None
+            if first:
+                self.db.execute("UPDATE attempts SET released = 2 WHERE unit = ? AND released = 0", (unit,))
+            return not first
 
     def schedule_retry(self, item: sqlite3.Row, step: str, reason: str, due_at: str, used: int) -> int:
         """Record that a reversible failure re-queues the unit in the same epoch at `due_at` (SPEC-324, B2). The event kind
@@ -417,7 +511,24 @@ class DoorStore:
         rows = self.db.execute(
             """SELECT e.item_id, e.fields FROM events e JOIN items i ON i.item_id = e.item_id
                WHERE e.change = 'retry_scheduled'
-                 AND e.seq = (SELECT MAX(x.seq) FROM events x WHERE x.item_id = e.item_id)
+                 AND e.seq = (SELECT MAX(x.seq) FROM events x WHERE x.item_id = e.item_id
+                                AND x.change NOT IN ('pages_reading_started', 'pages_reading_ended'))
+                 AND (i.convert = 'waiting' OR i.describe = 'waiting')""").fetchall()
+        found = {}
+        for row in rows:
+            fields = json.loads(row["fields"])
+            item = self.item(row["item_id"])
+            if item is not None and fields.get("epoch") == item["epoch"]:
+                found[row["item_id"]] = fields
+        return found
+
+    def held_dependencies(self) -> dict[str, dict]:
+        """Waiting items whose latest event is a hold on a dependency of their own, in their current epoch: what a restart holds again."""
+        rows = self.db.execute(
+            """SELECT e.item_id, e.fields FROM events e JOIN items i ON i.item_id = e.item_id
+               WHERE e.change = 'dependency_held'
+                 AND e.seq = (SELECT MAX(x.seq) FROM events x WHERE x.item_id = e.item_id
+                                AND x.change NOT IN ('pages_reading_started', 'pages_reading_ended'))
                  AND (i.convert = 'waiting' OR i.describe = 'waiting')""").fetchall()
         found = {}
         for row in rows:
@@ -451,7 +562,14 @@ class DoorStore:
                     )
                 event = self._event(existing["item_id"], "submitted_again", at)
                 self._keep_names(existing["item_id"], names)
-                return "seen_again", existing["item_id"], epoch, event
+                answer = "seen_again", existing["item_id"], epoch, event
+            else:
+                answer = None
+        if answer is not None:
+            # A repeated submission can promote an `unknown` file and start it again: its skipped steps are gone (after the commit).
+            self._refresh_skipped(answer[1])
+            return answer
+        with self.db:
             item_id = str(uuid7())
             self.db.execute(
                 """INSERT INTO items(item_id, sha256, source, received_at, kind, receipt, stage_at)
@@ -467,7 +585,8 @@ class DoorStore:
         with self.db:
             epoch = self._restart(item_id, timestamp())
             self._keep_names(item_id, names)
-            return epoch
+        self._refresh_skipped(item_id)
+        return epoch
 
     def _restart(self, item_id: str, at: str) -> int:
         epoch = self._event(item_id, "restarted", at)
@@ -548,6 +667,7 @@ class DoorStore:
             self._event(item_id, "step_started", at, epoch=epoch, unit=unit, step="convert")
             self._finished_events({"item_id": item_id, "epoch": epoch}, unit, "convert", "converted", "done",
                                   None, "reused", note, int((monotonic() - started) * 1000), at)
+        self._refresh_skipped(item_id)
         return {"epoch": epoch, "unit": unit, "base_sha256": provenance["note_sha256"],
                 "note_sha256": before["sha256"], "base_epoch": base_epoch}
 
@@ -646,10 +766,12 @@ class DoorStore:
             )
             if changed.rowcount != 1:
                 raise RuntimeError("conversion epoch is no longer due")
-            return self._finished_events(
+            seq = self._finished_events(
                 item, unit, "convert", "converted" if outcome == "done" else outcome,
                 outcome, reason, route, note, duration, at, fragment_metadata=fragment_metadata, check=check,
             )
+        self._refresh_skipped(item["item_id"])
+        return seq
 
     def finish_description(self, item: sqlite3.Row, unit: str, outcome: str, reason: str | None,
                            model: str | None, note: dict | None, duration: int, *,
@@ -675,9 +797,11 @@ class DoorStore:
                 raise RuntimeError("description epoch is no longer due")
             transition = {"done": "described", "skipped": "description_skipped",
                           "failed": "description_failed"}[outcome]
-            return self._finished_events(item, unit, "describe", transition, outcome,
-                                         reason, None, note, duration, at, fragment_metadata=fragment_metadata,
-                                         check=check)
+            seq = self._finished_events(item, unit, "describe", transition, outcome,
+                                        reason, None, note, duration, at, fragment_metadata=fragment_metadata,
+                                        check=check)
+        self._refresh_skipped(item["item_id"])
+        return seq
 
     def finish_accepted_harness_description(
         self, item: sqlite3.Row, unit: str, markdown: bytes, model: str, duration: int, *,
@@ -707,6 +831,10 @@ class DoorStore:
             fields["reason"] = reason
         if check:
             fields["check"] = check   # the failing sandbox check is kept with the outcome (SPEC-324, B2)
+            if check == "image_missing":
+                # A missing image is only stored after the daemon itself answered (SPEC-324, Amendment 1, C1); the mark tells it from
+                # the units that c3cb007 stored when it read a stopped daemon as a missing image (C5).
+                fields["daemon"] = "answered"
         self._event(item_id, transition, at, epoch=epoch, **fields)
         if note:
             note_fields = {"step": step} if step == "describe" else {}
@@ -771,7 +899,7 @@ class DoorStore:
             params.append(item_id)
         if not include_fragment_metadata or item_id is not None:
             query += " AND change != 'fragment_metadata_written'"
-        query += " AND change != 'retry_scheduled'"
+        query += " AND change NOT IN ('retry_scheduled', 'dependency_held', 'pages_reading_started', 'pages_reading_ended')"
         rows = self.db.execute(query + " ORDER BY seq LIMIT ?", (*params, limit + 1)).fetchall()
         more = len(rows) > limit
         items = [

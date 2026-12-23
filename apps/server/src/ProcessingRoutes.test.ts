@@ -655,7 +655,8 @@ describe("GET /notes/<content ID>", () => {
       const stopped = yield* call(`/notes/${idOf("a")}`)
       assert.strictEqual(stopped.status, 503)
       assert.deepStrictEqual(stopped.json.pipeline, { state: "down", reason })
-      assert.include(String(stopped.json.message), "restart the app")
+      assert.include(String(stopped.json.message), "Resume service")
+      assert.notInclude(String(stopped.json.message), "restart the app")
       assert.notInclude(String(stopped.json.message), "again shortly")
     })))
 

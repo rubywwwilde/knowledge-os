@@ -126,6 +126,74 @@ describe("PipelineQueue hand-off", () => {
     expect(await explicit).toMatchObject({ ok: true, digest: hex(101) })
   })
 
+  it("takes in every file while no description can start, and reports each once after a start of the service (SPEC-327, B2.3)", async () => {
+    const time = new Time()
+    const held = (digest: string): ClientResult => ({ ok: false, waiting: true, digest, epoch: 0, reason: "description_waiting" })
+    const seen = outcomesOf()
+    try {
+      const fake = fakeClient(time, { observation: async (ctx) => held(ctx.digest) })
+      const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+      queue.ready(connect)
+      for (let n = 1; n <= 80; n++) queue.enqueue(registration(n))
+      await time.advance(2_000)
+      expect(fake.submits).toHaveLength(80)
+      queue.enqueue(registration(81))
+      await time.advance(100)
+      expect(fake.submits).toHaveLength(81)
+      expect(blocks("OBSERVATION_HELD")).toHaveLength(81)
+      expect(blocks("OUTCOME")).toHaveLength(0)
+      expect(seen.seen).toEqual([])
+      expect(queue.held(hex(1))).toBeUndefined()
+
+      // The service starts again: a file that still waits is let go again, a finished one is reported, and only once.
+      const all = Array.from({ length: 81 }, (_, n) => registration(n + 1))
+      const state = (n: number) => ({ sha256: hex(n), epoch: 0, kind: "text", item_id: `item-${n}`, final: n !== 81,
+        stages: { convert: { state: "done" }, describe: { state: n === 81 ? "waiting" : "done" } } }) as unknown as Snapshot
+      const next = fakeClient(time, { observation: async (ctx) => ctx.digest === hex(81) ? held(ctx.digest) : ok(ctx.digest) })
+      next.client.lookup = async (ctx) => state(parseInt(ctx.digest, 16))
+      Object.assign(fake.client, next.client)
+      for (let turn = 0; turn < 2; turn++) {
+        queue.exited("child_exited")
+        queue.ready(connect)
+        await queue.reconcile(all, new AbortController().signal)
+        await time.advance(2_000)
+        expect(blocks("OUTCOME")).toHaveLength(80)
+        expect(new Set(blocks("OUTCOME").map((line) => line["digest"])).size).toBe(80)
+        expect(blocks("OBSERVATION_HELD")).toHaveLength(82 + turn)
+      }
+      expect(next.submits).toHaveLength(0)
+    } finally {
+      seen.stop()
+    }
+  })
+
+  it("tells who asked for a restart that its result comes later, and does not count it as reported (SPEC-327, B2.3)", async () => {
+    const time = new Time()
+    const fake = fakeClient(time, {})
+    const held = (digest: string): ClientResult => ({ ok: false, waiting: true, digest, epoch: 7, baseline: 0, reason: "description_waiting" })
+    fake.client.again = async (ctx) => {
+      ctx.markBaseline(0)
+      ctx.acknowledged?.({ baseline: 0, epoch: 7 })
+      return async () => held(ctx.digest)
+    }
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => fake.client })
+    queue.ready(connect)
+    const whole = queue.again(contentOf(1))
+    await time.advance(100)
+    expect(await whole).toEqual(held(hex(1)))
+    const alone = queue.reprocess(contentOf(2), "describe")
+    await time.advance(100)
+    expect(await alone).toEqual({ ok: true, baseline: 0, epoch: 7 })
+    expect(queue.askedAgain(hex(2))).toBe(false)
+    expect(blocks("OUTCOME")).toHaveLength(0)
+    expect(blocks("OBSERVATION_HELD")).toHaveLength(2)
+    fake.client.lookup = async (ctx) => ({ sha256: ctx.digest, epoch: 7, kind: "text", item_id: "item", final: true,
+      stages: { convert: { state: "done" }, describe: { state: "done" } } }) as unknown as Snapshot
+    await queue.reconcile([registration(1)], new AbortController().signal)
+    await time.advance(100)
+    expect(blocks("OUTCOME")).toMatchObject([{ digest: hex(1), ok: true }])
+  })
+
   it("takes 40 versions in memory at once and submits them with at most 4 in flight, in order", async () => {
     const time = new Time()
     const fake = fakeClient(time, {})

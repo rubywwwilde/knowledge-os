@@ -365,16 +365,24 @@ def stage_frames(source, key, session, trace, reading_end):
     return info, frames, unread, limits
 
 
-def note_unread_pictures(frames, readings, ledger, no_text=()):
+def note_unread_pictures(frames, readings, ledger, no_text=(), local=()):
     """Count a picture that nothing read, as the earlier reader does (SPEC-090): by the reason of its scan, or, for a
-    frame with no text (SPEC-118 part 4), `no_ocr`, whatever the page job said. One call, after the last render."""
+    frame with no text (SPEC-118 part 4), `no_ocr`, whatever the page job said. An outage of the page model comes before both (SPEC-327,
+    B2): nobody has looked at that frame, or its words were read and its visual description was not, and it is read when the model is
+    back. `local` holds the frames whose words the second local reader read. One count per frame, one call, after the last render."""
     from ..not_run import note_not_run
-    refused = {entry["picture"]: entry["outcome"] for entry in ledger if entry["mode"] == "scan"}
+    from ..page_gate import OUTAGE
+    refused = {(entry["picture"], entry["mode"]): entry["outcome"] for entry in ledger}
     for ordinal in frames:
-        if ordinal in no_text:
+        scan, describe = refused.get((ordinal, "scan")), refused.get((ordinal, "describe"))
+        if scan in OUTAGE and ordinal not in local:
+            note_not_run(scan)
+        elif describe in OUTAGE:
+            note_not_run(describe)
+        elif ordinal in no_text:
             note_not_run("no_ocr")
         elif (ordinal, "scan") not in readings and (ordinal, "describe") not in readings:
-            note_not_run(refused.get(ordinal, "no_ocr"))
+            note_not_run(scan or "no_ocr")
 
 
 def read_units(frames, key, roles, session, confirm, trace, reading_end=None):
@@ -786,7 +794,7 @@ def prepare(trial, path, digest, epoch, unit, roles, trace, *, confirm_attempt, 
     # Part 4.3 and 6.6: the count is made once, from the final sections.
     from ..not_run import note_not_run
     if not reserved:   # a note with a reserved marker fails: as before, its pictures are not counted
-        note_unread_pictures(read_frames, readings, ledger, no_text)
+        note_unread_pictures(read_frames, readings, ledger, no_text, local)
     for reason, numbers in limits.group():
         note_not_run(reason, len(numbers))
     reason = None

@@ -19,17 +19,23 @@ const dependencies = [McpSchema.McpRequestContext]
 const OperationsStatus = Tool.make("operations_status", {
   description: "Read this workspace's operations: the release, each service's state (and whether it stopped for a repeating failure), each " +
     "queue group with its failure class, retry time and starts used, the models' versions, free space, the last verified backup, the last cleanup and the " +
-    "update state. A read starts no probe, retry or repair.",
+    "update state. A read starts no probe, retry or repair. A value nobody could read is never shown as an empty or a good one: `unread` lists each part " +
+    "that could not be read as {part, reason} (search, pipeline_groups, update, files; empty when all was read), and the value itself is then `null` or `unknown`. " +
+    "A group's `count` is `null` when it is not known (a graph run that failed, was refused or was stopped by the server): that is not 0. `startsUsed` is `null` for the " +
+    "vectors' group and the graph's, a real count for an index delivery group, and `startsLimit` is a number only for convert and describe.",
   parameters: Tool.EmptyParams, success: Answer
 }).annotateMerge(reads)
 
 const DiagnosticsExport = Tool.make("diagnostics_export", {
-  description: "The retained diagnostics of repeating failures and the current operations status as one JSON text with no names, paths, contents, item identifiers, keys or URLs.",
+  description: "The retained diagnostics of repeating failures and the current operations status as one JSON text with no names, paths, contents, item identifiers, keys or URLs. " +
+    "`unread` lists the parts that could not be read; a `null` count or `unknown` state beside it means not known, not none.",
   parameters: Tool.EmptyParams, success: Answer
 }).annotateMerge(reads)
 
 const UpdateStatusTool = Tool.make("update_status", {
-  description: "The state of the last update and whether one was interrupted. This server has no tool that starts an update or a rollback.",
+  description: "The state of the last update and whether one was interrupted. `state` is `null` with `journalUnreadable: true` (and `unread` naming `update`) when the updater's journal could not be read: not known. " +
+    "`state` `null` with `journalUnreadable: false` is no update yet, even when `unread` names `update` because only `status.json` was damaged. " +
+    "This server has no tool that starts an update or a rollback.",
   parameters: Tool.EmptyParams, success: Answer
 }).annotateMerge(reads)
 
@@ -37,6 +43,8 @@ const Stage = Schema.Literals(["convert", "describe", "index", "graph"])
 const RetryGroup = Tool.make("retry_group", {
   description: "Retry one group of failed work in this workspace. stage is convert, describe, index or graph; reason is a failure code exactly as one group of " +
     "operations_status shows it. convert and describe open a new epoch for each unit (at most 500 per call); graph starts one run through the same checks as the button. " +
+    "The answer's outcome is queued, started, nothing_to_retry or not_read: not_read means the list of files could not be read to its end and nothing was started (units is null; `unread` names files), " +
+    "and nothing_to_retry is said only after every page was read. " +
     "The server asks the PERSON through elicitation and acts only on a yes; a client that cannot be asked gets person_not_asked and nothing changes.",
   parameters: Schema.Struct({
     stage: Stage,

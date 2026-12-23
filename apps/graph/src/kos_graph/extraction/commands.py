@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import signal
@@ -11,7 +12,7 @@ from pathlib import Path
 from kos_graph import log, registry as registry_mod, retype as retype_mod
 from kos_graph.errors import GraphError, InputRefused, LakeError, UsageError
 from kos_graph.extraction import EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, extractor_version, draft as draft_mod, model as model_mod, persist, prompt as prompt_mod
-from kos_graph.extraction import material as material_mod, reference as reference_mod, run as run_mod, source as source_mod
+from kos_graph.extraction import endpoint as endpoint_mod, material as material_mod, reference as reference_mod, run as run_mod, source as source_mod
 from kos_graph.extraction.index import ObjectIndex
 from kos_graph.extraction.note import ReaderRefused, read_note_bytes
 from kos_graph.extraction.registry_view import ModelView
@@ -225,6 +226,18 @@ def _configure(a, environ):
     return model_mod.ModelSource(setup), setup, None, None
 
 
+def _endpoint_down(params, environ, harness, cause) -> str | None:
+    """SPEC-324, Amendment 1, C2: the reason a live local model's endpoint does not answer, or None (it answers, or there is none to ask: a
+    cloud recipient, the Harness route, a checking run, a private offline run). Sends no content and makes no model call."""
+    setup = params.setup
+    if (harness or setup is None or not isinstance(params.source, model_mod.ModelSource) or setup.job.get("locality") != "local"
+            or not setup.base_url or "MEMORY_OS_KWIZ_OFFLINE" in environ):
+        return None
+    reason = endpoint_mod.check(setup.base_url)
+    log.event(9, "model", "MODEL_ENDPOINT_CHECKED", job="extract_graph", cause=cause, outcome="up" if reason is None else "down", reason=reason or "-")
+    return reason
+
+
 def process(run) -> int:
     before = saved_handlers()
     try:
@@ -295,7 +308,8 @@ def _process(run) -> int:
     run.S = session
     client = run.client
     params = run_mod.Params(store=store, index=index, registry=registry, run_id=run.run_id, source=source, setup=setup,
-                            config_refusal=refusal, passes=a.passes, live_source=live, harness=harness_route)
+                            config_refusal=refusal, passes=a.passes, live_source=live, harness=harness_route,
+                            trigger="scheduled" if a.scheduled_local else "cli")
     files = client.list_objects("system:file")      # The selection and file mentions use one snapshot.
     params.lake_files = [(o["id"], o["name"]) for o in files
                          if not o.get("trashed") and isinstance(o.get("id"), str) and isinstance(o.get("name"), str)]
@@ -308,9 +322,18 @@ def _process(run) -> int:
         items = _ready_plan(client, plan, params)
     else:
         plan = items = _plan(client, a, params, registry)
+    if params.trigger == "scheduled":
+        for item in plan:
+            item.late = persist.last_scheduled_unavailable(store, item.content_id)
     stopped, refused_in_a_row = None, 0
+    taken: set[int] = set()                    # the planned notes this run has taken (by identity: a content may be asked for twice)
+    down = _endpoint_down(params, environ, harness, "start") if plan else None
+    if down is not None:
+        stopped = {"stopped": "model_endpoint_unavailable", "not_started": _to_take(plan, store, a.again, taken, params)}
+        items = ()
     for n, item in enumerate(items, 1):
         outcome = _one(run, params, item, today, enter_batches, a.again)
+        taken.add(id(item))
         totals["notes"] += 1
         totals[{"handoff": "done"}.get(outcome.result, outcome.result)] += 1
         totals["claims_refused"] += outcome.counts.get("refused", 0) if outcome.result == "handoff" else 0
@@ -325,18 +348,21 @@ def _process(run) -> int:
                 raise outcome.identity_error
         refused_in_a_row = refused_in_a_row + 1 if outcome.reason == "provider_refused" else 0
         if outcome.reason == "scheduled_local_required" and n < len(plan):
-            stopped = {"stopped": outcome.reason, "not_started": len(plan) - n}
+            stopped = {"stopped": outcome.reason, "not_started": _to_take(plan, store, a.again, taken, params)}
             break
         if harness and outcome.reason in harness_mod.INFRASTRUCTURE and n < len(plan):   # SPEC-089: no further note run starts
-            stopped = {"stopped": outcome.reason, "not_started": len(plan) - n}
+            stopped = {"stopped": outcome.reason, "not_started": _to_take(plan, store, a.again, taken, params)}
+            break
+        if outcome.reason == "model_unavailable" and n < len(plan) and _endpoint_down(params, environ, harness, "failure") is not None:
+            stopped = {"stopped": "model_endpoint_unavailable", "not_started": _to_take(plan, store, a.again, taken, params)}
             break
         if outcome.reason == "quota_exhausted":        # no credit: no further note run starts (SPEC-074 Amendment 3)
-            stopped = {"stopped": model_mod.stop_reason(outcome.quota), "not_started": len(plan) - n}   # `allowance_exhausted` for a subscription's allowance (SPEC-096 amendment (j), j4)
+            stopped = {"stopped": model_mod.stop_reason(outcome.quota), "not_started": _to_take(plan, store, a.again, taken, params)}   # `allowance_exhausted` for a subscription's allowance (SPEC-096 amendment (j), j4)
             if outcome.quota is not None:
                 model_mod.log_quota(outcome.quota, stopped["not_started"])
             break
         if refused_in_a_row >= model_mod.PROVIDER_REFUSED_AFTER and n < len(plan):   # SPEC-069 amendment 26: two in a row end the command
-            stopped = {"stopped": "provider_refused", "not_started": len(plan) - n}
+            stopped = {"stopped": "provider_refused", "not_started": _to_take(plan, store, a.again, taken, params)}
             model_mod.log_provider_refused(stopped["not_started"], getattr(outcome.refused, "status", 403))
             break
     run.result = {**totals, **(stopped or {}), "cost_usd": round(cost, 6), "cost_unknown": cost_unknown}
@@ -349,7 +375,7 @@ def _process(run) -> int:
         run.result = {**run.result, **inbox_place.command_summary(store, run.run_id)}
     if stopped and stopped["stopped"] in ("quota_exhausted", "allowance_exhausted"):
         return 8
-    if totals["not_done"]:
+    if totals["not_done"] or stopped:
         return 7
     return 1 if totals["claims_refused"] else 0
 
@@ -429,6 +455,7 @@ class Planned:
         self.content_id, self.skip, self.fetched, self.file_id, self.modified = content_id, skip, fetched, file_id, modified
         self.file_name = file_name          # the file's name as the app shows it: the content object's name (SPEC-069 amendment 35)
         self.sort = reference_mod.day_order(None, None, content_id)
+        self.late = False        # SPEC-324, Amendment 1, C2: a scheduled run takes a note whose last scheduled run ended `model_unavailable` last
 
 
 def _plan(client, a, params, registry) -> list:
@@ -465,6 +492,51 @@ def _plan(client, a, params, registry) -> list:
     if a.all:
         plan.sort(key=lambda i: i.sort)
     return plan
+
+
+# What a skipped note says of the work that waits: a note with no text (`no_note`) and a note a scheduled run gave up on
+# (`attempts_exhausted`, a group of its own with its own button) wait for nothing a later run does; a note still being written or
+# enriched (`not_final`, `not_enriched`) and a note whose version changed under the run (`version_changed`) are taken by the next run.
+NOT_WAITING = frozenset({"no_note", "attempts_exhausted"})
+
+
+def _to_take(plan, store, again, taken=frozenset(), params=None) -> int:
+    """The notes of the plan that a run which stopped has not taken, less (SPEC-324, Amendment 1, C2):
+
+    - a ready note the run's own comparison would leave `unchanged`: the same text, extractor version and prompt digest as its latest
+      finished run (`run_mod.same_as_latest`, the function `process_note` uses). The text comes from the plan, the version and digest from the
+      run's settings, read once here. A run asked to extract again leaves nothing out;
+    - a note a scheduled run would skip as `attempts_exhausted` (a manual run takes it, so it counts it);
+    - a note with `no_note`: it waits for the conversion, not for the graph;
+    - a recording no consent rule lets through: every run skips it as `transcripts_not_allowed` (`run_mod.transcript_is_blocked`, built on
+      the functions `process_note` uses).
+
+    A note that is `not_final`, `not_enriched` or `version_changed` is counted whatever text it has, and so is one the run would refuse only
+    after reading it (`reader_not_supported`, `source_content_mismatch`, `note_too_long`). Taken by set, not by position: the run goes by
+    (`late`, `sort`), the plan by the Lake."""
+    version, digest = run_mod.settings_of(params) if params is not None else (None, None)
+    count = 0
+    blocked = 0
+    for item in plan:
+        if id(item) in taken or item.skip in NOT_WAITING:
+            continue
+        fetched = item.fetched
+        # A note a scheduled run gave up on is found by the test the run applies when it takes the note, also for a note it did not reach.
+        if params is not None and not item.skip and fetched is not None and run_mod.scheduled_exhausted(params, item.content_id, fetched.note_content_id):
+            continue
+        data = getattr(fetched, "data", None)
+        # A recording no consent rule lets through is skipped by every run (`transcripts_not_allowed`): it waits for nobody.
+        if params is not None and not item.skip and data is not None and run_mod.transcript_is_blocked(params, item.content_id, data):
+            blocked += 1
+            continue
+        if not again and version is not None and not item.skip and fetched is not None and fetched.note_content_id is not None \
+                and run_mod.same_as_latest(store, item.content_id, fetched.note_content_id, version, digest):
+            continue
+        count += 1
+    if blocked:
+        # One line for the whole count: the consent question was asked to count, no run was made and nothing was sent.
+        log.event(9, "extract", "EGRESS_COUNTED", blocked_recordings=blocked, run="none")
+    return count
 
 
 def _check_stop(params):
@@ -528,7 +600,7 @@ def _read_item(client, params, item, *, revisit=False):
 def _ready_plan(client, plan, params):
     """Two finite groups share one command, including its spend cap and early-stop counters."""
     pending = []
-    for item in sorted(plan, key=lambda entry: entry.sort):
+    for item in sorted(plan, key=lambda entry: (entry.late, entry.sort)):
         _check_stop(params)
         if item.skip == "not_final":
             pending.append(item)
@@ -550,7 +622,7 @@ def _ready_plan(client, plan, params):
             else:
                 _read_item(client, params, item, revisit=True)
             _trace_item(item, "NOTE_REVISITED", "revisit", item.skip or "ready")
-    for item in sorted(pending, key=lambda entry: entry.sort):
+    for item in sorted(pending, key=lambda entry: (entry.late, entry.sort)):
         stop()
         yield item
 
@@ -565,6 +637,8 @@ def _one(run, params, item, today, enter_batches, again):
         _trace_item(item, "NOTE_IDENTITY", stage, "current" if valid else "version_changed", note_run)
         return valid
 
+    if not item.skip and item.fetched is not None and run_mod.scheduled_exhausted(params, item.content_id, item.fetched.note_content_id):
+        item.skip = "attempts_exhausted"       # SPEC-324, Amendment 1, C2
     checked = run.args.all and not again and not run.args.content_id
     if checked and not item.skip and not current("extract"):
         item.skip = "version_changed"

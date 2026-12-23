@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 
+from . import container_runtime
 from .tool_inventory import Correlation, tool_name
 from .harness_broker import (
     CAUSES, GENERATION_LIMIT, MAX_BYTES, MAX_GENERATION_REQUESTS,
@@ -33,11 +34,16 @@ MAX_PROPOSAL_BYTES = 384 * 1024
 # The causes the broker reports that end an attempt as `harness_<reason>` (`harness_attempt_budget` and `harness_attempt_requests` for
 # the first two), kept as one constant so that a test can read them (SPEC-081 amendment 7, part 3).
 BROKER_CAUSES = ("budget", "requests", "model", "hosted_tool", "provider", "upstream", "upstream_stream",
-                 "provider_refused", "provider_allowance", "rate_limited", "key_refused")
+                 "provider_refused", "provider_allowance", "rate_limited", "key_refused", "upstream_silent")
 # What ends an attempt whatever the worker's exit status: the broker's latched refusal (SPEC-099, E4 (b); SPEC-109, K2).
-LATCHED_CAUSES = ("provider_refused", "provider_allowance", "key_refused")
+LATCHED_CAUSES = ("provider_refused", "provider_allowance", "key_refused", "upstream_silent")
 # The broker's causes a later answer of the model outlives: the upstream was briefly unreachable (SPEC-109, K4).
 PASSING_CAUSES = ("upstream", "upstream_stream", "rate_limited")
+# SPEC-327 B0: the bridge in the worker's container and the agent's idle limit wait 15 seconds longer than a local recipient's broker
+# (`harness_broker.LOCAL_WAIT_SECONDS`, 285), so the broker decides first and names the reason. A cloud recipient keeps 45.
+LOCAL_ONLY = "KOS_LOCAL_MODELS_ONLY"
+LOCAL_BRIDGE_SECONDS = 300
+CLOUD_BRIDGE_SECONDS = 45
 MAX_LINE = 768 * 1024
 PILOT_CAP_ENV = "MEMORY_OS_DSH_PILOT_CAP_USD"
 PROFILE_ENV = "MEMORY_OS_DSH_PROFILE"
@@ -735,7 +741,7 @@ class _PilotBudget:
             if reason in ("budget", "content", "hosted_tool", "input", "key", "messages", "model",
                           "path", "provider", "requests", "review_incomplete", "review_shape", "shape",
                           "size", "timeout", "tools", "transport", "upstream", "upstream_stream", "context_length_exceeded",
-                          "provider_refused", "provider_allowance", "rate_limited", "key_refused"):
+                          "provider_refused", "provider_allowance", "rate_limited", "key_refused", "upstream_silent"):
                 permanent = row.get("permanent") is True
                 if reason in LATCHED_CAUSES and permanent and self.latched is None:
                     self.latched = reason
@@ -1206,9 +1212,19 @@ def _verify_sandbox():
         raise SandboxRefused("context_not_local")
     env = {key: value for key, value in os.environ.items() if key != "DOCKER_CONTEXT"}
     env["DOCKER_HOST"] = host
-    status, out = _docker_call(command, ["image", "inspect", IMAGE], env)
-    if status != 0:
-        raise SandboxRefused("image_missing" if out.strip() == b"[]" else "docker_unavailable")
+    def run(args):
+        done = subprocess.run([command, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=SANDBOX_TIMEOUT, env=env)
+        return done.returncode, done.stdout
+
+    # Docker prints `[]` for an image it cannot inspect both when the daemon is out of reach and when the image is absent: the
+    # daemon is asked itself (SPEC-324, Amendment 1, C1).
+    state, out = container_runtime.image_state(run, IMAGE)
+    if state == container_runtime.TIMEOUT:
+        raise SandboxRefused("docker_timeout")
+    if state == container_runtime.UNAVAILABLE:
+        raise SandboxRefused("docker_unavailable")
+    if state == container_runtime.MISSING:
+        raise SandboxRefused("image_missing")
     try:
         image = json.loads(out)[0]
         same = (image["Id"], image["Os"], image["Architecture"]) == (IMAGE, "linux", "arm64")
@@ -1233,6 +1249,23 @@ def sandbox_checked(trace, layer="-"):
             raise
         trace(8, "HARNESS_SANDBOX_CHECKED", outcome="verified", check="-", layer=layer)
         return SANDBOX_ENDPOINT
+
+
+def sandbox_rechecked(trace, layer="-"):
+    """A fresh look at Docker, for the dependency check: the answer is read first and only then replaces the kept endpoint `E`, so
+    that a stale `verified` cannot hide an outage and a reader of `E` (the sweep of leftovers, a running start) never finds it cleared
+    while the look is on its way. A refusal clears it and is not kept."""
+    global SANDBOX_ENDPOINT
+    with SANDBOX_LOCK:
+        try:
+            found = _verify_sandbox()
+        except SandboxRefused as refusal:
+            SANDBOX_ENDPOINT = None
+            trace(8, "HARNESS_SANDBOX_CHECKED", outcome="refused", check=refusal.check, layer=layer)
+            raise
+        SANDBOX_ENDPOINT = found
+        trace(8, "HARNESS_SANDBOX_CHECKED", outcome="verified", check="-", layer=layer)
+        return found
 
 
 def _cleanup(docker, args):
@@ -1314,14 +1347,20 @@ def _hand(sink, source, row):
         pass
 
 
-def _archive(view, boundaries, previous=None, transcript=False, extra=None, long_overlay=False, passes_runtime=False):
+def _waits(text, seconds):
+    """The bridge's or the overlay's text with the wait of `seconds` in place of the cloud's 45."""
+    return text.replace(str(CLOUD_BRIDGE_SECONDS * 1000), str(seconds * 1000)).replace(str(CLOUD_BRIDGE_SECONDS), str(seconds))
+
+
+def _archive(view, boundaries, previous=None, transcript=False, extra=None, long_overlay=False, passes_runtime=False, local=False):
     # SPEC-095, part 2: `boundaries` None leaves out BOUNDARIES.json, `extra` adds named files, and `long_overlay` gives the long
     # overlay without block files or an index.
     # The passes runtime (SPEC-095 amendment of 2026-12-09, part D) has its own overlay and its own export script, whose view
     # attestation bound is the converted note's.
     data = {"SOURCE": view, **({} if boundaries is None else {"BOUNDARIES.json": _json(boundaries)}),
-            "bridge.py": BRIDGE.encode(),
-            "overlay.yml": (PASSES_OVERLAY if passes_runtime else overlay(long_overlay)).encode(),
+            "bridge.py": (_waits(BRIDGE, LOCAL_BRIDGE_SECONDS) if local else BRIDGE).encode(),
+            "overlay.yml": (_waits(PASSES_OVERLAY if passes_runtime else overlay(long_overlay), LOCAL_BRIDGE_SECONDS) if local
+                            else PASSES_OVERLAY if passes_runtime else overlay(long_overlay)).encode(),
             "export.py": PASSES_EXPORT.encode(),
             "observe.mjs": OBSERVER.encode()}
     if previous is not None:
@@ -1452,6 +1491,10 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
     a silent default to OpenRouter. With none of the other optional fields
     the call is today's. `report` then also gets `booked`, what the meter booked for the call (`_PilotBudget.charge()`, the same
     amount the ceiling is charged), and `budget_permanent`, whether the refusal that ended the pass was a permanent `budget` row."""
+    if LOCAL_ONLY in os.environ and (os.environ[LOCAL_ONLY] != "1" or not (recipient or {}).get("free")):
+        # SPEC-327 B1, the second check for a caller that forgot the recipient: with the setting on, no container starts for a recipient
+        # that is not local (a value other than `1` is the loader's refusal, and this check never lets it through).
+        raise RuntimeError("harness_cloud_forbidden")
     limit = GENERATION_LIMIT if limit is None else limit
     if report is not None:
         report.update(booked=0., budget_permanent=False)
@@ -1463,7 +1506,7 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
     socket_name = identity + "-socket"
     wide = long_overlay or passes_runtime    # the long tools
     bundle, sizes = _archive(view, boundaries, previous, transcript is not None, extra, long_overlay,
-                             *((True,) if passes_runtime else ()))
+                             passes_runtime=bool(passes_runtime), local=bool(recipient.get("free")))
     state = _Progress(event, *((max_steps,) if max_steps is not None else ()))
     volumes = []
     # The meter's bounds are the pass's own (B1); a call that gives none is reserved exactly as today.
@@ -1545,6 +1588,8 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
                         receive_broker(row)
                     if broker.done:
                         raise RuntimeError("harness_broker_unavailable")
+                    if budget.latched == "upstream_silent":
+                        break      # SPEC-327 B0: the broker's wait passed without a byte; the agent's own limit is 15 s later and must not be waited for
                     for row in worker.rows():
                         _hand(transcript, "worker", row)
                         state.receive(row)

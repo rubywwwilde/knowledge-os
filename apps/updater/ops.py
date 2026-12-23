@@ -19,9 +19,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOTS = ("data", "blob", "graph")
@@ -47,8 +48,37 @@ def _write_atomic(path: Path, value, mode: int = 0o600) -> None:
 
 def connect_ro(path: Path) -> sqlite3.Connection:
     """A normal read-only open: it reads through the WAL and the shared-memory file, so a store a server has open, or one that a
-    killed server left with a WAL, is read as it is. `immutable=1` would skip the WAL and show a stale file."""
-    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)
+    killed server left with a WAL, is read as it is. `immutable=1` alone would skip the WAL and show a stale file."""
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)
+    try:
+        db.execute("PRAGMA schema_version").fetchone()
+    except sqlite3.OperationalError:
+        # The Python of macOS cannot open a database of a server that has closed it cleanly read-only: its WAL is gone, and with it nothing
+        # is left to read but the file. With a WAL that holds something the failure stands.
+        db.close()
+        wal = path.with_name(path.name + "-wal")
+        if wal.exists() and wal.stat().st_size:
+            raise
+        db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=10)
+    return db
+
+
+def _lsof(*arguments: str) -> subprocess.CompletedProcess:
+    """`lsof` with names as they are: in the plain C locale, which launchd gives, it writes a Cyrillic letter as `\\xd0...`."""
+    env = dict(os.environ, LC_ALL="en_US.UTF-8", PATH=os.environ.get("PATH", "") + ":/usr/sbin:/usr/bin:/bin")
+    return subprocess.run(["lsof", "-nP", *arguments], capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=120, env=env)
+
+
+def _store_copy():
+    """The copy and restore code of an ordinary install, which sits beside this file (SPEC-329)."""
+    import importlib
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    return importlib.import_module("store_copy")
+
+
+def _one_form(path) -> str:
+    """For comparing only, as `store_copy.one_form`: a letter such as «й» is one character or two."""
+    return unicodedata.normalize("NFC", str(path))
 
 
 class Ops:
@@ -56,10 +86,19 @@ class Ops:
         self.state = state
         self.settings = _read(state / "ops.json") or {}
         self.clone = Path(self.settings["clone"])
-        pointer = _read(state / "generation.json") or {"generation": 1, "profile": self.settings["profile"]}
+        pointer = _read(state / "generation.json")
+        if (state / "setup.json").exists() and not (isinstance(pointer, dict) and isinstance(pointer.get("roots"), dict)):
+            pointer = {"generation": 0, "kind": "ordinary", "roots": {}}   # unreadable: no store is known, and a restore can still ask who is connected
+        pointer = pointer or {"generation": 1, "profile": self.settings["profile"]}
         self.generation = int(pointer["generation"])
-        self.profile_path = Path(pointer["profile"])
-        self.profile = json.loads(self.profile_path.read_text())
+        # `ordinary`: an install without the protected profile (SPEC-329): its pointer names `{data, blob, graph}` and no KwizBackup runs.
+        self.kind = pointer.get("kind", "protected")
+        if self.kind == "ordinary":
+            self.profile_path = None
+            self.profile = {**pointer["roots"], "backups": []}
+        else:
+            self.profile_path = Path(pointer["profile"])
+            self.profile = json.loads(self.profile_path.read_text())
 
     # -- the environment of a maintenance run ------------------------------------------------------------------------
     def agent_environment(self) -> dict:
@@ -76,12 +115,14 @@ class Ops:
 
     def env(self, profile_path: Path | None = None) -> dict:
         profile_path = profile_path or self.profile_path
-        profile = json.loads(profile_path.read_text())
+        profile = self.profile if profile_path is None else json.loads(profile_path.read_text())
         env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG") if k in os.environ}
         env.update(self.agent_environment())
         for name in ("KWIZ_CONVERSION", "KWIZ_READBACK", "PORT", "KWIZ_UPDATER_LOG"):
             env.pop(name, None)   # a maintenance run is the profile's offline mode, not a server
-        env.update(KWIZ_PROFILE=str(profile_path), DATA_DIR=profile["data"], BLOB_DIR=profile["blob"],
+        if profile_path is not None:
+            env["KWIZ_PROFILE"] = str(profile_path)
+        env.update(DATA_DIR=profile["data"], BLOB_DIR=profile["blob"],
                    GRAPH_DATA_DIR=profile["graph"], PIPELINE_DISABLED="true", SEARCH_DISABLED="true")
         if self.settings.get("tmpdir"):
             env["TMPDIR"] = self.settings["tmpdir"]
@@ -110,7 +151,29 @@ class Ops:
         return module
 
     # -- the store, read without the server ---------------------------------------------------------------------------
+    def _context(self):
+        return _store_copy().Context(self.state, self.clone)
+
+    def _ordinary_state(self) -> dict:
+        """The head of the history and the shape of each store file of the default workspace, read as they are (no program holds them)."""
+        sc = _store_copy()
+        names, schemas, head = sc.named_schemas(self.clone), {}, 0
+        data = Path(self.profile["data"])
+        for name, path in (("sync.sqlite", data / "sync.sqlite"), ("graph.sqlite", Path(self.profile["graph"]) / "graph.sqlite"),
+                           ("door.sqlite3", data / "mdfy-pipeline" / "door.sqlite3")):
+            if path.exists() and name in names:
+                db = connect_ro(path)
+                try:
+                    schemas[name] = sc.shape_of(db)
+                    if name == "sync.sqlite":
+                        head = db.execute("SELECT COALESCE(MAX(seq_num), 0) FROM events").fetchone()[0]
+                finally:
+                    db.close()
+        return {"history_head": head, "schemas": schemas, "generation": self.generation}
+
     def store_state(self) -> dict:
+        if self.kind == "ordinary":
+            return self._ordinary_state()
         library = self._library()
         schemas, head = {}, 0
         roots = {"sync.sqlite": self.profile["data"], "graph.sqlite": self.profile["graph"],
@@ -128,17 +191,47 @@ class Ops:
                 db.close()
         return {"history_head": head, "schemas": schemas, "generation": self.generation}
 
+    def _ordinary_snapshot(self) -> dict:
+        """The update's copy: the same code, proof and record as `store backup` (SPEC-329, B4), taken with the app already closed."""
+        sc = _store_copy()
+        ctx = self._context()
+        hooks = sc.Hooks(self.state, self.clone, ctx.setup.get("port") or 8100, None)   # the update has closed the agent
+        try:
+            sc.prove_stopped(ctx.roots, hooks)
+            record = sc.capture(ctx, hooks)
+        except (sc.CopyError, sc.Refusal, OSError, sqlite3.Error) as error:
+            raise SystemExit(": ".join(part for part in sc.reason_of(error) if part))   # for the log; the person reads `snapshot_failed`
+        state = self._ordinary_state()
+        digest = sc.sha256_file(Path(record["folder"]) / sc.COPY_FILE)
+        return {"id": record["id"], "digest": digest, "counts": {"events": sum(record["history_heads"].values())},
+                "history_head": state["history_head"], "schemas": state["schemas"], "generation": self.generation,
+                "captured": record["finished"], "complete": record["complete"]}
+
     def snapshot(self) -> dict:
+        if self.kind == "ordinary":
+            return self._ordinary_snapshot()
         record = self._backup("snapshot", str(self.settings.get("backup_index", 0)))
         state = self.store_state()
         return {"id": record["snapshot_id"], "digest": record["manifest_sha256"], "counts": record["counts"],
                 "history_head": record["counts"].get("events", state["history_head"]), "schemas": state["schemas"],
                 "generation": self.generation, "captured": record.get("captured")}
 
+    def _copy_folder(self, snapshot_id: str) -> Path:
+        return self._context().backups / snapshot_id
+
     def _manifest(self, snapshot_id: str, digest: str) -> dict:
         return self._library().receipt(self.backup_parent() / snapshot_id, digest)
 
     def verify(self, snapshot_id: str, digest: str) -> bool:
+        if self.kind == "ordinary":
+            sc = _store_copy()
+            try:
+                folder = self._copy_folder(snapshot_id)
+                record = sc.read_copy(folder)
+                sc.verify_copy(folder, record)
+                return sc.sha256_file(folder / sc.COPY_FILE) == digest
+            except (sc.CopyError, OSError):
+                return False
         try:
             self._manifest(snapshot_id, digest)
             return True
@@ -146,15 +239,38 @@ class Ops:
             return False
 
     def age(self, snapshot_id: str) -> float:
+        if self.kind == "ordinary":
+            finished = _store_copy().read_copy(self._copy_folder(snapshot_id))["finished"]
+            return max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(finished.replace("Z", "+00:00"))).total_seconds())
         manifest = json.loads((self.backup_parent() / snapshot_id / "manifest.json").read_text())
         captured = datetime.fromisoformat(manifest["captured"].replace("Z", "+00:00"))
-        return max(0.0, (datetime.now(UTC) - captured).total_seconds())
+        return max(0.0, (datetime.now(timezone.utc) - captured).total_seconds())
 
     # -- generations ---------------------------------------------------------------------------------------------------
+    def _ordinary_restore(self, snapshot_id: str) -> int:
+        """Returns the copy made before the update into new folders beside the present ones, without comparing, and switches the pointer.
+        There is no former store to go back to: the newer code has written in it (SPEC-329, B3). `left` names it for Status."""
+        sc = _store_copy()
+        ctx = self._context()
+        folder = self._copy_folder(snapshot_id)
+        record = sc.read_copy(folder)
+        sc.verify_copy(folder, record)
+        generation, new = sc.new_roots_for(ctx.roots, ctx.next_generation(), None)
+        if not sc.room_for_restore(record, new):
+            raise SystemExit("insufficient_space")
+        sc.restore_files(folder, record, new, {role: sc.store_file_content(ctx.install, role) for role in sc.ROLES})
+        sc.rewrite_paths(new, record["roots"], record)
+        sc.write_pointer(self.state, {"generation": generation, "kind": "ordinary", "roots": new, "install": ctx.install,
+                                      "release": record.get("release"), "previous": None, "after_failed_update": True,
+                                      "left": {"roots": ctx.roots, "why": "failed_update", "at": sc.utc_now()}})
+        return generation
+
     def restore(self, snapshot_id: str, digest: str, allow_stale: bool) -> int:
         """Writes the snapshot into new empty roots of generation N+1 under a profile that differs only in the three roots,
         then switches the pointer. The old generation is left as it is."""
         # A failed attempt leaves its roots as they are (KwizBackup's rule): the next attempt takes the next number.
+        if self.kind == "ordinary":
+            return self._ordinary_restore(snapshot_id)
         taken = [int(p.name[1:]) for p in (self.state / "generations").glob("g[0-9]*") if p.name[1:].isdigit()]
         generation = max([self.generation, *taken]) + 1
         base = self.state / "generations" / f"g{generation}"
@@ -192,9 +308,77 @@ class Ops:
             raise SystemExit("clients_unknown")
 
     def processes(self) -> int:
-        done = subprocess.run(["pgrep", "-f", str(self.clone / "apps")], capture_output=True, text=True, check=False)
+        """The programs of this install that are still running: those whose command line names the clone (the server's children), and the
+        server itself (SPEC-329, D3). A program that merely has the clone as its working folder is not one of them: a Terminal left open
+        there, or the very `lsof` that asks, which `MacPlatform` starts from the clone."""
         mine = {str(os.getpid()), str(os.getppid())}
-        return len([p for p in done.stdout.split() if p not in mine])
+        found = set()
+        for form in ("NFC", "NFD"):      # a program names the clone as it was typed, or as macOS keeps it
+            found |= set(subprocess.run(["pgrep", "-f", unicodedata.normalize(form, str(self.clone / "apps"))], capture_output=True, text=True, check=False).stdout.split())
+        listed = [line.split(None, 1) for line in
+                  subprocess.run(["ps", "-xwwo", "pid=,command="], capture_output=True, text=True, check=False).stdout.splitlines()]
+        # The launcher is not the server: it also waits, with no server, for a disk that is away.
+        launcher = _one_form("/" + self.state.name + "/launcher.py --state ")
+        mine |= {item[0] for item in listed if len(item) == 2 and launcher in _one_form(item[1])}
+        return len((found | self._server_processes(listed)) - mine)
+
+    def _server_processes(self, listed: list) -> set:
+        """The server: a program with the arguments the LaunchAgent gives it (`node apps/server/src/main.ts`, a relative path, so its command
+        line does not name the clone) that runs from the clone. `listed`: `[pid, command line]` of the user's programs."""
+        try:
+            import plistlib
+            pointer = _read(self.state / "agent.json") or _read(self.state / "launcher-config.json") or {}
+            command = [str(a) for a in plistlib.loads(Path(pointer["plist"]).read_bytes())["ProgramArguments"]]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return set()
+        launcher = _one_form(os.path.realpath(self.state / "launcher.py"))      # the plist may name the state folder through a link
+        if "--" in command and launcher in [_one_form(os.path.realpath(part)) for part in command[:command.index("--")]]:
+            command = command[command.index("--") + 1:]
+        if len(command) < 2:
+            return set()
+        ending = _one_form(" " + " ".join(command[1:]))      # an interpreter may start itself again under another name: its arguments stay
+        clone = _one_form(os.path.realpath(self.clone))
+        return {item[0] for item in listed if len(item) == 2 and _one_form(item[1]).endswith(ending)
+                and any((_one_form(os.path.realpath(path)) + "/").startswith(clone + "/") for path in self._working_folder(item[0]))}
+
+    @staticmethod
+    def _working_folder(pid: str) -> list:
+        done = _lsof("-a", "-p", pid, "-d", "cwd", "-F", "n")
+        return [line[1:] for line in done.stdout.splitlines() if line.startswith("n")]
+
+    def open_files(self, roots: list) -> dict:
+        """What the user's programs hold open under the roots, from one list (`lsof -nP -u <uid> -F`), and whether the list shows the
+        files this program itself holds (SPEC-329, B1): a list that does not show them proves nothing. `holds` are the store files this
+        process opens for the purpose; they are the only ones allowed. Gives `{ok, others: [{pid, command, path}]}`."""
+        held = []
+        for root in roots:
+            path = Path(root) / "knowledge-os-store.json"
+            if path.is_file():
+                held.append((path, open(path, "rb")))
+        try:
+            done = _lsof("-u", str(os.getuid()), "-F", "pcn")
+            seen_mine, others, pid, command = set(), [], None, None
+            real = [_one_form(Path(r).resolve()) for r in roots if Path(r).exists()]
+            for line in done.stdout.splitlines():
+                if line.startswith("p"):
+                    pid = line[1:]
+                elif line.startswith("c"):
+                    command = line[1:]
+                elif line.startswith("n"):
+                    name = _one_form(line[1:])      # lsof gives a name as macOS keeps it, the LaunchAgent as it was typed
+                    if not any(name == r or name.startswith(r + "/") for r in real):
+                        continue
+                    if pid == str(os.getpid()) and name.endswith("/knowledge-os-store.json"):
+                        seen_mine.add(name)
+                    elif pid != str(os.getpid()):
+                        others.append({"pid": pid, "command": command, "path": name})
+            expected = {_one_form(path.resolve()) for path, _ in held}
+            return {"ok": bool(expected) and expected <= seen_mine, "others": others}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "others": []}
+        finally:
+            for _, handle in held:
+                handle.close()
 
     def built(self) -> bool:
         """What the install builds is there: the Web build, and the Python environment of every module that has a lock."""
@@ -206,38 +390,79 @@ class Ops:
 
     NOT_RUNNING = frozenset({"disabled", "pipeline_disabled", "not_configured", "model_not_configured"})
 
-    def healthy(self, status: dict, snapshot_events: int) -> bool:
+    def healthy(self, status: dict, snapshot_events: int, graph_before: str | None = None) -> bool:
         """"Complete health" (SPEC-324, B5) is that every service reports and the start events are read: each service has either
         a phase or the code that says why it has none (disabled, not configured), and a service that has a phase is past
         starting and has its start count. The migrations are finished and the history holds the snapshot's."""
         services = status.get("services") or {}
         if not services:
             return False
-        for service in services.values():
+        for name, service in services.items():
             phase, reason = service.get("phase"), service.get("reason")
             if reason in self.NOT_RUNNING or service.get("state") == "disabled":
                 continue   # documented: the service is switched off or has nothing configured to run
+            if name == "graph":
+                # The graph has no phase and no start count (SPEC-329, D1): it is well when it is idle or busy, or when it gives the reason
+                # it gave before the update (`graph_not_set_up`); stopped is not, and neither is a reason that is new.
+                state = service.get("state")
+                if state not in ("idle", "busy") and (state == "stopped" or reason is None or reason != graph_before):
+                    return False
+                continue
             # Anything else must be `ready` with its start count read: a child that is down, starting, stopping or unknown fails.
             if phase != "ready" or not isinstance(service.get("starts"), int):
                 return False
         state = self.store_state()
-        pinned = self._library().SCHEMAS
+        pinned = _store_copy().named_schemas(self.clone) if self.kind == "ordinary" else self._library().SCHEMAS
         if any(pinned.get(name) != shape for name, shape in state["schemas"].items()):
             return False
         return state["history_head"] >= snapshot_events
 
-    def post_check(self, snapshot_id: str) -> bool:
+    def _statuses(self) -> dict:
+        """The status answer of every workspace by its name (`-` is the default one)."""
+        names = [None, *_store_copy().workspace_ids(self.profile["data"])]
+        return {name or "-": self._get("/operations/status" if name is None else f"/w/{name}/operations/status", 10.0) for name in names}
+
+    def graph_reasons(self) -> dict:
+        """Before an update: why the graph of each workspace cannot run, if it cannot (B4). Waits a minute for a pipeline that is still
+        starting, because the graph names that reason first."""
+        deadline = time.monotonic() + 60
+        while True:
+            found = {name: ((answer.get("services") or {}).get("graph") or {}).get("reason") for name, answer in self._statuses().items()}
+            if "pipeline_not_ready" not in found.values() or time.monotonic() > deadline:
+                return found
+            time.sleep(1.0)
+
+    def _ordinary_healthy(self, heads: dict, graph_before: dict) -> bool:
+        """The check for every workspace (SPEC-329, B4): each answers, its services are as `healthy` reads them (a model server or Docker
+        that is down does not fail it, `stopped` does), the store files have the shapes the installed code names, and each history holds at
+        least the copy's head."""
+        sc = _store_copy()
+        roots = self._context().roots
+        if not all(self.healthy(answer, 0, graph_before.get(name)) for name, answer in self._statuses().items()):
+            return False
+        if sc.schema_differences(roots, sc.named_schemas(self.clone), live=True):
+            return False
+        got = sc.history_counts(roots, [None if key == "-" else key for key in heads])
+        return all(got.get(None if key == "-" else key, -1) >= number for key, number in heads.items())
+
+    def post_check(self, snapshot_id: str, graph_before: dict | None = None) -> bool:
         """No model call. Waits, up to `check_wait_seconds`, for the server to listen, the migrations to finish and a complete
         health read (every service reporting, the start events read); then the history must hold the snapshot's counts. A missing
         Web build or Python environment fails it at once."""
-        manifest = json.loads((self.backup_parent() / snapshot_id / "manifest.json").read_text())
-        events = int(manifest["counts"].get("events", 0))
+        if self.kind == "ordinary":
+            events, heads = 0, _store_copy().read_copy(self._copy_folder(snapshot_id)).get("history_heads", {})
+        else:
+            manifest = json.loads((self.backup_parent() / snapshot_id / "manifest.json").read_text())
+            events = int(manifest["counts"].get("events", 0))
         if not self.built():
             return False
         deadline = time.monotonic() + float(self.settings.get("check_wait_seconds", 600))
         while True:
             try:
-                if self.healthy(self._get("/operations/status", 10.0), events):
+                if self.kind == "ordinary":
+                    if self._ordinary_healthy(heads, graph_before or {}):
+                        return True
+                elif self.healthy(self._get("/operations/status", 10.0), events):
                     return True
             except (OSError, ValueError, sqlite3.Error):
                 pass
@@ -267,6 +492,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("command")
     parser.add_argument("arguments", nargs="*")
+    parser.add_argument("--allow-stale", action="store_true")   # `restore`: declared, or the parser refuses it and no copy is returned
     args = parser.parse_args(argv)
     ops = Ops(args.state.resolve())
     name, rest = args.command, args.arguments
@@ -279,13 +505,17 @@ def main(argv: list[str]) -> int:
     elif name == "snapshot_age":
         print(ops.age(rest[0]))
     elif name == "restore":
-        print(ops.restore(rest[0], rest[1], "--allow-stale" in rest[2:]))
+        print(ops.restore(rest[0], rest[1], args.allow_stale))
     elif name == "client_count":
         print(ops.clients())
     elif name == "processes":
         print(ops.processes())
+    elif name == "open_files":
+        print(json.dumps(ops.open_files(rest)))
     elif name == "post_check":
-        return 0 if ops.post_check(rest[0]) else 1
+        return 0 if ops.post_check(rest[0], json.loads(rest[1]) if len(rest) > 1 else None) else 1
+    elif name == "graph_reasons":
+        print(json.dumps(ops.graph_reasons()))
     elif name == "remove_superseded":
         print(ops.remove_superseded())
     elif name in ("pause", "resume"):

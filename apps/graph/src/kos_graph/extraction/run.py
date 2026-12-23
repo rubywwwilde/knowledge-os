@@ -91,6 +91,25 @@ def digests_of(params: Params, prompt_text: str | None, staged: bool) -> str:
     return prompt_mod.staged_digest() if staged else prompt_mod.digest(prompt_text)
 
 
+def settings_of(params: Params) -> tuple[str, str]:
+    """The run's extractor version and prompt digest, from its settings alone (no note needed): what `process_note` stores with each run
+    and what the shortcut of step 4 compares. Read once by whoever counts the notes of a plan (SPEC-324, Amendment 1, C2)."""
+    staged = params.passes == "staged"
+    prompt_text = prompt_mod.PROMPT if params.prompt is None else params.prompt
+    return route_version(staged, route_of(params)), digests_of(params, prompt_text, staged)
+
+
+def same_as_latest(store, content_id: str, note_content_id: str, extractor_version: str, digest: str) -> dict | None:
+    """The shortcut's comparison (step 4): the latest finished run of the content, when it read the same text with the same extractor version
+    and prompt digest, else None. `process_note` and the count of the notes a stopped run did not take use this one function, so that a
+    note counted as waiting is a note the run would really take (the registry version is no longer part of it, SPEC-074)."""
+    previous = persist.latest_done(store, content_id)
+    if (previous and previous["note_content_id"] == note_content_id and previous["extractor_version"] == extractor_version
+            and previous["prompt_digest"] == digest):
+        return previous
+    return None
+
+
 def _finish(params: Params, run: str, result: str, reason: str | None, counts: dict, started: float, *, stored: bool = True) -> None:
     counts = {**counts, "seconds": round(params.clock() - started, 3)}
     if params.harness is not None:                       # SPEC-096: the Harness passes' count and cost, beside the totals
@@ -129,6 +148,48 @@ def _calls_totals(calls: list) -> dict:
     return t
 
 
+def egress_answer(params: Params, content_id: str, run: str | None, injected: bool, material: str, counting: bool = False) -> tuple:
+    """`(refusal or None, answer, second look's answer or None)`: the egress question of a note run, for the direct route and the Harness
+    route (SPEC-104 A3). `process_note` and the count of the notes that wait use this one function (SPEC-324, Amendment 1, C2)."""
+    sources = egress_mod.other_sources(params.store)
+    if params.harness is not None:
+        from kos_graph.harness import config as harness_config
+        refusal, answered = harness_config.egress_check(params.harness.setup, content_id, sources, run, injected, material, counting=counting)
+        if refusal is None and not harness_config.same_jobs(params.harness.setup, params.setup):
+            refusal, second_answer = model_mod.egress_check(params.setup, content_id, sources, run, injected, material, counting=counting)
+            if refusal is None:
+                return None, answered, second_answer
+            answered = second_answer                  # SPEC-104 A3: the answer that refused decides how the run ends
+        return refusal, answered, None
+    refusal, answered = model_mod.egress_check(params.setup, content_id, sources, run, injected, material, counting=counting)
+    return refusal, answered, None
+
+
+def standing_no(material: str, answered: dict) -> bool:
+    """A transcript with no consent is a standing choice, not a failure (amendment 34): the run skips it as `transcripts_not_allowed`."""
+    return material == "transcripts" and not answered.get("refused")
+
+
+def transcript_is_blocked(params: Params, content_id: str, data: bytes) -> bool:
+    """Whether a run would skip this note as `transcripts_not_allowed`: no run takes it, so it waits for nobody. Judged by the functions
+    `process_note` uses (`egress_answer`, `standing_no`). False for a note that is not a transcript or cannot be read here, for a refused
+    configuration and when the question of consent could not be answered (SPEC-324, Amendment 1, C2). The question is asked for a count and logs
+    nothing per note: no run is made and nothing is sent (the count logs one `EGRESS_COUNTED`)."""
+    if params.config_refusal:
+        return False
+    try:
+        read = note_mod.read_note_bytes(data, params.reader)
+    except note_mod.ReaderRefused:
+        return False
+    if read.material != "transcripts":
+        return False
+    if params.setup is None or params.source is None:
+        return True                                   # fail closed: a transcript never passes without an allowed answer
+    injected = bool(getattr(params.source, "injected", False))
+    refusal, answered, _ = egress_answer(params, content_id, None, injected, read.material, counting=True)
+    return refusal is not None and standing_no(read.material, answered)
+
+
 def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, file: str | None = None, modified_at=None,
                  again: bool = False, expected_note_content_id: str | None = None, pages: int = 1, state: str = "ready",
                  final: bool = True, file_name: str | None = None, current=None) -> Outcome:
@@ -144,8 +205,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
     view = ModelView(params.registry)
     injected = bool(params.source is not None and getattr(params.source, "injected", False))
     staged = params.passes == "staged"
-    extractor_version = route_version(staged, route_of(params))
-    digest = digests_of(params, prompt_text, staged)
+    extractor_version, digest = settings_of(params)
     mode = "staged" if staged else "single"
     fault.new_note_run()
     with store.tx():
@@ -180,9 +240,8 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
     # step 4: the shortcut
     refused_here = bool(params.config_refusal)     # step 1's refusal applies to every note run, a checking run's included (amendment 28, revision 2)
     if not again and not refused_here:
-        previous = persist.latest_done(store, content_id)
-        if (previous and previous["note_content_id"] == note_content_id and previous["extractor_version"] == extractor_version
-                and previous["prompt_digest"] == digest):         # the registry version is no longer part of it (SPEC-074)
+        previous = same_as_latest(store, content_id, note_content_id, extractor_version, digest)
+        if previous:
             if previous["epoch"] == epoch:
                 return _skip(params, run, "unchanged", started, "unchanged")
             if current is not None:
@@ -210,20 +269,12 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
     sl_judged, sl_listed, sl_apart = None, False, False   # the second look's own answer when it goes to another provider or model than the Harness job (SPEC-089)
     asked = params.setup is not None and not refused_here and params.source is not None
     if asked:
-        sources, unknown = egress_mod.other_sources(store), egress_mod.unknown_sources(store)    # SPEC-104 A4: `unknown` is never asked, always not allowed
-        if params.harness is not None:
-            from kos_graph.harness import config as harness_config
-            refusal, answered = harness_config.egress_check(params.harness.setup, content_id, sources, run, injected, read.material)
-            if refusal is None and not harness_config.same_jobs(params.harness.setup, params.setup):
-                refusal, second = model_mod.egress_check(params.setup, content_id, sources, run, injected, read.material)
-                if refusal is None:
-                    sl_judged, sl_listed, sl_apart = egress_mod.judge(second.get("also"), unknown), second.get("scope") == "listed", True
-                else:
-                    answered = second                  # SPEC-104 A3: the answer that refused decides how the run ends
-        else:
-            refusal, answered = model_mod.egress_check(params.setup, content_id, sources, run, injected, read.material)
+        unknown = egress_mod.unknown_sources(store)    # SPEC-104 A4: `unknown` is never asked, always not allowed
+        refusal, answered, second = egress_answer(params, content_id, run, injected, read.material)
+        if second is not None:
+            sl_judged, sl_listed, sl_apart = egress_mod.judge(second.get("also"), unknown), second.get("scope") == "listed", True
         if refusal is not None:
-            if read.material == "transcripts" and not answered.get("refused"):   # amendment 34: no consent for a transcript is a standing choice
+            if standing_no(read.material, answered):    # amendment 34: no consent for a transcript is a standing choice
                 return _skip(params, run, "transcripts_not_allowed", started)
             return _not_done(params, run, refusal, started, [])
         judged, listed = egress_mod.judge(answered.get("also"), unknown), answered.get("scope") == "listed"
@@ -735,6 +786,14 @@ def require_owner(index: ObjectIndex):
     if owner is None:
         raise UsageError("owner_missing")
     return owner
+
+
+def scheduled_exhausted(params: Params, content_id: str, note_content_id: str | None) -> bool:
+    """SPEC-324, Amendment 1, C2: a scheduled run skips a note with three failures of its own (`persist.scheduled_failures`)."""
+    if params.trigger != "scheduled":
+        return False
+    version = route_version(params.passes == "staged", route_of(params))
+    return persist.scheduled_failures(params.store, content_id, note_content_id, version) >= persist.SCHEDULED_NOTE_LIMIT
 
 
 def record_skip(params: Params, *, content_id: str, reason: str, file: str | None = None, note_content_id: str | None = None, epoch: int | None = None) -> Outcome:

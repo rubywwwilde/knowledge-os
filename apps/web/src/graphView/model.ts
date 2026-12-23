@@ -7,6 +7,7 @@
 // the assertions whose Subject it is.
 import * as Queries from "@knowledge-os/lake/queries"
 import type { LakeObject, Named, TypeRow, Value } from "@knowledge-os/lake/queries"
+import { type DateAssertion, dayWords, fieldText, rangeWords, valueWords } from "@knowledge-os/lake/DateBasis"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import type { live } from "../lake/live.ts"
 
@@ -20,7 +21,9 @@ export const ASSERTION_TYPE_NAME = "Assertion"
 export const ASSERTION_FIELDS = [
   "Subject", "Relation", "Object", "Number", "Date", "Text", "Valid from", "Valid to", "Time kind", "Assertion status"
 ] as const
-export type AssertionField = typeof ASSERTION_FIELDS[number]
+// SPEC-330: the four fields that say where a day's year comes from. A store of an older run has none of them, and keeps its History as it was.
+export const ASSERTION_DATE_FIELDS = ["Date as written", "Reference date", "Reference rule", "Quote"] as const
+export type AssertionField = typeof ASSERTION_FIELDS[number] | typeof ASSERTION_DATE_FIELDS[number]
 
 // The types the graph module writes for its own use: hidden by default (group "System").
 export const SYSTEM_TYPE_NAMES: ReadonlySet<string> = new Set([
@@ -110,11 +113,11 @@ export const planReads = (
   const own = new Set(assertionRecords)
   const ownNames = new Set(assertionFieldObjects.filter((field) => own.has(field.id)).map((field) => field.name))
   const fields = new Map<AssertionField, string>()
-  for (const name of ASSERTION_FIELDS) {
+  for (const name of [...ASSERTION_FIELDS, ...ASSERTION_DATE_FIELDS]) {
     const found = assertionFieldObjects.find((field) => field.name === name)
     if (found !== undefined) fields.set(name, found.id)
   }
-  const complete = assertionType !== undefined && fields.size === ASSERTION_FIELDS.length
+  const complete = assertionType !== undefined && ASSERTION_FIELDS.every((name) => fields.has(name))
   const kindByName = new Map<string, ValueKind>()
   for (const property of properties) if (!kindByName.has(property.name)) kindByName.set(property.name, kindOf(property.id))
   const relationProperties: Array<string> = []
@@ -272,6 +275,8 @@ export interface GraphNode {
   readonly system: boolean
   // Its dates, sorted; empty when it has none.
   readonly dates: ReadonlyArray<string>
+  // SPEC-330: for a date that assertions made, where its year comes from, as words; a day no assertion made is not here.
+  readonly dateWords?: Readonly<Record<string, ReadonlyArray<string>>>
   // A date of it is contradicted: the panel marks it "in dispute".
   readonly inDispute: boolean
 }
@@ -315,6 +320,9 @@ export interface HistoryRow {
   readonly status: string
   readonly withdrawn: boolean
   readonly validFrom: string | null
+  // SPEC-330: where the year of the row's date value, and of its range, comes from; absent when the store says nothing of it.
+  readonly valueWords?: string
+  readonly rangeWords?: string
 }
 
 export const NO_TYPE = "#none"
@@ -348,6 +356,10 @@ interface Fact {
   readonly validTo: string | undefined
   readonly timeKind: string | undefined
   readonly status: string
+  readonly written: string | undefined
+  readonly referenceDate: string | undefined
+  readonly rule: string | undefined
+  readonly quote: string | undefined
 }
 
 const firstOf = (map: Map<string, ReadonlyArray<Value>>, id: string) => map.get(id)?.[0]?.object
@@ -410,7 +422,7 @@ export const buildGraphModel = (input: ModelInput): GraphModel => {
     const typeKey = made ?? builtIn ?? NO_TYPE
     const typeName = made !== undefined ? thingTypeNames.get(made)! : builtIn !== undefined ? builtIns.get(builtIn)! : NO_TYPE_NAME
     const system = typeKey !== NO_TYPE && hiddenType(typeKey)
-    nodes.set(object.id, { id: object.id, label: nameOfObject(object), typeKey, system, dates: [], inDispute: false })
+    nodes.set(object.id, { id: object.id, label: nameOfObject(object), typeKey, system, dates: [], dateWords: {}, inDispute: false })
     const entry = typeCounts.get(typeKey)
     if (entry === undefined) typeCounts.set(typeKey, { name: typeName, system, count: 1 })
     else {
@@ -520,6 +532,10 @@ export const buildGraphModel = (input: ModelInput): GraphModel => {
     const validTo = field("Valid to")
     const timeKind = field("Time kind")
     const status = field("Assertion status")
+    const written = field("Date as written")
+    const referenceDate = field("Reference date")
+    const rule = field("Reference rule")
+    const quote = field("Quote")
     // The Assertions are the holders of the field reads, whatever the type filter draws: their nodes
     // may be switched off, and so not read live.
     const holders = new Set<string>()
@@ -539,7 +555,11 @@ export const buildGraphModel = (input: ModelInput): GraphModel => {
         validFrom: firstOf(validFrom, id)?.name,
         validTo: firstOf(validTo, id)?.name,
         timeKind: firstOf(timeKind, id)?.name,
-        status: firstOf(status, id)?.name ?? "current"
+        status: firstOf(status, id)?.name ?? "current",
+        written: fieldText(firstOf(written, id)),
+        referenceDate: firstOf(referenceDate, id)?.name,
+        rule: firstOf(rule, id)?.name,
+        quote: fieldText(firstOf(quote, id))
       }
       facts.push(fact)
       if (fact.subject !== undefined) {
@@ -658,6 +678,7 @@ export const buildGraphModel = (input: ModelInput): GraphModel => {
 
   // Node dates.
   const dateSets = new Map<string, Set<string>>()
+  const dayProperties = new Map<string, Map<string, Set<string>>>()
   const dateProperties = new Set<string>()
   for (const [propertyId, reads] of input.dateReads) {
     dateProperties.add(propertyId)
@@ -668,6 +689,11 @@ export const buildGraphModel = (input: ModelInput): GraphModel => {
         let set = dateSets.get(entry.id)
         if (set === undefined) dateSets.set(entry.id, (set = new Set()))
         set.add(value.object.name)
+        let days = dayProperties.get(entry.id)
+        if (days === undefined) dayProperties.set(entry.id, (days = new Map()))
+        let held = days.get(value.object.name)
+        if (held === undefined) days.set(value.object.name, (held = new Set()))
+        held.add(propertyId)
       }
     }
   }
@@ -677,9 +703,21 @@ export const buildGraphModel = (input: ModelInput): GraphModel => {
       disputed.add(fact.subject)
     }
   }
+  // What an assertion stored of its date, as the shared rules read it (SPEC-330).
+  const dateAssertion = (fact: Fact): DateAssertion => ({
+    assertionId: fact.id, propertyId: fact.relation?.id, day: fact.date ?? "", status: fact.status, timeKind: fact.timeKind,
+    validFrom: fact.validFrom, validTo: fact.validTo, written: fact.written, referenceDate: fact.referenceDate, rule: fact.rule, quote: fact.quote
+  })
   for (const [id, dates] of dateSets) {
     const node = nodes.get(id)!
-    nodes.set(id, { ...node, dates: [...dates].sort(), inDispute: disputed.has(id) })
+    const assertions = (factsBySubject.get(id) ?? []).filter((fact) => fact.date !== undefined).map(dateAssertion)
+    const dateWords: Record<string, ReadonlyArray<string>> = {}
+    for (const [day, propertyIds] of dayProperties.get(id) ?? []) {
+      const words: Array<string> = []
+      for (const propertyId of propertyIds) for (const word of dayWords(assertions, propertyId, day)) if (!words.includes(word)) words.push(word)
+      if (words.length > 0) dateWords[day] = words
+    }
+    nodes.set(id, { ...node, dates: [...dates].sort(), dateWords, inDispute: disputed.has(id) })
   }
 
   // History: the assertions whose Subject is the node, newest Valid from first.
@@ -702,10 +740,15 @@ export const buildGraphModel = (input: ModelInput): GraphModel => {
         : fact.text !== undefined
         ? shortText(fact.text)
         : ""
+      const shown = dateAssertion(fact)
+      const valueNote = fact.date !== undefined && fact.object === undefined && fact.number === undefined ? valueWords(shown) : undefined
+      const rangeNote = rangeWords(shown)
       return {
         assertionId: fact.id,
         what,
         value,
+        ...(valueNote === undefined ? {} : { valueWords: valueNote }),
+        ...(rangeNote === undefined ? {} : { rangeWords: rangeNote }),
         interval: fact.validFrom === undefined && fact.validTo === undefined
           ? null
           : { from: fact.validFrom ?? null, to: fact.validTo ?? null },

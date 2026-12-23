@@ -1,0 +1,112 @@
+{
+  "build": "c3cb007",
+  "stores": {
+    "door.sqlite3": {
+      "version": 10,
+      "shape": "b438e544613d2a90c8b825e685ad136575343ea934a5dc7ea4851a769764e238",
+      "statements": [
+        "CREATE TABLE items (\n                        item_id TEXT PRIMARY KEY,\n                        sha256 TEXT NOT NULL UNIQUE,\n                        source TEXT NOT NULL,\n                        received_at TEXT NOT NULL,\n                        kind TEXT NOT NULL,\n                        receipt INTEGER NOT NULL,\n                        epoch INTEGER NOT NULL DEFAULT 0,\n                        convert TEXT NOT NULL DEFAULT 'waiting',\n                        reason TEXT,\n                        stage_at TEXT NOT NULL,\n                        note TEXT,\n                        convert_pages TEXT,\n                        convert_model TEXT,\n                        describe TEXT,\n                        describe_reason TEXT,\n                        describe_at TEXT,\n                        describe_model TEXT,\n                        provenance TEXT,\n                        legacy_description INTEGER NOT NULL DEFAULT 0\n                    , previous_note TEXT, previous_epoch INTEGER, note_sha256 TEXT, note_bytes INTEGER, previous_note_sha256 TEXT, convert_jobs_not_run TEXT, publication_seq INTEGER, base_note TEXT)",
+        "CREATE INDEX due_items ON items(convert, receipt)",
+        "CREATE TABLE events (\n                        seq INTEGER PRIMARY KEY,\n                        at TEXT NOT NULL,\n                        item_id TEXT NOT NULL REFERENCES items(item_id),\n                        change TEXT NOT NULL,\n                        fields TEXT NOT NULL\n                    )",
+        "CREATE INDEX item_events ON events(item_id, seq)",
+        "CREATE TABLE speech_checkpoints (\n                        item_id TEXT NOT NULL REFERENCES items(item_id),\n                        epoch INTEGER NOT NULL, core INTEGER NOT NULL CHECK(core BETWEEN 0 AND 4095),\n                        payload TEXT NOT NULL, PRIMARY KEY(item_id,epoch,core)\n                    )",
+        "CREATE TABLE attempts (\n                        unit TEXT PRIMARY KEY,\n                        item_id TEXT NOT NULL REFERENCES items(item_id),\n                        epoch INTEGER NOT NULL,\n                        step TEXT NOT NULL,\n                        released INTEGER NOT NULL DEFAULT 0\n                    )",
+        "CREATE INDEX item_attempts ON attempts(item_id, epoch, step)",
+        "CREATE TABLE publication_stream (\n                id INTEGER PRIMARY KEY CHECK(id = 1), publisher_id TEXT NOT NULL\n            )",
+        "CREATE TABLE fragment_metadata (\n                content_id TEXT NOT NULL, note_content_id TEXT NOT NULL,\n                sha256 TEXT NOT NULL, json TEXT NOT NULL,\n                PRIMARY KEY(content_id, note_content_id)\n            ) WITHOUT ROWID",
+        "CREATE TABLE item_names (\n                item_id TEXT PRIMARY KEY REFERENCES items(item_id), names TEXT NOT NULL\n            )",
+        "CREATE INDEX attempts_released ON attempts(released)",
+        "CREATE INDEX due_convert ON items(receipt, item_id, sha256) WHERE convert = 'waiting'",
+        "CREATE INDEX due_describe ON items(receipt, item_id, sha256, convert) WHERE describe = 'waiting'",
+        "CREATE INDEX failed_convert ON items(item_id) WHERE convert IN ('failed', 'unsupported')",
+        "CREATE INDEX failed_describe ON items(item_id) WHERE describe = 'failed'",
+        "INSERT INTO publication_stream VALUES (1, '01a29fa5-49e2-77b6-959c-1d4919e2799e')"
+      ]
+    },
+    "graph.sqlite": {
+      "version": 0,
+      "shape": "67477257a6905734f1713b2252b9b775dbb54f6268e2e3b849bcab2f8cb4762c",
+      "statements": [
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "CREATE TABLE asrt_registry_ids (\n  lake_marker TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, lake_id TEXT NOT NULL, partner_id TEXT,\n  registry_version TEXT NOT NULL, mapped TEXT NOT NULL, at TEXT NOT NULL,\n  PRIMARY KEY (lake_marker, kind, key))",
+        "CREATE TABLE asrt_refs (\n  lake_marker TEXT NOT NULL, ref TEXT NOT NULL, lake_id TEXT NOT NULL, type_key TEXT NOT NULL, run_id TEXT NOT NULL,\n  at TEXT NOT NULL, PRIMARY KEY (lake_marker, ref))",
+        "CREATE TABLE asrt_batches (\n  batch_id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, lake_marker TEXT NOT NULL, file TEXT NOT NULL,\n  content_id TEXT NOT NULL, note_epoch INTEGER NOT NULL, note_content_id TEXT, reference_rule TEXT NOT NULL,\n  reference_date TEXT, complete INTEGER NOT NULL, claims INTEGER NOT NULL, refused INTEGER NOT NULL DEFAULT 0,\n  digest TEXT NOT NULL, received_at TEXT NOT NULL)",
+        "CREATE TABLE asrt_assertions (\n  key TEXT PRIMARY KEY, core TEXT NOT NULL, lake_marker TEXT NOT NULL, lake_id TEXT,\n  state TEXT NOT NULL CHECK (state IN ('pending','written')), subject_id TEXT NOT NULL, relation_key TEXT NOT NULL,\n  relation_kind TEXT NOT NULL, value_kind TEXT NOT NULL, value TEXT NOT NULL, valid_from TEXT, valid_to TEXT,\n  time_kind TEXT NOT NULL, precision TEXT NOT NULL, as_written TEXT, reference_date TEXT, reference_rule TEXT NOT NULL,\n  origin TEXT NOT NULL, rule TEXT, file TEXT NOT NULL, content_id TEXT NOT NULL, note_epoch INTEGER NOT NULL,\n  unit TEXT, byte_range TEXT, quote TEXT, run TEXT NOT NULL, recorded_on TEXT NOT NULL, status TEXT NOT NULL,\n  entry_order INTEGER NOT NULL)",
+        "CREATE INDEX asrt_assertions_group ON asrt_assertions (lake_marker, subject_id, relation_key)",
+        "CREATE INDEX asrt_assertions_core ON asrt_assertions (lake_marker, core)",
+        "CREATE TABLE asrt_made_by (key TEXT NOT NULL REFERENCES asrt_assertions(key), batch_id INTEGER NOT NULL\n  REFERENCES asrt_batches(batch_id), PRIMARY KEY (key, batch_id))",
+        "CREATE TABLE asrt_status_changes (key TEXT NOT NULL, old TEXT, new TEXT NOT NULL, run_id TEXT NOT NULL, at TEXT NOT NULL, reason TEXT, entry TEXT, basis TEXT)",
+        "CREATE TABLE asrt_contradictions (key_a TEXT NOT NULL, key_b TEXT NOT NULL, run_id TEXT NOT NULL, at TEXT NOT NULL,\n  PRIMARY KEY (key_a, key_b), CHECK (key_a < key_b))",
+        "CREATE TABLE asrt_runs (run_id TEXT PRIMARY KEY, command TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT,\n  outcome TEXT, summary TEXT)",
+        "CREATE TABLE run_runs (\n  run TEXT PRIMARY KEY, run_id TEXT NOT NULL, trigger TEXT NOT NULL, source_content_id TEXT NOT NULL,\n  note_content_id TEXT, epoch INTEGER, extractor_version TEXT NOT NULL, prompt_digest TEXT NOT NULL,\n  registry_version TEXT NOT NULL, model TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT,\n  result TEXT, reason TEXT, items INTEGER, objects_created INTEGER, objects_enriched INTEGER, claims INTEGER,\n  possibly_same INTEGER, writes_made INTEGER, writes_skipped INTEGER, calls INTEGER, tokens_in INTEGER,\n  tokens_out INTEGER, tokens_reasoning INTEGER, seconds REAL, injected INTEGER NOT NULL DEFAULT 0, mode TEXT, registry_release INTEGER, from_run TEXT, stages_json TEXT, material TEXT, route TEXT NOT NULL DEFAULT 'direct')",
+        "CREATE INDEX run_runs_content ON run_runs (source_content_id, started_at)",
+        "CREATE TABLE run_writes (\n  write_id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL REFERENCES run_runs(run), batch_digest TEXT NOT NULL,\n  batch_json TEXT NOT NULL, refs_json TEXT NOT NULL, answers_json TEXT NOT NULL, made_by_run TEXT, at TEXT NOT NULL)",
+        "CREATE TABLE draft_drafts (\n  draft_id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL REFERENCES run_runs(run), source_content_id TEXT NOT NULL,\n  note_content_id TEXT NOT NULL, epoch INTEGER NOT NULL, extractor_version TEXT NOT NULL, draft_version INTEGER NOT NULL,\n  registry_version TEXT NOT NULL, prompt_digest TEXT NOT NULL, eligible_sha256 TEXT NOT NULL, reference_json TEXT NOT NULL,\n  status TEXT NOT NULL CHECK (status IN ('complete','schema_failed','not_done')), draft_json TEXT NOT NULL,\n  created_at TEXT NOT NULL)",
+        "CREATE INDEX draft_drafts_keys ON draft_drafts (source_content_id, note_content_id, epoch, extractor_version)",
+        "CREATE TABLE draft_items (\n  draft_id INTEGER NOT NULL REFERENCES draft_drafts(draft_id), item_id TEXT NOT NULL, kind TEXT NOT NULL, type_key TEXT,\n  name TEXT, quote TEXT, quote_found INTEGER, unit TEXT, byte_start INTEGER, byte_end INTEGER, decision TEXT, layer TEXT,\n  object_id TEXT, lake_id TEXT, stage TEXT, entry TEXT, PRIMARY KEY (draft_id, item_id))",
+        "CREATE TABLE draft_blocks (\n  run TEXT NOT NULL REFERENCES run_runs(run), block TEXT NOT NULL\n    CHECK (block IN ('registry','seeds','recorded_meeting','candidates','eligible_text')),\n  text TEXT NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY (run, block))",
+        "CREATE TABLE draft_calls (\n  run TEXT NOT NULL REFERENCES run_runs(run), attempt INTEGER NOT NULL, request_sha256 TEXT, request_body TEXT,\n  answer_body TEXT, http_status INTEGER, tokens_in INTEGER, tokens_out INTEGER, tokens_reasoning INTEGER, seconds REAL,\n  rejection TEXT, injected INTEGER NOT NULL DEFAULT 0, stage TEXT, PRIMARY KEY (run, attempt))",
+        "CREATE TABLE idx_objects (\n  object_id TEXT PRIMARY KEY, ref TEXT NOT NULL UNIQUE, type_key TEXT NOT NULL, name TEXT NOT NULL, lake_id TEXT,\n  run TEXT, owner INTEGER NOT NULL DEFAULT 0, meeting_date TEXT, given_key TEXT, given_differs INTEGER NOT NULL DEFAULT 0)",
+        "CREATE INDEX idx_objects_type ON idx_objects (type_key)",
+        "CREATE TABLE idx_keys (\n  object_id TEXT NOT NULL REFERENCES idx_objects(object_id), form_kind TEXT NOT NULL CHECK (form_kind IN ('name','alias')),\n  form TEXT NOT NULL, norm_key TEXT NOT NULL, latin_key TEXT NOT NULL, run TEXT)",
+        "CREATE INDEX idx_keys_norm ON idx_keys (norm_key)",
+        "CREATE INDEX idx_keys_latin ON idx_keys (latin_key)",
+        "CREATE INDEX idx_keys_object ON idx_keys (object_id)",
+        "CREATE TABLE idx_pairs (\n  object_a TEXT NOT NULL REFERENCES idx_objects(object_id), object_b TEXT NOT NULL REFERENCES idx_objects(object_id),\n  kind TEXT NOT NULL CHECK (kind IN ('possibly_same','same')), run TEXT NOT NULL, claim_lake_id TEXT,\n  PRIMARY KEY (object_a, object_b, kind))",
+        "CREATE TABLE idx_contents (\n  content_id TEXT PRIMARY KEY, lake_id TEXT, type_key TEXT NOT NULL CHECK (type_key IN ('content','meeting_recording')),\n  meeting_object_id TEXT REFERENCES idx_objects(object_id))",
+        "CREATE TABLE idx_renderings (\n  content_id TEXT NOT NULL, note_content_id TEXT NOT NULL, epoch INTEGER NOT NULL, run TEXT NOT NULL,\n  PRIMARY KEY (content_id, note_content_id, epoch))",
+        "CREATE TABLE reg_releases (\n  release INTEGER PRIMARY KEY, version TEXT NOT NULL, files_version TEXT NOT NULL, applied_at TEXT NOT NULL,\n  command TEXT, preview_digest TEXT)",
+        "CREATE TABLE reg_entries (\n  release INTEGER NOT NULL REFERENCES reg_releases(release), ord INTEGER NOT NULL,\n  kind TEXT NOT NULL CHECK (kind IN ('object_type','link_class','type_alias','widen')), key TEXT NOT NULL,\n  entry_json TEXT NOT NULL, decision TEXT NOT NULL, PRIMARY KEY (release, ord))",
+        "CREATE TABLE inbox_entries (\n  entry_id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('object_type','link_type')),\n  level TEXT NOT NULL CHECK (level IN ('root','subtype','link')), parent TEXT, name TEXT NOT NULL, normalised TEXT NOT NULL,\n  latin_key TEXT NOT NULL, stem_key TEXT NOT NULL, definition TEXT, origin TEXT NOT NULL CHECK (origin IN ('model','owner','pack','code')),\n  suggested_json TEXT, widens TEXT,\n  status TEXT NOT NULL CHECK (status IN ('pending','deferred','accepted','merged','rejected','applied')),\n  merged_into TEXT, release INTEGER, created_run TEXT, created_at TEXT NOT NULL, narrows TEXT)",
+        "CREATE TABLE inbox_forms (\n  entry_id TEXT NOT NULL REFERENCES inbox_entries(entry_id), form TEXT NOT NULL, normalised TEXT NOT NULL,\n  latin_key TEXT NOT NULL, stem_key TEXT NOT NULL, run TEXT, PRIMARY KEY (entry_id, normalised))",
+        "CREATE INDEX inbox_forms_normalised ON inbox_forms (normalised)",
+        "CREATE TABLE inbox_proposals (\n  proposal_id INTEGER PRIMARY KEY AUTOINCREMENT, entry_id TEXT, run TEXT NOT NULL, draft_id INTEGER, item_key TEXT NOT NULL,\n  content_id TEXT NOT NULL, outcome TEXT NOT NULL CHECK (outcome IN ('new','joined','suppressed','existing_type')),\n  resolved_to TEXT)",
+        "CREATE TABLE inbox_instances (\n  instance_id INTEGER PRIMARY KEY AUTOINCREMENT, entry_id TEXT NOT NULL, run TEXT NOT NULL, draft_id INTEGER,\n  item_key TEXT NOT NULL, content_id TEXT NOT NULL, note_content_id TEXT NOT NULL,\n  kind TEXT NOT NULL CHECK (kind IN ('object','link')), level TEXT NOT NULL, written INTEGER NOT NULL DEFAULT 0, name TEXT,\n  quote TEXT, quote_found INTEGER NOT NULL DEFAULT 0, unit TEXT, byte_start INTEGER, byte_end INTEGER, anchor TEXT)",
+        "CREATE INDEX inbox_instances_entry ON inbox_instances (entry_id)",
+        "CREATE TABLE inbox_decisions (\n  decision_id INTEGER PRIMARY KEY AUTOINCREMENT, entry_id TEXT NOT NULL,\n  action TEXT NOT NULL CHECK (action IN ('add','accept','merge','defer','reject','reopen')), decided_by TEXT NOT NULL,\n  basis TEXT NOT NULL, fields_json TEXT, decided_at TEXT NOT NULL, run_id TEXT)",
+        "CREATE TABLE reg_coverage (\n  content_id TEXT NOT NULL, note_content_id TEXT NOT NULL, type_key TEXT NOT NULL,\n  how TEXT NOT NULL CHECK (how IN ('draft','backfill')), run TEXT NOT NULL, release INTEGER,\n  PRIMARY KEY (content_id, note_content_id, type_key))",
+        "CREATE TABLE reg_files (\n  file_id TEXT PRIMARY KEY, path TEXT NOT NULL, sha256 TEXT NOT NULL, recorded_at TEXT NOT NULL, run_id TEXT, replaced_at TEXT)",
+        "CREATE TABLE draft_stage_blocks (\n  run TEXT NOT NULL REFERENCES run_runs(run), stage TEXT NOT NULL, block TEXT NOT NULL, text TEXT NOT NULL, sha256 TEXT NOT NULL,\n  PRIMARY KEY (run, stage, block))",
+        "CREATE TABLE run_harness_attempts (\n  run TEXT NOT NULL REFERENCES run_runs(run), stage TEXT NOT NULL, attempt INTEGER NOT NULL, kind TEXT NOT NULL,\n  outcome TEXT NOT NULL, reason TEXT, findings INTEGER NOT NULL, quotes INTEGER NOT NULL, quotes_not_found INTEGER NOT NULL,\n  requests INTEGER NOT NULL, delegations INTEGER NOT NULL, tool_calls TEXT NOT NULL, tokens_in INTEGER NOT NULL,\n  tokens_out INTEGER NOT NULL, cost REAL NOT NULL, providers TEXT NOT NULL, seconds REAL NOT NULL,\n  PRIMARY KEY (run, stage, attempt))",
+        "CREATE TABLE asrt_emptied (\n  emptied_id INTEGER PRIMARY KEY AUTOINCREMENT, lake_marker TEXT NOT NULL, lake_id TEXT NOT NULL, run TEXT, batch_id INTEGER,\n  file TEXT, content_id TEXT, assertions INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT 'no_current_assertion',\n  held_at TEXT, released_at TEXT, released_by TEXT, trashed_at TEXT, restored_at TEXT, restored_by TEXT\n  CHECK (restored_by IS NULL OR restored_by IN ('command','claim','app')), restored_who TEXT, restored_basis TEXT, restore_run TEXT,\n  restore_content_id TEXT)",
+        "CREATE INDEX asrt_emptied_object ON asrt_emptied (lake_marker, lake_id)",
+        "CREATE TABLE asrt_retypes (\n  retype_id INTEGER PRIMARY KEY AUTOINCREMENT, lake_marker TEXT NOT NULL, lake_id TEXT NOT NULL, from_type TEXT NOT NULL,\n  to_type TEXT NOT NULL, release INTEGER, entry TEXT, run TEXT, content_id TEXT, assertion_key TEXT, decided_by TEXT NOT NULL DEFAULT 'rule',\n  at TEXT NOT NULL, undone_at TEXT, undone_by TEXT, undone_basis TEXT, undo_run TEXT)",
+        "CREATE INDEX asrt_retypes_object ON asrt_retypes (lake_marker, lake_id)",
+        "CREATE TABLE run_material_changes (\n  change_id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL, source_content_id TEXT NOT NULL, from_material TEXT,\n  to_material TEXT NOT NULL, at TEXT NOT NULL, operation_id TEXT)",
+        "CREATE INDEX run_material_changes_source ON run_material_changes (source_content_id)",
+        "CREATE TABLE run_material_checks (\n  source_content_id TEXT PRIMARY KEY, outcome TEXT NOT NULL CHECK (outcome IN ('read','refused','gone')), material TEXT,\n  checked_at TEXT NOT NULL, operation_id TEXT)",
+        "INSERT INTO meta VALUES ('schema_version', '8')",
+        "INSERT INTO meta VALUES ('store_id', '01a29fa5-49f9-774e-b351-2bccc84d0a95')",
+        "INSERT INTO meta VALUES ('created_at', '2026-12-22T21:25:39.449Z')"
+      ]
+    },
+    "sync.sqlite": {
+      "version": 0,
+      "shape": "85e5fa9e3ef1541a1a452f3e9f44655a6bb726b0b7cfac05d6c323516c78a1c6",
+      "statements": [
+        "CREATE TABLE \"effect_sql_migrations\" (\n  migration_id integer PRIMARY KEY NOT NULL,\n  created_at datetime NOT NULL DEFAULT current_timestamp,\n  name VARCHAR(255) NOT NULL\n)",
+        "CREATE TABLE stores (\n        store_id TEXT PRIMARY KEY,\n        backend_id TEXT NOT NULL\n      )",
+        "CREATE TABLE events (\n        store_id TEXT NOT NULL REFERENCES stores (store_id),\n        seq_num INTEGER NOT NULL,\n        parent_seq_num INTEGER NOT NULL,\n        name TEXT NOT NULL,\n        args TEXT NOT NULL,\n        client_id TEXT NOT NULL,\n        session_id TEXT NOT NULL,\n        received_at TEXT NOT NULL,\n        PRIMARY KEY (store_id, seq_num)\n      )",
+        "CREATE TABLE history_file (\n        id INTEGER PRIMARY KEY CHECK (id = 1),\n        inode INTEGER NOT NULL\n      )",
+        "INSERT INTO effect_sql_migrations VALUES (1, '2026-12-22 21:25:27', 'stores_and_events')",
+        "INSERT INTO effect_sql_migrations VALUES (2, '2026-12-22 21:25:27', 'history_file')",
+        "INSERT INTO stores VALUES ('store', '01a29fa5-19de-7e67-a31d-0087ec789092')",
+        "INSERT INTO history_file VALUES (1, 1)"
+      ]
+    },
+    "upload-names.sqlite": {
+      "version": 1,
+      "shape": "ded28c8aed11afc76d7375d05a9186a861a2b11888d3decf24a7d4b98a830bfe",
+      "statements": [
+        "CREATE TABLE upload_names (file_id TEXT PRIMARY KEY, name TEXT) WITHOUT ROWID"
+      ]
+    },
+    "watched-files.sqlite": {
+      "version": 1,
+      "shape": "1c58ba5071b00e99620ec9db31025ebd11706564a1b4f0f68e1e8384ad568eba",
+      "statements": [
+        "CREATE TABLE files (\n    folder_id TEXT NOT NULL,\n    path TEXT NOT NULL,\n    inode TEXT NOT NULL,\n    size TEXT NOT NULL,\n    modified TEXT NOT NULL,\n    changed TEXT NOT NULL,\n    born TEXT NOT NULL,\n    content_id TEXT NOT NULL,\n    file_id TEXT NOT NULL,\n    read_at INTEGER NOT NULL,\n    PRIMARY KEY (folder_id, path)\n  ) WITHOUT ROWID\n"
+      ]
+    }
+  }
+}

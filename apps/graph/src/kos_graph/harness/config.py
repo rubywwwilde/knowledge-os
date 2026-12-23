@@ -27,6 +27,16 @@ def _same_place(recipient: dict, base_url) -> bool:
 LOCAL_WITHOUT_KEY = "local-model-without-key"
 
 
+class _PlaceholderKey:
+    """What a setup holds in place of a key for a local server that takes none: `value()` like a real key, a word that prints as no secret."""
+
+    def value(self):
+        return LOCAL_WITHOUT_KEY
+
+    def __repr__(self):
+        return "<no key>"
+
+
 def configure(environ: dict, *, injected: bool, module=None) -> model_mod.Setup:
     """The job and, for a real run, its key; raises `ConfigRefused(reason)`: `model_not_configured` (or the file's own reason),
     `harness_route_refused`, `harness_profile_refused` (a layer other than `synthetic`), `key_missing` and the like."""
@@ -58,7 +68,7 @@ def configure(environ: dict, *, injected: bool, module=None) -> model_mod.Setup:
     key = module.resolve_key(job, given)
     local = recipient.get("free") is True      # a model on this Mac's loopback (SPEC-064 seventh amendment)
     if isinstance(key, dict) and local and key.get("refused") == "key_not_referenced":
-        key = LOCAL_WITHOUT_KEY                # a local server that takes no key: the broker's bearer is ignored
+        key = _PlaceholderKey()               # a local server that takes no key: the broker's bearer is ignored
     if isinstance(key, dict):
         raise model_mod.ConfigRefused(key.get("refused", "key_missing"))
     host = recipient["host"] if local else model_mod.https_host(job.get("base_url"))
@@ -73,7 +83,7 @@ def same_jobs(harness: model_mod.Setup, direct: model_mod.Setup) -> bool:
 
 
 def egress_check(setup: model_mod.Setup, content_id: str, also=(), run: str | None = None, injected: bool = False,
-                 material: str = "text") -> tuple:
+                 material: str = "text", counting: bool = False) -> tuple:
     """`(reason or None, answer)`: the question of `model.egress_check` for the Harness job (the same answer shapes, logged as job `extract_graph_harness`)."""
     try:
         pairs = {(d if isinstance(d, str) else d[0]): ("text" if isinstance(d, str) else d[1]) for d in also}
@@ -81,12 +91,16 @@ def egress_check(setup: model_mod.Setup, content_id: str, also=(), run: str | No
     except Exception:
         answer = {"refused": "config_unreadable"}
     if answer.get("allowed") is True:
+        if counting:
+            return None, answer
         judged = answer.get("also") or {}
         log.event(7, "model", "EGRESS_DECIDED", run=run, job=JOB, provider=setup.job.get("provider"), model=setup.model,
                   material=material, scope=answer.get("scope"), also_allowed=sum(1 for v in judged.values() if v),
                   also_refused=sum(1 for v in judged.values() if not v), injected=int(bool(injected)))
         return None, answer
     reason = answer.get("refused") or answer.get("reason") or "egress_not_allowed"
+    if counting:
+        return reason, answer
     log.event(9, "model", "EGRESS_REFUSED", run=run, job=JOB, provider=setup.job.get("provider"), model=setup.model,
               material=material, reason=reason)
     return reason, answer

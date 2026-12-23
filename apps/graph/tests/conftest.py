@@ -53,3 +53,11 @@ def no_real_sweep(monkeypatch):
         SWEEP_CALLS.append((instance, start))
         return {"containers": 0, "volumes": 0, "failed": 0, "reason": "-"}
     monkeypatch.setattr(_runner, "sweep_leftovers", sweep, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def model_endpoint_answers(monkeypatch):
+    """SPEC-324, Amendment 1, C2: a live local model's endpoint is asked before the first note. No test reaches a real one: the stand's
+    answers unless a test sets `endpoint.check` itself."""
+    from kos_graph.extraction import endpoint
+    monkeypatch.setattr(endpoint, "check", lambda base_url, **_: None)

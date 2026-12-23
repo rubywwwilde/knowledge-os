@@ -8,7 +8,7 @@ What the server answers to its own callers (the MCP tool, the console and the we
 
 Run from `apps/search` with `uv run --locked --no-sync --no-env-file kos-search …`.
 
-- `kos-search prepare --index DIR` creates `DIR` and `DIR/index.sqlite3` or opens them; empties the index when its `index_version` or `cut_version` differs, and the vectors when the model identity differs (that is decided again at `serve`). Takes the index lock like `serve`. Exit 0 done, 3 index in use, 5 failed. Logs `INDEX_PREPARED`.
+- `kos-search prepare --index DIR` creates `DIR` and `DIR/index.sqlite3` or opens them; empties the index when its `index_version` or `cut_version` differs, and the vectors when the model identity differs (that is decided again at `serve`). Takes the index lock like `serve`. Exit 0 done, 3 index in use, 5 failed. Logs `INDEX_PREPARED`. `--publisher-id ID` names the pipeline's stream: another value in the index empties it (`publisher_changed`), and no flag means the pipeline has none. `--keep-publisher` is for an ID that could not be read: the index keeps the stream it has and nothing is emptied for it (not known is not none; the host prepares again once the ID is read; the two flags exclude each other).
 - `kos-search serve --index DIR --port 0` listens on `127.0.0.1` only. The token is in `KOS_SEARCH_TOKEN` (32–256 printable non-space ASCII); without it the command exits 2. When listening it writes exactly one line to stdout and nothing else ever:
   `{"ready":true,"url":"http://127.0.0.1:PORT","pid":PID,"contract":"kos-search/1"}`
   Exit 3 when the index is in use. On SIGTERM it finishes the request in hand and exits 0.

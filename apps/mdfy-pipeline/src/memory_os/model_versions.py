@@ -10,25 +10,17 @@ import http.client
 import json
 import os
 import re
-import urllib.request
 from pathlib import Path
+
+from . import model_endpoint
 
 FILE = "model-versions.json"
 LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A loopback endpoint that answers with a redirect is not followed: it could lead off the machine."""
-
-    def redirect_request(self, *_args, **_kwargs):
-        return None
-
-
-_opener = urllib.request.build_opener(_NoRedirect)
-
-
-def _open(url, timeout):
-    return _opener.open(url, timeout=timeout)
+# The one request to an endpoint's model list (no proxy, no redirect): `model_endpoint.py`, shared with the worker's check and the graph.
+_NoRedirect = model_endpoint._NoRedirect
+_open = model_endpoint._open
 
 
 def _listed(base_url: str, opener=_open) -> str | None:

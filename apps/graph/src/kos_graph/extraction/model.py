@@ -3,7 +3,7 @@
 The job and its key come from the instance's models file through the pipeline's `model_config.py`, loaded by its path as
 search loads it, and nowhere else. Nothing here prints a key, a path or a variable's name. The call is one chat completion
 to `<base_url>/chat/completions` of the job's own `base_url` (SPEC-069 amendment 26, rev 2: the models file names the provider and the model, this module names none): no proxy, no redirect.
-The deadline bounds the whole call (amendment 31): the caller waits on a worker thread for 240 s at most and then shuts the worker's socket down;
+The deadline bounds the whole call (amendment 31): the caller waits on a worker thread for 240 s (585 s for a local recipient, SPEC-327 B0) at most and then shuts the worker's socket down;
 every request caps its answer at `MAX_ANSWER_TOKENS`; a timeout is not retried.
 A `local` job (amendment 30) may be `http` or `https` on a loopback host with a key; a `cloud` job stays `https` on the default port.
 """
@@ -34,6 +34,7 @@ from kos_graph.extraction import prompt as prompt_mod
 
 SYSTEM_LINE = "You extract objects and links from one note. Reply with JSON only."   # as the winning runs sent it
 DEADLINE_SECONDS = 240      # amendment 31: a call is over by then, whatever the server sends
+LOCAL_DEADLINE_SECONDS = 585    # SPEC-327 B0: a local recipient is served slowly, not cut: the whole call, in the caller's thread and on the socket
 MAX_ANSWER_TOKENS = 8192   # amendment 31: the cap on one answer, in every request
 RETRY_DELAYS = (2, 8)
 RETRY_AFTER_MAX = 30
@@ -190,6 +191,34 @@ def load_module(path: Path | None = None):
         return None
 
 
+CONTAINER_RUNTIME_NAME = "kos_graph_container_runtime"
+
+
+def container_runtime_path() -> Path:
+    return Path(__file__).resolve().parents[4] / "mdfy-pipeline" / "src" / "memory_os" / "container_runtime.py"
+
+
+def load_container_runtime(path: Path | None = None):
+    """The pipeline's standard-library file that asks the container runtime whether it answers and whether the pinned image is there
+    (SPEC-324, Amendment 1, C1), loaded by its path as `model_config.py` is; None when it cannot be loaded."""
+    try:
+        spec = importlib.util.spec_from_file_location(CONTAINER_RUNTIME_NAME, path or container_runtime_path())
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[CONTAINER_RUNTIME_NAME] = module
+        try:
+            spec.loader.exec_module(module)
+        except Exception:
+            sys.modules.pop(CONTAINER_RUNTIME_NAME, None)
+            return None
+        if not all(callable(getattr(module, n, None)) for n in ("daemon_answers", "image_state")):
+            sys.modules.pop(CONTAINER_RUNTIME_NAME, None)
+            return None
+        return module
+    except Exception:
+        sys.modules.pop(CONTAINER_RUNTIME_NAME, None)
+        return None
+
+
 @dataclass
 class Setup:
     job: dict = field(repr=False)   # holds the key's variable name: never in a repr or a log
@@ -207,6 +236,19 @@ class Setup:
     @property
     def request_table(self) -> dict:
         return dict(self.job.get("request") or {})
+
+
+class _NoKey:
+    """The key of a local server that takes none: it prints as `<no key>` and gives no value, so no Authorization header is sent."""
+
+    def value(self):
+        return None
+
+    def __repr__(self):
+        return "<no key>"
+
+
+NO_KEY = _NoKey()
 
 
 def _scheduled_job(module, base):
@@ -233,6 +275,9 @@ def configure(environ: dict, *, module=None, prompt: str | None = None, schedule
     if name and environ.get(name):
         given[name] = environ[name]
     key = module.resolve_key(job, given)
+    if (isinstance(key, dict) and job.get("locality") == "local" and key.get("refused") == "key_not_referenced"
+            and job.get("forwards_to") is None and loopback_host(job.get("base_url")) is not None):
+        key = NO_KEY      # SPEC-327 D7: a local server on loopback that takes no key, on the direct route and by the schedule; a named key that is missing, a cloud provider and a proxy stay refused
     if isinstance(key, dict):
         raise ConfigRefused(key.get("refused", "key_missing"))
     # amendment 26, rev 2: the models file's rule judges provider and model; only this is ours. Amendment 30: the job's
@@ -307,26 +352,33 @@ def log_configured(setup: Setup, injected: bool = False) -> None:
                   locality=setup.job.get("locality"), injected=1)
         return
     log.event(8, "model", "MODEL_CONFIGURED", job="extract_graph", provider=setup.job.get("provider"), model=setup.model,
-              locality=setup.job.get("locality"), host=setup.host, key="found")
+              locality=setup.job.get("locality"), host=setup.host,
+              key="found" if setup.key is not None and setup.key.value() is not None else "none")
 
 
-def egress_check(setup: Setup, content_id: str, also=(), run: str | None = None, injected: bool = False, material: str = "text") -> tuple:
+def egress_check(setup: Setup, content_id: str, also=(), run: str | None = None, injected: bool = False, material: str = "text",
+                 counting: bool = False) -> tuple:
     """`(reason or None, answer)`: SPEC-069 amendment 27's question for one note, `also` the other sources to judge in the same call. On a
     yes the answer holds `scope` and `also` and `EGRESS_DECIDED` is logged (amendment 28, revision 2; `injected` says whether the run
     sends nothing); on a no `EGRESS_REFUSED` is logged and `reason` is `egress_not_allowed` or the models module's refusal. Amendment 34: `material` is the
-    note's (`text`, or `transcripts` for a speech note) and `also` holds `(digest, material)` pairs (a bare digest is `text`)."""
+    note's (`text`, or `transcripts` for a speech note) and `also` holds `(digest, material)` pairs (a bare digest is `text`). `counting`: the
+    question is asked only to count the notes that wait, no run is made and nothing is sent; no line is logged (the caller logs one `EGRESS_COUNTED`)."""
     try:
         pairs = {(d if isinstance(d, str) else d[0]): ("text" if isinstance(d, str) else d[1]) for d in also}
         answer = setup.module.extract_graph_allows(setup.job, content_id.split(":", 1)[-1], dict(setup.environ), material, pairs)
     except Exception:
         answer = {"refused": "config_unreadable"}
     if answer.get("allowed") is True:
+        if counting:
+            return None, answer
         judged = answer.get("also") or {}
         log.event(7, "model", "EGRESS_DECIDED", run=run, job="extract_graph", provider=setup.job.get("provider"), model=setup.model,
                   material=material, scope=answer.get("scope"), also_allowed=sum(1 for v in judged.values() if v),
                   also_refused=sum(1 for v in judged.values() if not v), injected=int(bool(injected)))
         return None, answer
     reason = answer.get("refused") or answer.get("reason") or "egress_not_allowed"
+    if counting:
+        return reason, answer
     log.event(9, "model", "EGRESS_REFUSED", run=run, job="extract_graph", provider=setup.job.get("provider"), model=setup.model,
               material=material, reason=reason)
     return reason, answer
@@ -689,7 +741,9 @@ class ModelSource:
     """The real call: `get(attempt, prompt_text)` returns a `CallRecord`, or raises `ModelUnavailable`."""
 
     def __init__(self, setup: Setup, transport=None, sleep=time.sleep, run: str | None = None, eligible_sha256: str = "-"):
-        self.setup, self.transport, self.sleep, self.run = setup, transport or HttpTransport(), sleep, run
+        local = (setup.job or {}).get("locality") == "local"
+        self.setup, self.transport, self.sleep, self.run = setup, transport or HttpTransport(
+            LOCAL_DEADLINE_SECONDS if local else DEADLINE_SECONDS), sleep, run
         self.eligible_sha256 = eligible_sha256
         self.injected = False
         self._session, self._session_run = None, None
@@ -722,7 +776,9 @@ class ModelSource:
     def _get(self, trace, attempt, prompt_text, stage, system_line, root_place, retry_hint):
         body = request_body(self.setup, prompt_text, system_line, retry_hint)
         digest = hashlib.sha256(body).hexdigest()
-        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.setup.key.value()}"}
+        headers = {"Content-Type": "application/json"}
+        if self.setup.key.value() is not None:
+            headers["Authorization"] = f"Bearer {self.setup.key.value()}"
         job = self.setup.job
         if job.get("session_header"):
             headers[job["session_header"]] = self._session_value()

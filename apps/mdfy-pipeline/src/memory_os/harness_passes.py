@@ -1143,13 +1143,16 @@ def _failure(code, check):
 
 
 EPOCH_STOPS = {"harness_deadline", "harness_task_budget", "harness_overlay_inactive", "harness_provider_refused",
-               "harness_provider_allowance", "harness_key_refused"}
+               "harness_provider_allowance", "harness_key_refused", "harness_cloud_forbidden"}
 # What an epoch stop raises (SPEC-099, amendment of 2026-12-12, E4; SPEC-109, K3): the provider's refusal, its exhausted allowance
 # and a key it does not accept have their own reasons; the rest end the description as `model_budget`.
 EPOCH_STOP_REASONS = {"harness_provider_refused": "model_refused", "harness_provider_allowance": "model_allowance",
-                      "harness_key_refused": "model_key_refused"}
+                      "harness_key_refused": "model_key_refused", "harness_cloud_forbidden": "cloud_forbidden"}
 # SPEC-109, K4: the pass reasons of a fault on the way to the model, not of its answer.
 UPSTREAM_REASONS = frozenset({"harness_upstream", "harness_upstream_stream"})
+# SPEC-324, Amendment 1, H2: a pass that ended because the container runtime or its setup was not there says so, and a second pass would
+# meet the same wall: the run ends with that code, never `model_answer_invalid`.
+RUNTIME_REASONS = frozenset({"harness_runtime_unavailable", "harness_sandbox_setup", "harness_broker_unavailable"})
 
 
 def peak_rss_mib():
@@ -1244,7 +1247,8 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
                     limit=min(PASS_LIMIT_MAX, ceiling, cap_left), extra=extra, passes_runtime=True,
                     request_max_bytes=PASSES_REQUEST_MAX_BYTES, max_requests=PASSES_MAX_REQUESTS, max_steps=PASSES_MAX_STEPS,
                     max_messages=PASSES_MAX_MESSAGES,
-                    seconds=min(MAX_PASS_SECONDS if media else MAX_PASS_SECONDS_TEXT, left),
+                    # a local recipient's pass has no limit of its own: it runs to the end of the description's time (SPEC-327 B0)
+                    seconds=left if keys.recipient.get("free") else min(MAX_PASS_SECONDS if media else MAX_PASS_SECONDS_TEXT, left),
                     uncertain_margin=harness_worker.UNCERTAIN_MARGIN, report=report,
                     recipient=keys.recipient)
             except RuntimeError as error:
@@ -1313,7 +1317,7 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
                     else:
                         try:
                             markdown = harness_validation.render_note(
-                                made, checked.fields, harness_enrich.MODEL,
+                                made, checked.fields, harness_enrich.model_of(keys),
                                 checked.section_notes if format2 is not None else None)
                             keeper.put("candidate.md", markdown)
                             outcome = "described"
@@ -1333,6 +1337,14 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
             keeper.close(number)
         if outcome == "no_output":
             empty_reasons.append(reason)
+            if reason in RUNTIME_REASONS and latest is None:
+                stop = "runtime_unavailable"
+                break
+        if outcome == "no_output" and reason == "harness_upstream_silent":
+            # SPEC-327 B0: a local model that sent no byte for its whole wait ends the run: no further pass, an earlier pass's
+            # description is published, and without one the description ends `model_timeout`.
+            stop = "upstream_silent"
+            break
         if outcome == "described":
             latest = {"markdown": markdown, "previous": checked.previous, "remarks": remarks_json(checked), "pass": number,
                       "kept": checked.kept, "doc_type": checked.doc_type, "summary": checked.summary,
@@ -1363,6 +1375,10 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
             raise harness_enrich.HarnessFailure("model_budget", "harness_budget")
         if stop == "description_cap":
             raise harness_enrich.HarnessFailure("description_cap", "harness_description_cap")
+        if stop == "upstream_silent":
+            raise harness_enrich.HarnessFailure("model_timeout", "harness_no_description")
+        if stop == "runtime_unavailable":
+            raise harness_enrich.HarnessFailure(empty_reasons[-1], "harness_no_description")
         if stop == "no_time" and passes_run == 0:
             raise harness_enrich.HarnessFailure("model_budget", "deadline")
         if empty_reasons and len(empty_reasons) == passes_run and set(empty_reasons) <= UPSTREAM_REASONS:

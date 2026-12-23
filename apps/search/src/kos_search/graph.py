@@ -17,14 +17,16 @@ import os
 import re
 import sqlite3
 import time
-import unicodedata
 import urllib.parse
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 
-from kos_search import claim_evidence, log, trace
+from kos_search import claim_evidence, fact_line, log, trace
 from kos_search.cut import unit_form
-from kos_search.jobs import format_number
+from kos_search.fact_line import FIXED, NAME, NAMED, NOTE, OWN, REGISTRY, FactLine, Field, Part, one_line
+from kos_search.jobs import as_consent, format_number
+from kos_search.name_words import Keys, Text, Words
 from kos_search.normal import check_form
 from kos_search.rank import TEXT_CHARS
 from kos_search.textproc import COMMON_FLOOR, COMMON_SHARE
@@ -57,6 +59,7 @@ PREFIX_SHORT_TAIL = _setting("PREFIX_SHORT_TAIL", 1)
 PREFIX_LONG_TAIL_AT_MIN = _setting("PREFIX_LONG_TAIL_AT_MIN", 1)
 PREFIX_LONG_TAIL = _setting("PREFIX_LONG_TAIL", 3)
 TICK_ROWS = 256
+NOTES_ASKED = 50                # the notes read to see whether an open name holds a word; further ones do not open it
 OBJECTS_PER_PASSAGE = 12
 LINE_BYTES = 300
 NAME_CHARS = 80
@@ -85,7 +88,8 @@ COUNTERS = ("assertions", "objects", "seeds_named", "seeds_prefix", "seeds_passa
             "facts_marked", "facts_owner", "objects_visited", "depth", "facts_found", "facts_sent",
             "facts_no_source", "facts_not_allowed", "facts_trashed", "facts_kind_other", "facts_duplicate", "facts_beyond_text",
             "facts_capped", "facts_withheld", "facts_stale_epoch", "facts_name_withheld", "facts_value_withheld", "facts_moment_withheld", "objects_name_withheld", "join_unit", "join_quote", "join_none", "graph_passages",
-            "graph_passage_bytes", "graph_ms", "facts_not_selected", "facts_earlier_sent", "facts_scored", "facts_below_score", "select_ms")
+            "graph_passage_bytes", "graph_ms", "facts_not_selected", "facts_earlier_sent", "facts_scored", "facts_below_score",
+            "facts_rerank_withheld", "select_ms")
 
 
 class GraphFault(Exception):
@@ -282,8 +286,8 @@ class Candidate:
     sourced: bool                     # its passage is a search passage
     rank: int                         # its place in the candidates' order
     quote: str                        # through `unit_form`, at most 300 characters
-    line: str                         # the block's line without `[Gn]` and the passage part
-    recording: bool = False           # its note is a recording (it is here only because transcripts may go to the answer)
+    line: str                         # the block's line without `[Gn]` and the passage part, as the answer's job may have it
+    parts: FactLine                   # what it is made of (SPEC-327 B5): another job's line is built from them with that job's consent
     private: dict = field(default_factory=dict, repr=False, compare=False)    # what `finish` needs: never read by a selection
 
 
@@ -368,7 +372,7 @@ class GraphReader:
 
     # -- one answer --------------------------------------------------------------------------------------------------------
 
-    def read(self, operation_id: str, query: str, passages: list[dict], index, request: dict, transcripts: bool) -> GraphRead:
+    def read(self, operation_id: str, query: str, passages: list[dict], index, request: dict, transcripts) -> GraphRead:
         """The load, the seeds, the candidates and the join, inside `GRAPH_DEADLINE`. `passages` are the search passages as sent
         (numbered 1..N, each with `_model`); `index` gives the notes and units. Returns the sendable candidates and the seeds;
         when the read ends here (a fault, or no seed) it logs `GRAPH_READ` itself and `done` is true, else `finish` logs it."""
@@ -421,6 +425,7 @@ class GraphReader:
         outcome.select_cost = stats.get("cost")
         outcome.counters["facts_scored"] = stats.get("scored", 0)
         outcome.counters["facts_below_score"] = stats.get("below", 0)
+        outcome.counters["facts_rerank_withheld"] = stats.get("withheld", 0)
         outcome.counters["select_ms"] = stats.get("ms", 0)
         read.done = True
         trace.graph_selection(read.operation_id, read.candidates, selected, outcome.facts)
@@ -502,7 +507,7 @@ def select_facts(candidates: list[Candidate], query: str, seeds: Seeds, context)
     at or above `FACT_SCORE_MIN` in score order (ties by rank), at most 12; the code's round robin when no rerank job runs or its
     call cannot be made or fails. What ran, and the counts, go into `context.selection`."""
     stats = context.selection
-    stats.update(by="-", scored=0, below=0, ms=0, cost=None)
+    stats.update(by="-", scored=0, below=0, withheld=0, ms=0, cost=None)
     if not candidates:
         return []
     reranker = context.reranker
@@ -520,17 +525,20 @@ def select_facts(candidates: list[Candidate], query: str, seeds: Seeds, context)
     if reranker.precheck() is not None:
         trace.denied(context.operation_id, "rerank", "select", "held")
         return fallback("code_refused")
-    # A recording's fact reaches the rerank job only when that job may receive transcripts; else it is left out of the request, and
-    # only the code's selection may choose it (it is a candidate at all only because the answer's own provider may receive them).
-    scorable = [candidate for candidate in candidates if reranker.job.job.transcripts or not candidate.recording]
+    # The rerank job gets each line as its own consent allows, not as the answer's does: that one can be wider. A part it may not have is left
+    # out; a fact that cannot be said without one is not in the request, and only the code's selection may choose it.
+    consent = reranker.job.job.consent
+    lines = [(candidate, candidate.parts.line(consent)) for candidate in candidates]
+    scorable = [(candidate, line) for candidate, line in lines if line is not None]
+    stats["withheld"] = len(candidates) - len(scorable)
     if not scorable:
         return fallback("code_transcripts_held")
     row = context.reserve()
     if row is None:
         trace.denied(context.operation_id, "rerank", "select", "cap")
         return fallback("code_daily_cap")
-    sent = scorable[:RERANK_FACTS]
-    documents = [f'{candidate.line} — "{candidate.quote}"' for candidate in sent]
+    documents = [f'{line} — "{candidate.quote}"' for candidate, line in scorable[:RERANK_FACTS]]
+    sent = [candidate for candidate, _line in scorable[:RERANK_FACTS]]
     deadline = min(context.timing.select_deadline, left - 1)
     local = reranker.job.job.locality == "local"
     try:
@@ -556,14 +564,6 @@ def select_facts(candidates: list[Candidate], query: str, seeds: Seeds, context)
 
 
 # -- the join, the seeds, the walk -------------------------------------------------------------------------------------------
-
-
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
-
-
-def one_line(text: str) -> str:
-    """A name or value as one line: line breaks and control characters become one space."""
-    return _CONTROL.sub(" ", text).strip()
 
 
 _RANGE = re.compile(r"(\d+)-(\d+)")
@@ -608,22 +608,70 @@ class _Joined:
     stale: bool = False
 
 
+class _Names:
+    """The words of the store's names: of those that a recording gave (`heard`), and of those that another source gave (`opened`), with the
+    notes that gave them. A name of both is in both."""
+
+    def __init__(self, keys: Keys, heard: dict[tuple, frozenset], opened: dict[str, dict], tick) -> None:
+        held: dict[tuple, list[tuple]] = {}
+        for row, name in enumerate(heard):
+            if row % TICK_ROWS == 0:
+                tick()
+            for word in dict.fromkeys(name):
+                held.setdefault(word, []).append(name)
+        self.keys, self.heard, self.opened, self.tick = keys, Words(keys, held), list(opened.items()), tick
+        # the recordings of a word, and the names of several words, each under its rarest one
+        self.sources = {word: frozenset().union(*(heard[name] for name in names)) for word, names in held.items()}
+        self.under: dict[tuple, list[tuple]] = {}
+        for name, digests in heard.items():
+            if len(name) > 1:
+                self.under.setdefault(min(name, key=lambda word: len(held[word])), []).append((name, digests))
+        self.others: Words | None = None
+        self.given: dict[tuple, set[int]] = {}
+
+    def notes_with(self, words: tuple[tuple, ...]):
+        """The notes that gave a name with all these words (None: no known note), each once."""
+        if self.others is None:
+            for row, (form, _notes) in enumerate(self.opened):
+                if row % TICK_ROWS == 0:
+                    self.tick()
+                for word in self.keys.words(form):
+                    self.given.setdefault(word, set()).add(row)
+            self.others = Words(self.keys, self.given)
+        with_each = [set().union(*(self.given[other] for _close, other in self.others.all(word))) for word in words]
+        notes = (note for row in sorted(set.intersection(*with_each) if with_each else ()) for note in self.opened[row][1])
+        seen = set()
+        for note in notes:
+            if note not in seen:
+                seen.add(note)
+                yield note
+
+
 class _Run:
     def __init__(self, reader, loaded: Loaded, normal, query, passages, index, request, transcripts, end, outcome) -> None:
         from kos_search.answer import _model_text, cue_form, cue_pattern, cut_at, is_speech      # answer.py imports this module: bound late
 
         self.reader, self.loaded, self.normal = reader, loaded, normal
         self.query, self.passages, self.index, self.request = query, passages, index, request
-        self.transcripts, self.end, self.out = transcripts, end, outcome
+        self.transcripts, self.end, self.out = as_consent(transcripts), end, outcome
         self.model_text, self.cut_at, self.is_speech = _model_text, cut_at, is_speech
         self.cue_form, self.cue_pattern = cue_form, cue_pattern
         self.notes = _Notes(index, request)
         self.joins: dict[str, _Joined] = {}
         self.search_units = {(p["contentId"], p["unitId"]): p for p in passages}
         self.counters = outcome.counters
-        self.recorded: set[str] | None = None     # Lake IDs of the objects whose name is read only from a recording
+        self.recorded: set[str] | None = None     # Lake IDs of the objects whose name may not go to the answer's job
+        self.sources: dict[str, frozenset] | None = None     # the recordings an object's name is read from, when only recordings gave it
+        self.called: dict[str, list[str]] | None = None      # the objects of each name
+        self.open_notes: dict[str, set] = {}      # of the other objects, the notes that gave the name; None among them: a note not known
+        self.known: tuple[dict, _Names] | None = None      # the forms of the store and where they are read from (`known_forms`)
+        self.keys = Keys(normal, minimum=WORD_PREFIX_MIN, short_tail=PREFIX_SHORT_TAIL, long_tail_at_min=PREFIX_LONG_TAIL_AT_MIN,
+                         long_tail=PREFIX_LONG_TAIL)
         self.forms: dict[str, str] = {}
         self.recording: set[str] | None = None    # the digests of the sources that are recordings
+        self.texts: dict[str, Text] = {}          # the words of a note, by its content ID
+        self.said: dict[str, Text] = {}           # the words of a passage or of a part, by its text
+        self.vouched: dict[tuple, bool] = {}
         self.passage_lakes: dict[int, list[str]] = {}    # a search passage's objects before the cap of 12 (and before the name rule)
         self.by_passage: dict[int, list[str]] = {}
         self.sourced: dict[str, bool] = {}
@@ -696,6 +744,14 @@ class _Run:
     def digest(content_id: str) -> str:
         return content_id.split(":", 1)[-1]
 
+    def held(self, content_id: str, speech: bool = False) -> bool:
+        """Whether what a source holds may not go to the answer's job: it is a recording (or the unit is speech) and the consent
+        does not name its digest. One test for the passages, facts, values, dates, conflicts and review entries (SPEC-327 B5)."""
+        if self.transcripts.everything:
+            return False
+        digest = self.digest(content_id)
+        return (speech or digest in self.recordings()) and not self.transcripts.goes(digest)
+
     def recordings(self) -> set[str]:
         """The digests of the sources that are recordings: any run of the digest read `transcripts`, or the index holds the digest
         as a recording note (`reader = 'speech'` or `kind = 'media'`, whatever the trash and the filters). One query of `notes`."""
@@ -717,32 +773,202 @@ class _Run:
         return self.recording
 
     def recorded_names(self) -> set[str]:
-        """The objects whose name is read only from a recording, when transcripts may not go to the answer's provider: every
+        """The objects whose name is read only from recordings, none of which may go to the answer's job. Empty when all may go."""
+        if self.recorded is None:
+            self.recorded = set() if self.transcripts.everything else {
+                lake for lake, digests in self.name_sources().items() if not any(map(self.transcripts.goes, digests))}
+        return self.recorded
+
+    def name_sources(self) -> dict[str, frozenset]:
+        """The objects whose name is read only from recordings, with the digests of these, whatever the answer's job may receive: every
         row of the name (the object's `idx_keys` rows of the `norm_key` of a `name` row) has a run whose source's digest is a
         recording, by any run of that digest with `material = 'transcripts'` or by the index's own recordings. A row with no
-        run, or a run `run_runs` does not list, is no recording source. Empty when transcripts may go."""
-        if self.recorded is not None:
-            return self.recorded
-        self.recorded = set()
+        run, or a run `run_runs` does not list, is no recording source."""
+        if self.sources is not None:
+            return self.sources
+        self.sources = {}
         loaded = self.loaded
-        if self.transcripts or not loaded.runs:
-            return self.recorded
-        recording = self.recordings()
+        recording = self.recordings() if loaded.runs else ()
+        if not recording:
+            return self.sources
         names: dict[str, set[str]] = {}
         for row, (lake, _form, norm_key, _latin, form_kind, _run) in enumerate(loaded.keys):
             if row % TICK_ROWS == 0:
                 self.tick()
             if form_kind == "name":
                 names.setdefault(lake, set()).add(norm_key)
-        rows: dict[str, list[bool]] = {}
+        rows: dict[str, list[str | None]] = {}
         for row, (lake, _form, norm_key, _latin, _kind, run) in enumerate(loaded.keys):
             if row % TICK_ROWS == 0:
                 self.tick()
             if norm_key in names.get(lake, ()):
                 known = loaded.runs.get(run) if run else None
-                rows.setdefault(lake, []).append(bool(known and known[0] and self.digest(known[0]) in recording))
-        self.recorded = {lake for lake, flags in rows.items() if flags and all(flags)}
-        return self.recorded
+                digest = self.digest(known[0]) if known and known[0] else None
+                rows.setdefault(lake, []).append(digest if digest in recording else None)
+                if digest not in recording:
+                    self.open_notes.setdefault(lake, set()).add(known[0] if known and known[0] else None)
+        self.sources = {lake: frozenset(digests) for lake, digests in rows.items() if None not in digests}
+        return self.sources
+
+    def known_forms(self) -> tuple[dict, "_Names"]:
+        """Every form of the store in its check form, with the recordings it is read from, or None for one that another source gave too; and
+        the words of the forms. A form that a recording and a document gave is among the heard ones as well: whether the document holds it is
+        asked of its note (`open_name`), because the graph's model may have written it there from the names of the store."""
+        if self.known is None:
+            recording, sources, forms = self.recordings(), {}, {}
+            opened: dict[str, dict] = {}              # form -> its notes, in the order of the store
+            for row, (_lake, form, norm_key, _latin, _kind, run) in enumerate(self.loaded.keys):
+                if row % TICK_ROWS == 0:
+                    self.tick()
+                source = self.loaded.runs.get(run) if run else None
+                content = source[0] if source and source[0] else None
+                digest = self.digest(content) if content else None
+                closed = digest in recording
+                sources.setdefault(norm_key, set()).add(digest if closed else None)
+                forms.setdefault(check_form(one_line(form)), set()).add(norm_key)
+                if not closed:
+                    opened.setdefault(form, {})[content] = True
+            origin, heard = {}, {}
+            for row, (form, norm_keys) in enumerate(forms.items()):
+                if row % TICK_ROWS == 0:
+                    self.tick()
+                digests = frozenset().union(*(sources[key] for key in norm_keys))
+                origin[form] = None if None in digests else digests
+                if (from_recordings := digests - {None}) and any(char.isalpha() for char in form):
+                    words = tuple(self.keys.words(form))
+                    heard[words] = heard.get(words, frozenset()) | from_recordings
+            self.known = origin, _Names(self.keys, heard, opened, self.tick)
+        return self.known
+
+    def note_words(self, content_id: str) -> Text:
+        """The words of a note, as the index holds it."""
+        if content_id not in self.texts:
+            self.texts[content_id] = Text(self.keys, "\n".join(unit["text"] for unit in self.notes.of(content_id)))
+        return self.texts[content_id]
+
+    def words_of(self, text: str) -> Text:
+        if text not in self.said:
+            self.said[text] = Text(self.keys, check_form(one_line(text)))
+        return self.said[text]
+
+    def open_name(self, words: tuple[tuple, ...]) -> bool:
+        """Whether a name that a source other than a recording gave holds these words. The graph's model wrote that name too, with every name of the store
+        before it, so it counts only when the note it is from holds the words; a name of no known note was not read from a recording. At most
+        `NOTES_ASKED` notes are read; a word that only a further one holds stays withheld."""
+        if words not in self.vouched:
+            names = self.known_forms()[1]
+            self.vouched[words] = any(note is None or self.note_words(note).names(words) for note in islice(names.notes_with(words), NOTES_ASKED))
+        return self.vouched[words]
+
+    def foreign(self, text: str, beside: str, notes) -> tuple:
+        """What a text of these notes needs besides them: the recordings of every word in it that belongs to a name a recording gave, and
+        that neither the passage, nor the notes, nor an open name holds; and of every such name of several words that stands in it whole. The
+        graph's model writes a value or a task's name with the names of the whole store before it, so a document's own fact can hold one, in
+        any case and shortened to a surname."""
+        if not self.recordings():
+            return ()
+        names, said, found = self.known_forms()[1], self.words_of(text), []
+
+        def open_(words: tuple[tuple, ...]) -> bool:
+            return self.words_of(beside).names(words) or any(self.note_words(note).names(words) for note in notes) or self.open_name(words)
+
+        for word in dict.fromkeys(said.order):
+            heard = names.heard.best(word)
+            if not heard:
+                continue
+            if any(char.isalpha() for char in word[0][1]) and not open_((word,)):
+                found += [names.sources[other] for other in heard]
+            for _close, other in names.heard.all(word):
+                found += [digests for name, digests in names.under.get(other, ()) if said.names(name) and not open_(name)]
+        return tuple(dict.fromkeys(found))
+
+    def listed_name(self, name: str, passage_text: str, content_id: str) -> frozenset | None:
+        """The recordings a name that a fact's evidence stores is read from, or None when it is open: the passage or the fact's own note holds
+        it, or another source gave it to an object. An empty set: nothing of the store bears it (any more), so its origin is unknown."""
+        if not self.recordings():
+            return None
+        words = tuple(self.words_of(name).order)
+        if self.words_of(passage_text).names(words) or self.note_words(content_id).names(words):
+            return None
+        if self.called is None:
+            self.called = {}
+            for lake, obj in self.loaded.objects.items():
+                self.called.setdefault(obj["name"], []).append(lake)
+        found = [self.name_sources().get(lake) for lake in self.called.get(name, ())]
+        if not found:
+            return self.known_forms()[0].get(check_form(one_line(name)), frozenset())
+        return None if None in found else frozenset().union(*found)
+
+    # -- the parts of a fact's line (`fact_line.py`) --------------------------------------------------------------------------------
+
+    def part(self, text: str, source: str, a: dict, passage_text: str, *, limit: int | None = None, lake: str | None = None,
+             note: str | None = None, recording: bool = False, read: str | None = None) -> Part:
+        """The one place where a text of the store becomes a part of the line of the fact `a`: what a consent must cover follows from where
+        the text is read from. `lake` is the object of a name, `note` the other note of a `NOTE`, `read` what of the text is read from there
+        when the code adds words of its own."""
+        own = a["content_id"]
+        if source == REGISTRY or source == FIXED and text in fact_line.VOCABULARY:
+            needs = ()
+        elif source in (OWN, NOTE):
+            read_from = note if source == NOTE else own
+            digest = self.digest(read_from)
+            needs = (frozenset({digest}),) if recording or digest in self.recordings() else ()
+            needs += self.foreign(text if read is None else read, passage_text, (read_from,))
+        elif source == NAME:
+            only = self.name_sources().get(lake)
+            if only is not None:
+                words = tuple(self.words_of(text).order)
+                needs = () if self.words_of(passage_text).names(words) or self.note_words(own).names(words) else (only,)
+            else:
+                notes = self.open_notes.get(lake, {None})
+                needs = () if None in notes else self.foreign(text, passage_text, {own, *notes})
+        else:                      # NAMED, and a word that the vocabulary does not know
+            only = self.listed_name(text, passage_text, own)
+            needs = self.foreign(text, passage_text, (own,)) if only is None else (only,)
+        return Part(text, source, needs, limit)
+
+    def fact_line(self, fact: dict, dates: tuple, passage_text: str, recording: bool = False) -> FactLine:
+        """The parts of a fact's line. Nothing else of the store may reach a line."""
+        a, shown = fact["a"], fact["shown"]
+
+        def part(text, source, **more) -> Part:
+            return self.part(text, source, a, passage_text, **more)
+
+        def end(lake: str) -> tuple[Part, Part]:
+            obj = self.loaded.objects[lake]
+            return part(obj["type"], REGISTRY), part(obj["name"], NAME, lake=lake)
+
+        target = value = None
+        if a["kind"] == "link":
+            target = end(a["value"])
+        elif shown[2]:
+            value = end(shown[2])[1]
+        else:
+            value = part(shown[1], REGISTRY if shown[0] == "member" else OWN, recording=recording,
+                         limit=VALUE_TEXT_CHARS if shown[0] == "text" else FACT_TEXT_CHARS)
+        head, fields = (), []
+        if "evidence" in a:
+            ev, marks = a["evidence"], self.marks_of(a)
+            head = part(ev["kind"], FIXED), part(ev["basis"], FIXED)
+            if ev.get("modality"):
+                fields.append(Field("modality", (part(ev["modality"], FIXED),)))
+            fields.append(Field("marks", tuple(part(mark, FIXED) for mark in marks)))
+            if ev.get("speaker"):
+                fields.append(Field("speaker", (part(ev["speaker"], NAMED, limit=NAME_CHARS),)))
+            if ev.get("asWritten"):
+                fields.append(Field("as written", (part(ev["asWritten"], OWN, recording=recording, limit=40),)))
+            qualifier = ev.get("yearQualifier")
+            if qualifier and qualifier.get("basis"):
+                fields.append(Field("year basis", (part(str(qualifier["basis"]), FIXED, limit=40),)))
+            fields.append(Field("alternatives", tuple(part(alt["asWritten"], NOTE, note=alt["contentId"], limit=30)
+                                                      for alt in self.alternatives_of(a, marks)), " / ", counted=True))
+            if "identity_unresolved" in marks:
+                named = [c if isinstance(c, str) else str(c.get("name", "")) for c in ev.get("candidates") or ()]
+                fields.append(Field("candidates", tuple(part(name, NAMED, limit=30) for name in named if name), most=3))
+        return FactLine(fact=(frozenset({self.digest(a["content_id"])}),) if recording else (), subject=end(a["subject"]),
+                        relation=part(a["relation"], REGISTRY), target=target, value=value,
+                        moment=part(self.moment(a, dates), OWN, recording=recording, read=" ".join(filter(None, dates))), current=fact["current"],
+                        head=head, fields=tuple(fields), room=LINE_BYTES - len("[G12] ") - len(" | passage 99"), longest=NAME_CHARS)
 
     def name_goes(self, lake: str, passage_text: str) -> bool:
         """Whether an object's name may be shown beside this text: unless it is read only from a recording, or the text holds it."""
@@ -762,7 +988,7 @@ class _Run:
         """`(valid_from, valid_to)` as they may be sent: when transcripts may not go and the fact's own note is a recording, a date
         that does not occur as whole words in the passage's sent text is left out (`None`); the fact is kept. A second guard behind
         step 7 of the read, which withholds every fact of a recording while transcripts may not go (SPEC-105 Amendment 2)."""
-        if self.transcripts or self.digest(a["content_id"]) not in self.recordings():
+        if not self.held(a["content_id"]):
             return a["valid_from"], a["valid_to"]
         return tuple(date if not date or self.occurs(date, passage_text) else None for date in (a["valid_from"], a["valid_to"]))
 
@@ -772,9 +998,9 @@ class _Run:
         `graph.facts` carries whole, is tested too. Everything else goes. A second guard behind step 7 of the read, which withholds
         every fact of a recording while transcripts may not go (SPEC-105 Amendment 2)."""
         shown = fact["shown"]
-        if self.transcripts or not shown or shown[0] not in ("text", "date", "number"):
+        if not shown or shown[0] not in ("text", "date", "number"):
             return True
-        if self.digest(fact["a"]["content_id"]) not in self.recordings():
+        if not self.held(fact["a"]["content_id"]):
             return True
         return self.occurs(shown[1], passage_text)
 
@@ -786,49 +1012,7 @@ class _Run:
         owner, always last. No word list stands here: a question word is a word key, and a form word is counted or not by how many
         objects hold it."""
         normal, loaded, counters = self.normal, self.loaded, self.counters
-        limits = dict(minimum=WORD_PREFIX_MIN, short_tail=PREFIX_SHORT_TAIL, long_tail_at_min=PREFIX_LONG_TAIL_AT_MIN,
-                      long_tail=PREFIX_LONG_TAIL)
-        def script_of(word: str) -> str:
-            """The Unicode script of the word's first letter (its character name's first word): a property of the characters, not a word list."""
-            for char in word:
-                if char.isalpha():
-                    return unicodedata.name(char, "?").split(" ")[0]
-            return "-"
-
-        def project(key: str, script: str) -> str | None:
-            """The Latin projection of a Cyrillic or Latin word by the store's fixed table, used only to compare words of two different
-            scripts (a Cyrillic word with a Latin one); any other script has none."""
-            return (normal.latin_key(key) or None) if script in ("CYRILLIC", "LATIN") else None
-
-        def word_of(word: str) -> tuple:
-            key = normal.word_key(word)
-            script = script_of(key)
-            return ((script, key), project(key, script))
-
-        def shared_start(x: str, y: str) -> int:
-            count = 0
-            for c, d in zip(x, y):
-                if c != d:
-                    break
-                count += 1
-            return count
-
-        def closeness(question_word: tuple, holder_word: tuple) -> tuple | None:
-            """How a question word meets a form word: `(2, n)` for an equal key, `(1, n)` for the prefix match, else None. Inside one
-            script only the word keys are compared. Between two different scripts only the Latin projections are, so no letter is
-            loosened (doubled letters, y and i) between words of the same script."""
-            (script_q, key_q), proj_q = question_word
-            (script_h, key_h), proj_h = holder_word
-            if script_q == script_h:
-                if key_q == key_h:
-                    return (2, len(key_q))
-                return (1, shared_start(key_q, key_h)) if normal.prefix_match(key_q, key_h, **limits) else None
-            if proj_q and proj_h:
-                if proj_q == proj_h:
-                    return (2, len(proj_q))
-                return (1, shared_start(proj_q, proj_h)) if normal.prefix_match(proj_q, proj_h, **limits) else None
-            return None
-
+        word_of, closeness = self.keys.of, self.keys.closeness
         question: list[tuple] = []
         for word in normal.normalise(self.query).split(" "):
             entry = word_of(word) if word else None
@@ -962,7 +1146,7 @@ class _Run:
             for p in passages:
                 if not claim_evidence.matches_passage(ev, p):
                     continue
-                if not self.transcripts and (self.is_speech(p) or self.digest(cid) in self.recordings()):
+                if self.held(cid, self.is_speech(p)):
                     continue
                 if not self.holds(needle_forms(ev["quote"]), check_form(self.model_text(p))):
                     continue
@@ -1109,8 +1293,7 @@ class _Run:
         if joined.code != "joined" or joined.stale:
             return False
         row = joined.row
-        if not self.transcripts and (self.is_speech(dict(family=row["family"], anchor=row["anchor"]))
-                                     or self.digest(a["content_id"]) in self.recordings()):
+        if self.held(a["content_id"], self.is_speech(dict(family=row["family"], anchor=row["anchor"]))):
             return False
         return True
 
@@ -1178,8 +1361,7 @@ class _Run:
             row = joined.row
             # a speech unit, or any unit of a recording (`recordings()`: the passages' rule, a note of kind `media`, and a note
             # the speech reader cut), holds a transcript: the Harness's `fragment` units of a described recording too
-            if not self.transcripts and (self.is_speech(dict(family=row["family"], anchor=row["anchor"]))
-                                         or self.digest(a["content_id"]) in self.recordings()):
+            if self.held(a["content_id"], self.is_speech(dict(family=row["family"], anchor=row["anchor"]))):
                 counters["facts_withheld"] += 1
                 continue
             identity = (a["subject"], a["relation"], a["value"], fact["current"])
@@ -1200,30 +1382,28 @@ class _Run:
             if not self.holds(needle_forms(a["quote"]), check_form(text)):
                 counters["facts_beyond_text"] += 1
                 continue
-            shown_lake = fact["shown"][2] if fact["shown"] else None
-            if any(lake and not self.name_goes(lake, text) for lake in (a["subject"], a["value"] if a["kind"] == "link" else shown_lake)):
-                counters["facts_name_withheld"] += 1
-                continue
-            if not self.value_goes(fact, text):
-                counters["facts_value_withheld"] += 1
-                continue
             dates = self.dates_of(a, text)
             if "evidence" in a and not any(d["kind"] != "value" and not d["inferred"] for d in a["evidence"]["dates"]):
                 dates = (None, None)
             recording = (self.is_speech(dict(family=row["family"], anchor=row["anchor"]))
                          or self.digest(a["content_id"]) in self.recordings())
-            self.sendable.append(self.candidate(fact, key, passage, text, dates, joined.stale, len(self.sendable), recording))
+            parts = self.fact_line(fact, dates, text, recording)
+            refused = parts.refused(self.transcripts)
+            if refused or not self.value_goes(fact, text):
+                counters["facts_name_withheld" if refused == "name" else "facts_withheld" if refused == "fact" else "facts_value_withheld"] += 1
+                continue
+            self.sendable.append(self.candidate(fact, key, passage, text, dates, joined.stale, len(self.sendable), parts))
 
     def candidate(self, fact: dict, key: tuple, passage, text: str, dates: tuple, stale: bool, rank: int,
-                  recording: bool = False) -> Candidate:
+                  parts: FactLine) -> Candidate:
         a, shown = fact["a"], fact["shown"]
         other = a["value"] if a["kind"] == "link" else (shown[2] if shown else None)
         return Candidate(
             key=a["key"], subject=self.ref(a["subject"]), relation=a["relation"], object=self.ref(other) if other else None,
             value=None if other or a["kind"] == "link" else shown[1],
             valueKind="object" if a["kind"] == "link" else shown[0], validFrom=dates[0], validTo=dates[1], timeKind=a["time_kind"],
-            current=fact["current"], seeds=fact["seeds"], sourced=passage is not None, rank=rank, recording=recording,
-            quote=unit_form(a["quote"])[:QUOTE_CHARS], line=self.line(fact, dates),
+            current=fact["current"], seeds=fact["seeds"], sourced=passage is not None, rank=rank,
+            quote=unit_form(a["quote"])[:QUOTE_CHARS], line=parts.line(self.transcripts), parts=parts,
             private={"a": a, "shown": shown, "key": key, "passage": passage, "text": text, "dates": dates, "stale": stale})
 
     # -- the facts sent (after the selection) ------------------------------------------------------------------------------------
@@ -1348,13 +1528,20 @@ class _Run:
 
     def public_fact(self, number: int, candidate: Candidate, passage: dict) -> dict:
         a = candidate.private["a"]
+        shown = self.display_fields(a)
+        # the answer's check gets these words beside the line (`answer._fact_line`), so they pass the line's own gate
+        def goes(word) -> bool:
+            return self.part(word, FIXED, a, candidate.private["text"]).goes(self.transcripts)
+
+        shown.update({key: shown[key] if shown[key] and goes(shown[key]) else None for key in ("basis", "modality")},
+                     marks=[mark for mark in shown["marks"] if goes(mark)])
         return {"n": number, "subject": candidate.subject, "relation": candidate.relation, "object": candidate.object,
                 "value": candidate.value, "valueKind": candidate.valueKind, "validFrom": candidate.validFrom,
                 "validTo": candidate.validTo, "timeKind": candidate.timeKind, "passage": passage["n"],
                 "quote": unit_form(a["quote"]), "assertion": candidate.key,
                 "verified": "evidence" in a, **({"evidence": a["evidence"]} if "evidence" in a else {}),
                 "origin": "code" if a["origin"] == "code" else "model", "author": None, "current": candidate.current,
-                **self.display_fields(a)}
+                **shown}
 
     def display_fields(self, a: dict) -> dict:
         """SPEC-326 B7: what a fact shows beside its text on HTTP and MCP; the same keys on every fact (null or empty when absent)."""
@@ -1386,52 +1573,6 @@ class _Run:
                 key = check_form(obj["name"]).casefold()
                 names += [o["name"] for o in self.loaded.objects.values() if o["type"] == "person" and check_form(o["name"]).casefold() == key]
         return list(dict.fromkeys(names)) if len(set(names)) > 1 or len(names) > 1 else []
-
-    def line(self, fact: dict, dates: tuple) -> str:
-        """`task "x" — due date: D | from D | no longer current`: the block's line without `[Gn]` and the passage part; with them at
-        most 300 bytes (room for `[G12] ` and ` | passage 99` is kept)."""
-        a, shown = fact["a"], fact["shown"]
-        room = LINE_BYTES - len("[G12] ") - len(" | passage 99")
-        cut = NAME_CHARS
-        while True:
-            def name(lake: str) -> str:
-                obj = self.loaded.objects[lake]
-                return f'{obj["type"].replace("_", " ")} "{one_line(obj["name"])[:cut]}"'
-
-            relation = a["relation"].replace("_", " ")
-            if a["kind"] == "link":
-                body = f"{name(a['subject'])} — {relation} → {name(a['value'])}"
-            else:
-                kind, text, other = shown
-                body = f"{name(a['subject'])} — {relation}: " + (one_line(self.loaded.objects[other]["name"])[:cut] if other
-                                                                  else one_line(text)[:VALUE_TEXT_CHARS if kind == "text" else FACT_TEXT_CHARS])
-            line = f"{body} | {self.moment(a, dates)} | {'current' if fact['current'] else 'no longer current'}"
-            if "evidence" in a:
-                ev = a["evidence"]
-                line = f'{ev["kind"]} ({ev["basis"]}) | {line}'
-                shown_fields = [f"modality {ev['modality']}"] if ev.get("modality") else []
-                marks = self.marks_of(a)
-                if marks:
-                    shown_fields.append("marks " + ", ".join(marks))
-                if ev.get("speaker"):
-                    shown_fields.append("speaker " + one_line(ev["speaker"])[:NAME_CHARS])
-                if ev.get("asWritten"):
-                    shown_fields.append("as written " + one_line(ev["asWritten"])[:40])
-                qualifier = ev.get("yearQualifier")
-                if qualifier and qualifier.get("basis"):
-                    shown_fields.append("year basis " + one_line(str(qualifier["basis"]))[:40])
-                alternatives = self.alternatives_of(a, marks)
-                if alternatives:
-                    shown_fields.append("alternatives " + " / ".join(one_line(alt["asWritten"])[:30] for alt in alternatives)
-                                        + f" ({len(alternatives)})")
-                if "identity_unresolved" in marks and ev.get("candidates"):
-                    names = [c if isinstance(c, str) else str(c.get("name", "")) for c in ev["candidates"][:3]]
-                    shown_fields.append("candidates " + ", ".join(one_line(n)[:30] for n in names if n))
-                if shown_fields:
-                    line = f"{line} | {'; '.join(shown_fields)}"
-            if len(line.encode("utf-8")) <= room or cut <= 8:
-                return line
-            cut -= 8
 
     @staticmethod
     def moment(a: dict, dates: tuple) -> str:

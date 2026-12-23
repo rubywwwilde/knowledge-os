@@ -11,7 +11,7 @@ import * as DataDir from "./DataDir.ts"
 import { classOfCause, PassCounters, PipelineHandoff, PipelineReoffer, registrationFor, type PassCountersState } from "./FolderWatch.ts"
 import { reader as uploadHistory } from "./UploadHistory.ts"
 import { protectedUploadNames, makeUploadHandoff, makeUploadNames, fileName as uploadNamesFile, UploadHandoff, uploadRegistrations } from "./UploadNames.ts"
-import type { ExtractGraphJob, ModelsCheck } from "./ModelConfigCheck.ts"
+import type { ConfigRefusal, ExtractGraphJob, ModelsCheck } from "./ModelConfigCheck.ts"
 import { retrySettingsFrom } from "./FailureClasses.ts"
 import { recordDiagnostic, releaseCommit } from "./OperationsDiagnostics.ts"
 import { registerService } from "./ServiceControl.ts"
@@ -44,7 +44,7 @@ export class GraphJobCheck extends Context.Service<GraphJobCheck, {
 export type ModelsPageState =
   | { readonly kind: "not_checked" }
   | { readonly kind: "disabled" }
-  | { readonly kind: "check_failed"; readonly reason: "invalid_model_config" | "model_config_check_failed"; readonly at: Date }
+  | { readonly kind: "check_failed"; readonly reason: "invalid_model_config" | "model_config_check_failed"; readonly at: Date; readonly refusals?: ReadonlyArray<ConfigRefusal> }
   | { readonly kind: "read"; readonly check: ModelsCheck; readonly at: Date; readonly generation?: number; readonly labels?: ReadonlySet<string> }
 
 export class ModelsPageCheck extends Context.Service<ModelsPageCheck, {
@@ -220,7 +220,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
         pipelineTrace("Pipeline", "DIAGNOSTIC_FAILED", { reason: "unwritable" }, 10)   // the supervisor goes on
       }
     },
-    checkFailed: (reason, at) => { modelsPage = { kind: "check_failed", reason, at } },
+    checkFailed: (reason, at, refusals) => { modelsPage = { kind: "check_failed", reason, at, ...(refusals === undefined ? {} : { refusals }) } },
     ready: (ready) => {
       queue.ready(ready)
       // The private in-process acceptance harness subscribes before launching main.

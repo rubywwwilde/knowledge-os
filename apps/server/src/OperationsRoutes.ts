@@ -42,11 +42,11 @@ export const OperationsRoutes = HttpRouter.use(Effect.fnUntraced(function*(route
 
   yield* router.add("GET", "/operations/status", Effect.suspend(() => {
     const operationId = randomUUID()
-    return operations.status(operationId).pipe(Effect.map((status) => reply(operationId, status)))
+    return operations.status(operationId, "http").pipe(Effect.map((status) => reply(operationId, status)))
   }))
   yield* router.add("GET", "/operations/diagnostics", Effect.suspend(() => {
     const operationId = randomUUID()
-    return operations.diagnostics(operationId).pipe(Effect.map(({ text }) => HttpServerResponse.text(text, {
+    return operations.diagnostics(operationId, "http").pipe(Effect.map(({ text }) => HttpServerResponse.text(text, {
       status: 200, contentType: "application/json",
       headers: { "cache-control": "no-store", "x-operation-id": operationId, "content-disposition": "attachment; filename=\"diagnostics.json\"" }
     })))

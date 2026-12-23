@@ -102,7 +102,7 @@ add("QUERY_UNITS", "part", "parts result_units")
 add("QUERY_ANSWERED", "", "notes units", """
     query_chars query_terms allowed_contents words exact vector elapsed_ms vectors vectors_upstream vector_ms embed_ms
     embed_requests reranker reranked rerank_ms rerank_requests rerank_documents rerank_digest rerank_score_digest
-    rerank_notes rerank_reserved beyond_cap cost semantic_units""")
+    rerank_notes rerank_reserved rerank_withheld beyond_cap cost semantic_units""")
 add("QUERY_FAILED", "reason", "", "http_status error_class")
 add("ANSWER_SEARCH", "", "search_operation_id search_reused units")
 add("ANSWER_SPEND", "ledger_row spend_state", "booked_cost")
@@ -163,9 +163,9 @@ add("CITATION_CONTEXT_ISSUED", "context_id", "citation_id", binding + "segment")
 add("CITATION_REJECTED CITATION_CANCELLED CITATION_FAILED", "", "channel reason", binding + "fallback field bytes client_attempt_id")
 add("CITATION_RETURNED", "", "channel citation_id answer_operation_id kind fallback reason",
     binding + location + requested +
-    "matches choices context_unavailable fragment_sha256 fragment_bytes original_offset")
-add("BLOB_OPENED BLOB_VERIFIED BLOB_CLOSED BLOB_REFUSED BLOB_CLOSE_FAILED", "open_ordinal", "channel stage",
-    "digest preview_operation_id answer_operation_id citation_id reason code error_class size")
+    "matches choices context_unavailable fragment_sha256 fragment_bytes original_offset clip_method")
+add("BLOB_OPENED BLOB_VERIFIED BLOB_CLOSED BLOB_UNCHANGED BLOB_REFUSED BLOB_CLOSE_FAILED", "", "channel stage",
+    "open_ordinal digest preview_operation_id answer_operation_id citation_id reason code error_class size")
 add("ORIGINAL_STARTED ORIGINAL_FINISHED ORIGINAL_FAILED", "", "channel stage",
     "digest preview_operation_id answer_operation_id citation_id outcome reason code error_class status result bytes size start length")
 
@@ -213,6 +213,7 @@ def schema(block, row):
 # fields (models, reasons, etc.) are compared in process and never returned.
 CODES = {
     "completeness": {"complete", "partial"},
+    "clip_method": {"seek", "start"},
     "provider_stage": set(CALLER),
     "provider_reason": set("""
         preflight budget requests timeout transport http_status stream_invalid stream_cut provider_refused

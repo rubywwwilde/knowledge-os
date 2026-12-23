@@ -199,7 +199,7 @@ const serviceReasons = new Set([
   "job_without_egress", "legacy_variable_with_file", "override_invalid", "override_provider_unknown", "key_missing",
   "key_file_unsafe", "egress_not_allowed", "off",
   "config_file_too_large", "config_file_missing", "job_layer_not_allowed", "search_rule_invalid", "override_provider_mismatch",
-  "answer_cap_invalid", "job_retired"
+  "answer_cap_invalid", "job_retired", "cloud_forbidden", "model_unavailable"
 ])
 
 export function serviceReason(reason: string | undefined): string {
@@ -444,10 +444,15 @@ export class ItemHistory {
         if (!this.#received || (this.#current?.transition && !this.#current.finished)) {
           throw PipelineFailure.withReason("invalid_feed")
         }
-        this.epoch = entry.seq
+        // A published later reading (SPEC-327 B2.3) carries the number it was converted and written under: older than its own event, and
+        // newer than the epoch before it. A person's start carries none, and its own number is the epoch.
+        if (entry.epoch !== undefined && (entry.epoch >= entry.seq || entry.epoch <= this.epoch || entry.step !== undefined)) {
+          throw PipelineFailure.withReason("invalid_feed")
+        }
+        this.epoch = entry.epoch ?? entry.seq
         this.describeOnly = entry.step === "describe"
-        if (this.#baseline !== undefined && entry.seq > this.#baseline) {
-          this.firstRestart ??= entry.seq
+        if (this.#baseline !== undefined && this.epoch > this.#baseline) {
+          this.firstRestart ??= this.epoch
         }
         this.#current = undefined
         this.#convert = undefined
@@ -579,7 +584,9 @@ export const ItemRow = Schema.Struct({
   lost: Counter,
   note: Schema.NullOr(Schema.Struct({sha256: Digest, bytes: Counter})),
   previous_note: Schema.NullOr(Schema.Struct({epoch: Counter, sha256: Digest})),
-  refusal: Schema.NullOr(Schema.Struct({reason: Schema.String, hint: Schema.optionalKey(Schema.String), submission_id: Schema.optionalKey(Uuid)}))
+  refusal: Schema.NullOr(Schema.Struct({reason: Schema.String, hint: Schema.optionalKey(Schema.String), submission_id: Schema.optionalKey(Uuid)})),
+  // SPEC-327 B2.6: pictures nobody has read, and what happens to them: `first`, the description waits for them; `due`, read by itself when the page model answers; `person`, only a person's start.
+  unread_pages: Schema.optionalKey(Schema.Literals(["first", "due", "person"]))
 })
 export type ItemRow = typeof ItemRow.Type
 

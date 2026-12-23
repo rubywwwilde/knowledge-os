@@ -154,6 +154,14 @@ describe("GET /configuration/models", () => {
       }
     })))
 
+  it.effect("passes on why the file was refused (SPEC-327 B1)", () =>
+    withDir((dir) => Effect.gen(function*() {
+      const refusals = [{ reason: "cloud_forbidden", provider: "cloudy" }]
+      const state: ModelsPageState = { kind: "check_failed", reason: "invalid_model_config", at: DateTime.toDateUtc(yield* DateTime.now), refusals }
+      const call = yield* served(() => state, dir)
+      assert.deepStrictEqual((yield* Effect.promise(() => call())).json.refusals, refusals)
+    })))
+
   it.effect("flags a models file whose bytes changed since the check, and not one only touched", () =>
     withDir((dir) => Effect.gen(function*() {
       const path = join(dir, "models.toml")

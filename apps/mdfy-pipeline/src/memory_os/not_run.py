@@ -16,12 +16,33 @@ NOT_DUE = frozenset({"picture_limit", "picture_unsupported", "picture_malformed"
                      "visual_image_limit"})
 
 _LEDGER: ContextVar[Counter | None] = ContextVar("not_run_ledger", default=None)
+_CUT: ContextVar[list | None] = ContextVar("not_run_cut_short", default=None)
 
 
 def note_not_run(reason, units=1):
     ledger = _LEDGER.get()
     if ledger is not None and isinstance(reason, str) and reason not in NOT_DUE and reason != "none":
         ledger[reason] += units
+
+
+def note_cut_short(number, mode):
+    """A picture's text was cut short by the size bound: counted `text_incomplete` (SPEC-108, D2), and told by its number to a later
+    reading, which may not cut short a text that was whole (SPEC-327, B2.5). `number` is None when the caller does not know it."""
+    note_not_run("text_incomplete")
+    cut = _CUT.get()
+    if cut is not None:
+        cut.append((number, mode))
+
+
+@contextmanager
+def cut_short():
+    """Collect the pictures whose text this block cuts short: yields a list of `(number, mode)`."""
+    cut: list = []
+    token = _CUT.set(cut)
+    try:
+        yield cut
+    finally:
+        _CUT.reset(token)
 
 
 @contextmanager

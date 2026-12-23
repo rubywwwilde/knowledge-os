@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { failureClasses } from "./FailureClasses.ts"
+import { checkCodes } from "./PipelineHealth.ts"
 import { digest, identity } from "./KwizProfile.ts"
 import { WorkerHealth } from "./PipelineHealth.ts"
 import { backupEvidence } from "./StorageHealth.ts"
@@ -29,6 +31,28 @@ describe("Workspace health evidence", () => {
     assert.deepEqual(read(summary), summary)
     assert.throws(() => read({ ...summary, marker: "private" }))
     assert.throws(() => read({ ...summary, latestError: { at: "2026-01-01T00:00:00.000000+00:00", reason: "private_marker" } }))
+  })
+
+  it("passes every code of the class table and every check code as it is, and a skipped group with its check (Amendment 1, C3)", () => {
+    const read = Schema.decodeUnknownSync(WorkerHealth, { onExcessProperty: "error" })
+    const group = (reason: string, state = "failed", check?: string) => ({
+      stage: "describe" as const, state, reason, attempts: 0, count: 1, oldestWaitMs: 0, retryInMs: null, ...(check ? { check } : {})
+    })
+    const codes = [...Object.values(failureClasses).flat(), ...checkCodes]
+    const summary = { operation: "019063d0-b3a3-74de-a863-52dd960ea9fe", activity: "idle" as const, attemptLimit: 3,
+      groups: codes.slice(0, 100).map((code) => group(code)), latestError: null }
+    assert.equal(read(summary).groups.length, 100)
+    for (const code of codes) assert.equal(read({ ...summary, groups: [group(code)] }).groups[0]!.reason, code)
+    assert.equal(read({ ...summary, groups: [group("model_not_configured", "skipped", "image_missing")] }).groups[0]!.check, "image_missing")
+    assert.throws(() => read({ ...summary, groups: [group("private_marker")] }))
+  })
+
+  it("says a stop at the first failure by its own code, not as repeating failures", () => {
+    const supervisor = { starts: 1, serverStartedAt: "2026-12-21T00:00:00.000Z", workerStartedAt: null, events: [] }
+    const first = service({ state: "down", reason: "worker_binding" } as any, supervisor, null, null, null, { code: "worker_binding", at: "2026-12-21T00:00:00.000Z", count: 1 })
+    assert.include(first, { state: "stopped", reason: "worker_binding" })
+    const repeated = service({ state: "down", reason: "x" } as any, supervisor, null, null, null, { code: "child_exited", at: "2026-12-21T00:00:00.000Z", count: 5 })
+    assert.include(repeated, { state: "stopped", reason: "repeating_failure" })
   })
 
   it("keeps age without a policy and rejects incomplete, foreign or changed snapshot evidence", async () => {

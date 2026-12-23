@@ -62,7 +62,8 @@ def probe_interpreter():
     Only when the file checks of `runtime()` pass. A failure, a timeout or an interpreter that cannot start marks
     the route unavailable with the reason `interpreter_broken` until the service restarts. Nothing is logged here
     and no path or package output is kept."""
-    if runtime()[0] != "available":
+    # No interpreter named in the environment (the in-process route): there is nothing to run, so nothing is probed and nothing is marked.
+    if runtime()[0] != "available" or PYTHON_SETTING not in os.environ:
         return
     env = {"PATH": os.defpath, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "DO_NOT_TRACK": "1"}
     try:
@@ -76,6 +77,16 @@ def probe_interpreter():
             _state["broken"] = True
 
 
+def recheck():
+    """The worker's check of the runtime while units wait on it (SPEC-324, Amendment 1, C1): the memory of an earlier failure is
+    cleared, the interpreter is probed again, then the runtime is judged. `(outcome, reason)` as `runtime()`."""
+    with _lock:
+        _state["unavailable"] = False
+        _state["broken"] = False
+    probe_interpreter()
+    return runtime()
+
+
 def directory():
     return _state["directory"]
 
@@ -86,6 +97,16 @@ def mark_unavailable():
         changed = not _state["unavailable"]
         _state["unavailable"] = True
     return changed
+
+
+def failed():
+    """Whether a launch or a probe failed since the runtime was last asked: until it is asked again the route takes no file."""
+    return _state["unavailable"] or _state["broken"]
+
+
+def configured():
+    """Whether the route is set up at all, by the settings alone: no file is looked at."""
+    return _state["directory"] is not None and bool(os.environ.get(PYTHON_SETTING)) and bool(os.environ.get(TOKENIZER_SETTING))
 
 
 def timeout_setting():

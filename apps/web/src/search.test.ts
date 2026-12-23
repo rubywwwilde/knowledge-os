@@ -6,6 +6,7 @@ import {
   announcementOf,
   type Answer,
   askAnswer,
+  writtenLimit,
   askStatus,
   checkFailed,
   checkFailedWords,
@@ -14,6 +15,8 @@ import {
   overflowStatements,
   rejectedWordsOf,
   numberWords,
+  yearWords,
+  basisWords,
   scopeWords,
   shownStatements,
   showsCheckFailed,
@@ -419,6 +422,29 @@ describe("the written answer", () => {
     assert.isTrue(Option.isNone(readWritten({})))
   })
 
+  it("waits for a written answer longer than the server does, so a late local answer is not lost (SPEC-327 AC-7)", () => {
+    const source = readFileSync(new URL("../../server/src/Search.ts", import.meta.url), "utf8")
+    const found = /export const answerWaitMs = ([0-9_]+)/.exec(source)
+    assert.isNotNull(found)
+    const serverWait = Number((found as RegExpExecArray)[1]!.replaceAll("_", ""))
+    assert.isAbove(writtenLimit, serverWait)
+    assert.strictEqual(writtenLimit, 210_000)
+  })
+
+  it("stops the old request when the person cancels, even with the longer wait", async () => {
+    const cancel = new AbortController()
+    let seenSignal: AbortSignal | undefined
+    const hanging = (_input: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      seenSignal = init.signal as AbortSignal
+      seenSignal.addEventListener("abort", () => reject(new Error("aborted")))
+    })
+    const pending = askAnswer("q?", "s", cancel.signal, hanging)
+    assert.isFalse(seenSignal!.aborted)
+    cancel.abort()
+    assert.deepStrictEqual(await pending, { kind: "silent" })
+    assert.isTrue(seenSignal!.aborted)
+  })
+
   it("reads the status and says unknown for anything else", async () => {
     assert.strictEqual(await askStatus(new AbortController().signal, reply(200, { state: "configured" })), "configured")
     assert.strictEqual(await askStatus(new AbortController().signal, reply(500, {})), "unknown")
@@ -637,14 +663,20 @@ describe("the written answer", () => {
     assert.strictEqual(moreWords(2), "more in the sources (2)")
   })
 
-  it("words number_not_in_cited plainly, never as an error, and stays silent when the statement also has recited (SPEC-326 Amendment 2)", () => {
+  it("words number_not_in_cited plainly, never as an error, and shows it beside recited too (SPEC-330, point 2)", () => {
     const words = marksOf(statement({ marks: ["number_not_in_cited"] }) as never)
     assert.include(words, numberWords)
-    assert.strictEqual(numberWords, "a number here was not matched in the cited passages; check it")
+    assert.strictEqual(numberWords, "a number or a year here was not matched in the cited passages; check it")
     assert.notMatch(numberWords, /wrong|error|incorrect|false|absent|not written/i)
-    assert.notInclude(marksOf(statement({ marks: ["number_not_in_cited", "recited"] }) as never), numberWords)
+    assert.include(marksOf(statement({ marks: ["number_not_in_cited", "recited"] }) as never), numberWords)
     assert.notInclude(marksOf(statement({ marks: ["scope_passages_found"] }) as never), numberWords)
     assert.notInclude(marksOf(statement({}) as never), numberWords)
+  })
+
+  it("keeps the words of a year inferred where the shared function holds them (SPEC-330, point 1)", () => {
+    assert.strictEqual(yearWords({ written: "до 15 февраля", year: 2027, basis: "modified_time_weak" }),
+      "до 15 февраля · year 2027 inferred from the file's last-change date, which is a weak guide")
+    assert.strictEqual(basisWords("explicit"), "from the text")
   })
 
   it("marks a statement judged against the passages found, an inferred year and `missing` with its scope", () => {

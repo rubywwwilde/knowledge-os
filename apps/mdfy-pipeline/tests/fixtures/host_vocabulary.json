@@ -8,6 +8,10 @@
    "pattern": "(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|-)",
    "sample": "-"
   },
+  "dependency": {
+   "pattern": "(?:container_runtime|docling_runtime|speech_weights|model_endpoint_(?:harness_generate|harness_review|extract_graph|read_pages))",
+   "sample": "model_endpoint_harness_generate"
+  },
   "digest": {
    "pattern": "(?:[a-f0-9]{64}|-)",
    "sample": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -213,7 +217,7 @@
    "sample": "failed"
   },
   "provider_reason": {
-   "pattern": "preflight|budget|requests|timeout|transport|http_status|stream_invalid|stream_cut|provider_refused|rate_limited|provider_allowance|key_refused|context_length_exceeded|unknown|egress_not_allowed|model_abstained|native_text_repeated|model_output_limit|invalid_page_answer|model_answer_invalid|model_unreachable|model_response_limit|receipt_missing|receipt_invalid|model_refused|model_not_configured|model_budget|source_not_authorized|page_not_authorized|visual_unit_not_authorized|model_request_invalid|model_timeout|model_answer_truncated",
+   "pattern": "preflight|budget|requests|timeout|transport|http_status|stream_invalid|stream_cut|provider_refused|rate_limited|provider_allowance|key_refused|context_length_exceeded|unknown|egress_not_allowed|model_abstained|native_text_repeated|model_output_limit|invalid_page_answer|model_answer_invalid|model_unreachable|model_unavailable|model_response_limit|receipt_missing|receipt_invalid|model_refused|model_not_configured|model_budget|source_not_authorized|page_not_authorized|visual_unit_not_authorized|model_request_invalid|model_timeout|model_answer_truncated",
    "sample": "stream_invalid"
   },
   "pass_role": {
@@ -292,7 +296,7 @@
   "roles": "counter",
   "reported": "counter",
   "last_reason": "code",
-  "dependency": "code",
+  "dependency": "dependency",
   "child_end": "code",
   "child_id": "session_identifier",
   "chosen_event": "counter",
@@ -624,6 +628,7 @@
   "read_result_largest": "counter",
   "reader": "code",
   "reader_operation": "identifier",
+  "reading": "counter",
   "reading_ranges": "counter",
   "reading_windows": "counter",
   "readings": "counter",
@@ -792,6 +797,9 @@
   "units": "counter",
   "unmarked_body_sha256": "digest",
   "unread": "counter",
+  "unread_before": "counter",
+  "gained": "counter",
+  "lost": "counter",
   "unreviewed_bytes": "counter",
   "unreviewed_passages": "counter",
   "vad_suppressed": "counter",
@@ -924,7 +932,10 @@
   "vision_mode": "vision_mode",
   "vision_unit": "vision_unit",
   "diagram_retry": "flag",
-  "occurrence": "provider_count"
+  "occurrence": "provider_count",
+  "local_only": "counter",
+  "old_check": "code",
+  "counted": "flag"
  },
  "reasons": [
   "answer_cap_invalid",
@@ -1109,7 +1120,9 @@
   "xlsx_not_workbook",
   "xlsx_note_invalid",
   "xlsx_strict_unsupported",
-  "model_key_refused"
+  "model_key_refused",
+  "model_unavailable",
+  "cloud_forbidden"
  ],
  "trace_only_reasons": [
   "not_checked",
@@ -1126,6 +1139,7 @@
   "granite_reply_invalid",
   "granite_binding_invalid",
   "granite_no_time",
+  "pages_waiting",
   "weights_missing",
   "metal_unavailable",
   "check_failed",
@@ -1361,6 +1375,7 @@
   "json_not_object",
   "docker_unavailable",
   "harness_key_refused",
+  "harness_cloud_forbidden",
   "key_refused",
   "text_incomplete",
   "docker_missing",

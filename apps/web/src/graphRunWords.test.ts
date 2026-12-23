@@ -30,7 +30,7 @@ describe("the words of the graph run", () => {
   it("says why a run ended, the module's reasons included", () => {
     assert.strictEqual(lastLine(finished({ outcome: "refused", reason: "owner_missing" })), "Refused: no owner is recorded for this graph yet")
     assert.strictEqual(lastLine(finished({ outcome: "refused", reason: "store_in_use", exitCode: 3 })), "Refused: another graph run is using the store")
-    assert.include(lastLine(finished({ outcome: "failed", reason: "time_limit" })), "press again to go on where it stopped")
+    assert.include(lastLine(finished({ outcome: "failed", reason: "time_limit" })), "the run took longer than two hours and was stopped; you can press the button to start it again")
     assert.strictEqual(lastLine(finished()), "Done")
   })
 
@@ -122,7 +122,7 @@ describe("the words of the graph run", () => {
 
     it("says the Harness refusals in words, and adds the figures to a Harness run's lines only", () => {
       const refused = figures({ notes: 0, published: 0, passes: 0, drafts: 0, described: 0, unchanged: 0, costUsd: 0, refused: { harness_runtime_unavailable: 1 } })
-      assert.deepStrictEqual(harnessLines(refused), ["Harness cost $0.0000", "Harness refused: Docker or the pinned image isn't available: 1"])
+      assert.deepStrictEqual(harnessLines(refused), ["Harness cost $0.0000", "Harness refused: Docker isn't running or doesn't answer: 1"])
       const lines = countLines(finished({ route: "harness", counts: { done: 1 }, countsFrom: "line", harness: figures() }))
       assert.strictEqual(lines.at(-1), "Harness cost $0.0067")
       assert.deepStrictEqual(countLines(finished({ route: "direct", counts: { done: 1 }, countsFrom: "line" })), ["1 note processed"])
@@ -168,5 +168,42 @@ describe("the words of the graph run", () => {
       const lines = countLines(finished({ route: "harness", counts: { notDone: 1 }, notDoneReasons: { harness_budget: 1 } }))
       assert.strictEqual(lines[0], "1 not done (the run's spend cap was reached: 1)")
     })
+  })
+
+  const stop = (over: Record<string, unknown>) => finished({ job: "process", outcome: "not_done", stopped: "model_endpoint_unavailable", ...over })
+  const next = { scheduled: "the schedule tries again unless Operations shows it as stopped", manual: "you can press the button to start it again" }
+
+  it("says a stop at the model server as it was: what happened, the number once, what next (SPEC-324 C3)", () => {
+    for (const trigger of ["scheduled", "manual"] as const) {
+      const words = (counts: Record<string, number> | undefined) => endedWords("model_endpoint_unavailable", undefined, stop({ trigger, counts }))
+      assert.strictEqual(words({ notes: 0, notStarted: 30 }), `the model server did not answer before the first note; 30 notes wait; ${next[trigger]}`)
+      assert.strictEqual(words({ notes: 0, notStarted: 1 }), `the model server did not answer before the first note; 1 note waits; ${next[trigger]}`)
+      assert.strictEqual(words({ notes: 0, notStarted: 0 }), `the model server did not answer before the first note; no note waits; ${next[trigger]}`)
+      assert.strictEqual(words({ notes: 2, notStarted: 30 }), `the model server stopped answering after 2 notes were taken; 30 other notes wait; ${next[trigger]}`)
+      assert.strictEqual(words({ notes: 1, notStarted: 1 }), `the model server stopped answering after 1 note was taken; 1 other note waits; ${next[trigger]}`)
+      assert.strictEqual(words({ notes: 2, notStarted: 0 }), `the model server stopped answering after 2 notes were taken; no other note waits; ${next[trigger]}`)
+      assert.strictEqual(words({ notes: 2 }), `the model server stopped answering after 2 notes were taken; ${next[trigger]}`)   // no number: nothing said of it
+      assert.strictEqual(words(undefined), `the model server did not answer before the first note; ${next[trigger]}`)
+      // The number is said once: the "not started" line does not say it again, and no sentence promises "by itself" or a time.
+      const lines = countLines(stop({ trigger, counts: { notes: 0, notStarted: 30 } })).join(" | ")
+      assert.strictEqual(lines.match(/30/g)?.length, 1)
+      assert.notInclude(lines, "not started")
+      assert.notInclude(lines, "by itself")
+      assert.notInclude(lines, "next scheduled time")
+    }
+    assert.strictEqual(endedWords("model_endpoint_unavailable"), "the model server did not answer")
+    // Another stop keeps its "not started".
+    assert.include(countLines(finished({ counts: { notStarted: 1 }, stopped: "allowance_exhausted" })).slice(-1)[0]!, "1 note not started")
+  })
+
+  it("says the time limit of a graph run on both routes with what next, and keeps an apply's words", () => {
+    for (const trigger of ["scheduled", "manual"] as const) {
+      for (const [route, hours] of [["direct", "two"], ["harness", "four"]] as const) {
+        const line = lastLine(finished({ job: "process", outcome: "failed", reason: "time_limit", trigger, route }))
+        assert.strictEqual(line, `Failed: the run took longer than ${hours} hours and was stopped; ${next[trigger]}`)
+        assert.notInclude(line, "press again")
+      }
+    }
+    assert.include(lastLine(finished({ job: "apply", outcome: "failed", reason: "time_limit" })), "press again to go on where it stopped")
   })
 })

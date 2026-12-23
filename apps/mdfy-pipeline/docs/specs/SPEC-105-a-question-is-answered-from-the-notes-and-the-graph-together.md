@@ -4,7 +4,7 @@ title: A question is answered from the notes and the graph together, and the ans
 roadmap: R-07
 status: ready
 created: 2026-12-14
-updated: 2026-12-14
+updated: 2026-12-22
 ---
 
 The product's roadmap item «a question is answered from the notes and the graph together», in the owner's words of 2026-12-11 and
@@ -373,8 +373,8 @@ search index's own knowledge of which notes are recordings, so a source whose ma
 caught when the index knows its note.
 
 A name is **read only from a recording** when every one of its rows has a recording source. A name with at least one row from a
-text source (for example a text note's run that stored the same form again) was also read from text, which goes to this
-provider as `text`.
+text source was also read from text, which goes to this provider as `text`, only when a note of such a source holds the
+name's words (Amendment 3); a row alone does not show it. A row with no run keeps its rule above.
 
 **Occurs as whole words** (Amendment 1, second part, third code review). A string X occurs as whole words in a text T when
 `N = check_form(one_line(X))` is not empty and the pattern `(?<!\w)` + `re.escape(N)` + `(?!\w)` (a `str` pattern, Unicode
@@ -1763,3 +1763,15 @@ could keep, rather than abort, a write still running when the person goes Back. 
 **Scope added.** `apps/search/src/kos_search/cut.py` (`cut_semantic` and its speech helpers), `store.py` (`CUT_VERSION` only),
 `answer.py` (`passages_of`), `graph.py` (step 7), their tests, `test_http.py`, and `apps/search/AGENTS.md`'s cut version.
 `apps/web/src/searchPage.tsx` and `apps/web/e2e/search.spec.ts`. The "Must not change" line on `CUT_VERSION` is superseded.
+
+## Amendment 3 (2026-12-22): a text source's row opens a name only when its note holds the words
+
+**Why.** "Names read from a recording" took one row from a text source as proof that the name was also read from text. It is
+no proof: the graph's model is given the names of the known objects, so a run over a document can give the document's object a
+name that only a recording said, and the name then went to a provider that may not receive transcripts.
+
+**What changes.** The definition of "read only from a recording" in the body, marked "Amendment 3". When no text note holds
+the words, the name is treated as read only from the recording, and "The rule" applies to it as it stands. Nothing changes
+where there are no recordings, or where transcripts may go to the provider.
+A passage's `objects` keep the older rule, by the rows alone (one row from a text source opens the name): that list goes only
+to whoever asked, never to a model of the search service, and a connected client may read recordings.

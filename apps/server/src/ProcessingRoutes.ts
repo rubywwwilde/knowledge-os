@@ -290,7 +290,7 @@ export const ProcessingRoutes = HttpRouter.use(Effect.fnUntraced(function*(route
       yield* trace("NOTE_ABSENT", { operation_id: operationId, digest, reason: error.reason, status: 503 }, 9)
       return reply(operationId, {
         message: needsConversionRestart(pipeline)
-          ? "Conversion stopped. Restore the installed worker, matching policy and store, then restart the app."
+          ? "Conversion stopped. Restore the installed worker, matching policy and store, then press Resume service in Operations: it allows one start that checks them again."
           : "The pipeline can't give this note just now. It will be asked again shortly.",
         pipeline
       }, 503)

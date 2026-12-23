@@ -40,7 +40,7 @@ CAP_REASONS = {"requests": "harness_attempt_requests", "share": "harness_budget"
 NO_PROGRESS = "harness_no_progress"       # SPEC-104 C4: the host's own stop, from the answer files; not a broker row, so not in CAP_REASONS
 MONEY_STOPS = ("share", "budget")         # Amendment (h): the pass's share (on settled spend) and the caps (on reservations); both are (g)'s (m1)
 COLLECT_STOPS = (*MONEY_STOPS, "repeat", "reply_cut")   # the broker's stops after which a draft's agent is stopped and its export collected (Amendment (g); SPEC-104 C12.3)
-INFRASTRUCTURE = ("harness_runtime_unavailable", "harness_sandbox_setup", "harness_broker_unavailable")
+INFRASTRUCTURE = ("harness_runtime_unavailable", "harness_sandbox_setup", "harness_broker_unavailable", "harness_image_missing")
 # SPEC-096 amendment (m), m2.3 (SPEC-109, C2): the two labels every container and volume of a pass carries, by which the sweep finds what a dead process left.
 INSTANCE_LABEL = "knowledge-os.harness.instance"
 START_LABEL = "knowledge-os.harness.start"
@@ -891,7 +891,7 @@ class AttemptState:
             permanent = row.get("permanent")
             if reason == "provider":
                 self.provider_denied = True
-            elif reason in ("provider_refused", "provider_allowance", "key_refused") and permanent is True:
+            elif reason in ("provider_refused", "provider_allowance", "key_refused", "upstream_silent") and permanent is True:
                 # The latch decides. The first exhaustion signal (`provider_allowance_signal`) decides nothing: a resend that succeeds leaves the pass as it was.
                 # A refused key (amendment (m), m1.2) is a latch too: the first latch of the pass wins, and the loop ends the pass at its row.
                 if self.latched is None:
@@ -999,6 +999,8 @@ class AttemptState:
             return "harness_cancelled"
         if self.latched == "key_refused":                    # amendment (m), m1.2: whatever the worker's exit status; only a cancel wins over it
             return "harness_key_refused"
+        if self.latched == "upstream_silent":                # SPEC-327 B0: a local model that sent no byte for its whole wait; whatever the worker did
+            return "harness_upstream_silent"
         if self.stop:                                        # a cap's reason wins over everything else, an earlier upstream failure included
             return CAP_REASONS[self.stop]
         if self.no_progress:                                 # SPEC-104 C4: the host's own stop; a cap row that came first wins above
@@ -1218,15 +1220,69 @@ def docker_command() -> str:
     return command
 
 
+def _container_runtime():
+    from kos_graph.extraction import model as model_mod
+
+    module = model_mod.load_container_runtime()
+    if module is None:
+        raise InfraError("harness_runtime_unavailable")
+    return module
+
+
+LOCAL_ONLY = "KOS_LOCAL_MODELS_ONLY"
+
+
+def local_only() -> bool:
+    """Whether the setting that forbids every cloud recipient is in the environment (SPEC-327 B1). Any value counts: the loader refuses a
+    value other than `1`, and this second check never lets one through."""
+    return LOCAL_ONLY in os.environ
+
+
+def require_local_recipient(recipient) -> None:
+    """With the setting on, no container starts for a recipient that is not local: a caller that forgot the recipient gets OpenRouter's
+    pinned one, and that is refused too (SPEC-327 B1, the second check)."""
+    if local_only() and (os.environ.get(LOCAL_ONLY) != "1" or not (recipient or {}).get("free")):
+        raise InfraError("cloud_forbidden")
+
+
+def _docker_context_host(docker: str) -> str | None:
+    """The address of the current Docker context's daemon, or None."""
+    try:
+        done = subprocess.run([docker, "context", "inspect"], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        host = json.loads(done.stdout)[0]["Endpoints"]["docker"]["Host"]
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError, IndexError):
+        return None
+    return host if done.returncode == 0 and isinstance(host, str) else None
+
+
+def require_local_docker(docker: str) -> None:
+    """With the setting on, only a `unix://` daemon of the current context is used, as for descriptions (`_verify_sandbox`); a `DOCKER_HOST`
+    that differs from it, or a context at another machine, is `context_not_local`. Without the setting nothing is checked."""
+    if not local_only():
+        return
+    host = _docker_context_host(docker)
+    declared = os.environ.get("DOCKER_HOST")
+    if not isinstance(host, str) or not host.startswith("unix://") or (declared is not None and declared != host):
+        raise InfraError("context_not_local")
+
+
 def check_runtime() -> None:
-    """Docker answers and the pinned image is here (`--pull never`); else `InfraError("harness_runtime_unavailable")`. The environment is the caller's
-    (`DOCKER_HOST` naming a missing socket makes Docker unavailable for one command)."""
+    """Docker answers and the pinned image is here (`--pull never`). `image inspect` prints `[]` and fails both for a daemon out of reach and
+    for an absent image, so the daemon is asked itself (SPEC-324, Amendment 1, C1): no answer is `InfraError("harness_runtime_unavailable")`, an
+    answering daemon without the image is `InfraError("harness_image_missing")`. The environment is the caller's (`DOCKER_HOST` naming a
+    missing socket makes Docker unavailable for one command)."""
+    runtime = _container_runtime()
     docker = docker_command()
-    try:                                                    # T-389: a refused connection is asked again once the daemon answers
-        result = _run_refusable(docker, ["image", "inspect", "--format", "{{.Id}}", pins.IMAGE], 20, step="runtime")
-    except (OSError, subprocess.TimeoutExpired):
-        raise InfraError("harness_runtime_unavailable") from None
-    if result.returncode != 0:
+    require_local_docker(docker)
+
+    def run(args):
+        result = _run_refusable(docker, args, 20, step="runtime")       # T-389: a refused connection is asked again once the daemon answers
+        return result.returncode, result.stdout
+
+    state, _ = runtime.image_state(run, pins.IMAGE, ("--format", "{{.Id}}"))
+    if state == runtime.MISSING:
+        raise InfraError("harness_image_missing")
+    if state != runtime.PRESENT:
         raise InfraError("harness_runtime_unavailable")
 
 
@@ -1384,9 +1440,17 @@ def worker_flags(name: str, input_volume: str, socket_volume: str, seconds=None)
             "--mount", f"type=volume,src={input_volume},dst=/work/inputs,readonly"]
 
 
-def archive(files: dict, runtime_files: dict | None = None) -> bytes:
+def _waits(text: str, local: bool) -> str:
+    """The bridge's or the overlay's text with a local recipient's wait in place of the cloud's 45 seconds (SPEC-327 B0)."""
+    if not local:
+        return text
+    return text.replace(str(pins.CLOUD_BRIDGE_SECONDS * 1000), str(pins.LOCAL_BRIDGE_SECONDS * 1000)).replace(
+        str(pins.CLOUD_BRIDGE_SECONDS), str(pins.LOCAL_BRIDGE_SECONDS))
+
+
+def archive(files: dict, runtime_files: dict | None = None, local: bool = False) -> bytes:
     data = dict(files)
-    data.update({".rt/bridge.py": BRIDGE.encode(), ".rt/overlay.yml": OVERLAY.encode(), ".rt/export.py": EXPORT.encode(), ".rt/exit.py": EXIT.encode(),
+    data.update({".rt/bridge.py": _waits(BRIDGE, local).encode(), ".rt/overlay.yml": _waits(OVERLAY, local).encode(), ".rt/export.py": EXPORT.encode(), ".rt/exit.py": EXIT.encode(),
                  ".rt/observe.mjs": OBSERVER.encode()})
     data.update({f".rt/{name}": content for name, content in (runtime_files or {}).items()})
     buffer = BytesIO()
@@ -1431,10 +1495,20 @@ def _daemon_ready(docker, deadline, cancelled=None) -> bool:
     most `READY_SECONDS` and never past the pass's deadline. False when it did not answer (a daemon that is down: the step's failure stands)
     or the cancel hook fired."""
     end = min(deadline, time.monotonic() + READY_SECONDS)
+    try:
+        runtime = _container_runtime()
+    except InfraError:
+        return False
+
+    def run(args):
+        left = max(.5, min(2.0, end - time.monotonic()))
+        result = subprocess.run([docker, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=left)
+        return result.returncode, result.stdout
+
     while time.monotonic() < end:
         if cancelled is not None and cancelled():
             return False
-        if _cleanup(docker, ["version", "--format", "{{.Server.Version}}"], max(.5, min(2.0, end - time.monotonic()))):
+        if runtime.daemon_answers(run) == runtime.PRESENT:
             return True
         time.sleep(.2)
     return False
@@ -1516,7 +1590,9 @@ def _settle_idle(broker, state, spec, deadline, stop_worker):
 
 def run_attempt(spec: Spec) -> Result:
     started = time.monotonic()
-    deadline = started + min(spec.seconds, pins.PASS_SECONDS)
+    require_local_recipient(spec.recipient)
+    local_recipient = bool((spec.recipient or {}).get("free"))
+    deadline = started + (spec.seconds if local_recipient else min(spec.seconds, pins.PASS_SECONDS))
     emit = spec.emit or (lambda kind, **fields: None)
     digest = bundle_digest(spec.files)
     state = AttemptState(digest, emit, pinned=bool((spec.recipient or pins.OPENROUTER_RECIPIENT)["upstream_pin"]), idle_bound=spec.idle_bound)
@@ -1542,7 +1618,7 @@ def run_attempt(spec: Spec) -> Result:
         setup_args = [*container_flags(setup_name, labels=labels), "--network", "none", "--user", "0:0",
                       "--mount", f"type=volume,src={input_name},dst=/input", "--entrypoint", "/bin/sh", pins.IMAGE, "-ec",
                       "tar -xf - -C /input && chmod -R a-w /input"]
-        if _run_plain(docker, setup_args, archive(spec.files, spec.runtime_files), deadline, container=setup_name,
+        if _run_plain(docker, setup_args, archive(spec.files, spec.runtime_files, local_recipient), deadline, container=setup_name,
                       cancelled=spec.cancelled, step="setup"):
             raise InfraError("harness_sandbox_setup")
         control = control_of(spec, deadline)
@@ -1578,7 +1654,8 @@ def run_attempt(spec: Spec) -> Result:
                 raise InfraError("harness_broker_unavailable")
         emit("broker_ready")
         prompt = spec.prompt.encode()
-        worker_seconds = max(1, min(pins.PASS_SECONDS, int(deadline - time.monotonic())) + 1)    # m2.2: the pass's remaining whole seconds plus one
+        worker_seconds = max(1, int(deadline - time.monotonic()) + 1 if local_recipient
+                             else min(pins.PASS_SECONDS, int(deadline - time.monotonic())) + 1)    # m2.2: the pass's remaining whole seconds plus one
         worker_args = [*container_flags(identity, remove=spec.inspect is None, labels=labels), *worker_flags(identity, input_name, socket_name, worker_seconds),
                        "--entrypoint", "/bin/sh", pins.IMAGE, "-ec", spec.worker_script]
         def start_worker():
@@ -1600,7 +1677,7 @@ def run_attempt(spec: Spec) -> Result:
                 state.receive_broker(row)
                 if spec.on_broker_row:
                     spec.on_broker_row(row)
-            if state.stop or state.overflow or state.no_progress or state.latched == "key_refused":    # the first cap refusal, a refused key (amendment (m), m1.2) or the no-progress bound (SPEC-104 C3) ends the attempt at once
+            if state.stop or state.overflow or state.no_progress or state.latched in ("key_refused", "upstream_silent"):    # the first cap refusal, a refused key (amendment (m), m1.2) or the no-progress bound (SPEC-104 C3) ends the attempt at once
                 break
             if broker.done:
                 broker_unavailable = True

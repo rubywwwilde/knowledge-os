@@ -20,6 +20,14 @@ describe("stepEnvironment", () => {
     expect(stepEnvironment("serve", withState, { configPath: "/c.toml" }).env.MEMORY_OS_PAUSE_FILE).toBe("/state/intake-paused")
   })
 
+  it("gives the worker the waits a person may set, and no other step", () => {
+    const waits = { KWIZ_RETRY_FIRST_MS: "1", KWIZ_RETRY_SECOND_MS: "2", KWIZ_DEPENDENCY_RECHECK_MS: "3", KWIZ_PICTURES_WAIT_MS: "4" }
+    expect(stepEnvironment("serve", { ...host, ...waits }, { configPath: "/c.toml" }).env).toMatchObject(waits)
+    for (const step of ["sync", "config_check", "migrate"] as const) {
+      expect(stepEnvironment(step, { ...host, ...waits }, { configPath: "/c.toml" }).names.filter((name) => name.startsWith("KWIZ_"))).toEqual([])
+    }
+  })
+
   it("gives migrate the base only: no uv setting, and bytecode off", () => {
     const { env, names } = stepEnvironment("migrate", host, { configPath: "/data/models.toml", envNames: ["OPENAI_API_KEY"] })
     expect(names).toEqual(base)

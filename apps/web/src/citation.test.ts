@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { vi } from "vitest"
-import { activate, report, located, original, verify, selectedCitation, type Citation } from "./citation.ts"
+import { activate, generalSentence, report, located, original, sentenceOf, missingObjectWords, verify, selectedCitation, type Citation } from "./citation.ts"
 import type { Answer, WrittenPassageType } from "./search.ts"
 
 const contentId = `sha256:${"a".repeat(64)}`
@@ -106,5 +106,55 @@ describe("citation navigation", () => {
     } finally {
       fetch.mockRestore()
     }
+  })
+
+  // SPEC-328, B5: a refusal keeps the server's reason and the page says the sentence of it; nothing is advised that would fail the same way.
+  it("keeps the reason of a refusal, and says the general sentence for an unknown reason or no answer", async () => {
+    const refusal = (body: unknown) => vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(body), { status: 400 }))
+    for (const reason of ["in_trash", "missing_original", "original_timeout", "note_unavailable", "changed"]) {
+      const fetch = refusal({ operationId: "x", reason, message: "ignored" })
+      try {
+        const outcome = await verify(activate({ ...citation, target: { ...target, reference: "a".repeat(64) } }), new AbortController().signal)
+        assert.deepInclude(outcome, { reason })
+        assert.notInclude(sentenceOf(reason), "fresh answer")
+      } finally {
+        fetch.mockRestore()
+      }
+    }
+    for (const body of [{ reason: "something_else" }, {}, "text"]) {
+      const fetch = refusal(body)
+      try {
+        const outcome = await verify(activate({ ...citation, target: { ...target, reference: "a".repeat(64) } }), new AbortController().signal)
+        assert.strictEqual(sentenceOf((outcome as { reason: string }).reason), generalSentence)
+      } finally {
+        fetch.mockRestore()
+      }
+    }
+    assert.strictEqual(sentenceOf(undefined), "This place could not be opened. Try again.")
+  })
+
+  it("ends its own wait with original_timeout after 100 seconds and says nothing of a fresh answer", async () => {
+    vi.useFakeTimers()
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((_url, options) =>
+      new Promise((_resolve, reject) => options?.signal?.addEventListener("abort", () => reject(new Error()))))
+    try {
+      const pending = verify(activate({ ...citation, target: { ...target, reference: "a".repeat(64) } }), new AbortController().signal)
+      await vi.advanceTimersByTimeAsync(100_001)
+      assert.deepInclude(await pending, { reason: "original_timeout" })
+    } finally {
+      fetch.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe("what the object page says when there is nothing to show (SPEC-328 AC-4)", () => {
+  it("says the table's sentence for a trashed file while a citation was being opened", () => {
+    assert.strictEqual(missingObjectWords({ trashed: true, citing: true }), sentenceOf("in_trash"))
+  })
+  it("says plainly that a trashed object is in the trash, and 'no such object' only for an ID the store does not know", () => {
+    assert.strictEqual(missingObjectWords({ trashed: true, citing: false }), "This object is in the trash or was removed.")
+    assert.strictEqual(missingObjectWords({ trashed: false, citing: true }), "There is no such object.")
+    assert.strictEqual(missingObjectWords({ trashed: false, citing: false }), "There is no such object.")
   })
 })

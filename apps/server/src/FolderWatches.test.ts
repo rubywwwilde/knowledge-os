@@ -447,8 +447,8 @@ describe("A folder watch that fails", () => {
       ))
 
   const checks = (id: string) => lines("WATCH_STORAGE_CHECK").filter((line) => line.folder_id === id)
-  const configured = (data: string, graph = "") => startedFaulty.pipe(
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: data, GRAPH_DATA_DIR: graph })))
+  const configured = (data: string, graph = "", updaterState = "") => startedFaulty.pipe(
+    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: data, GRAPH_DATA_DIR: graph, KWIZ_UPDATER_STATE: updaterState })))
   )
 
   faultyServer("refuses storage before registration, native watch setup, listing or copying", (parent) =>
@@ -490,6 +490,24 @@ describe("A folder watch that fails", () => {
       } finally {
         for (const spy of spies) spy.mockRestore()
       }
+    }))
+
+  faultyServer("refuses the folder of the copies, the updater's state and a store kept apart (SPEC-329)", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const copies = yield* folder(parent, "copies", { "probe.md": "copy probe" })
+      const state = yield* folder(parent, "state", { "probe.md": "state probe" })
+      const apart = yield* folder(parent, "kept-apart", { "probe.md": "former store probe" })
+      const older = yield* folder(parent, "kept-longer", { "probe.md": "a store from two restores ago" })
+      yield* fs.writeFileString(state + "/setup.json", JSON.stringify({ backups: copies }))
+      yield* fs.writeFileString(state + "/generation.json", JSON.stringify({ roots: { data: parent }, previous: { roots: { data: apart } } }))
+      yield* fs.writeFileString(state + "/stores.json", JSON.stringify({ format: 1, stores: [{ generation: 1, roots: { data: older } }, { generation: 3, roots: { data: parent } }] }))
+      const watches = yield* configured(parent, "", state)
+      for (const root of [copies, state, apart, older]) {
+        assert.include(yield* message(watches.add(root)), "Choose a separate folder")
+      }
+      assert.deepStrictEqual(lines("FOLDER_ADMISSION").map((event) => event.reason), ["backup_overlap", "backup_overlap", "backup_overlap", "backup_overlap"])
+      assert.deepStrictEqual(yield* watches.list, [])
     }))
 
   faultyServer("rechecks roots redirected into graph or blobs after admission but before the first watch", (parent) =>

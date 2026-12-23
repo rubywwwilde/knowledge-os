@@ -21,8 +21,9 @@ export const Availability = Schema.Union([
 ])
 export type Availability = typeof Availability.Type
 
-// Keep the existing down/reason contract. Only a supervisor that has
-// actually stopped automatic starts marks the underlying reason this way.
+// Keep the existing down/reason contract. Only a protected profile whose binding or policy was refused (a stop with no
+// automatic retry, SPEC-324 Amendment 1, C4) marks the underlying reason this way. Every other stop of a repeating
+// failure, a protected profile's included, is `repeating_failure` and is resumed by "Resume service".
 export const conversionRestartPrefix = "conversion_restart_required_"
 export const needsConversionRestart = (availability: Availability) =>
   availability.state === "down" && availability.reason.startsWith(conversionRestartPrefix)
@@ -87,7 +88,9 @@ export const ServiceView = Schema.Union([
     position: Schema.optionalKey(Schema.NullOr(Schema.Int)),
     attempts: Schema.optionalKey(Schema.Struct({ convert: Schema.Int, describe: Schema.Int })),
     lost: Schema.optionalKey(Schema.Int),
-    previousNote: Schema.optionalKey(Schema.NullOr(Schema.Struct({ epoch: Schema.Int, sha256: Schema.String })))
+    previousNote: Schema.optionalKey(Schema.NullOr(Schema.Struct({ epoch: Schema.Int, sha256: Schema.String }))),
+    // Pictures nobody has read (SPEC-327 B2.6): the description waits for them (`first`), `due` is read by itself when the page model answers, `person` waits for a person's start.
+    unreadPages: Schema.optionalKey(Schema.Literals(["first", "due", "person"]))
   })
 ])
 export type ServiceView = typeof ServiceView.Type
@@ -151,7 +154,8 @@ export const ServiceRow = Schema.Struct({
   fragmentMetadataSha256: Schema.optionalKey(FragmentMetadataDigest),
   previousNote: Schema.NullOr(Schema.Struct({ epoch: Schema.Int, sha256: Schema.String })),
   // The digest's last take-in refusal, when no later take-in received it (SPEC-031).
-  refusal: Schema.NullOr(Schema.Struct({ reason: Schema.String, hint: Schema.optionalKey(Schema.String) }))
+  refusal: Schema.NullOr(Schema.Struct({ reason: Schema.String, hint: Schema.optionalKey(Schema.String) })),
+  unreadPages: Schema.optionalKey(Schema.Literals(["first", "due", "person"]))
 })
 export type ServiceRow = typeof ServiceRow.Type
 

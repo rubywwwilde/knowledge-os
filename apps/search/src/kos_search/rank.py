@@ -15,6 +15,7 @@ import time
 from kos_search import log, trace
 from kos_search.embed import VectorEngine
 from kos_search.jobs import format_cost
+from kos_search.jobs import source_digest
 from kos_search.rerank import RERANK_DEPTH, RERANK_MAX_DOCUMENTS, Reranker
 from kos_search.store import Index
 from kos_search.textproc import COMMON_FLOOR, COMMON_SHARE, ENGINE_DEPTH, exact_terms, levels, query_stems, term_pattern
@@ -308,50 +309,66 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
     reranker_status, relevance = "not_needed", {}
     rerank_ms = rerank_requests = rerank_documents = rerank_notes = rerank_reserved = 0
     rerank_digest = rerank_score_digest = "-"
-    if len(candidates) >= 2:
+    # SPEC-327 B5: a passage of a recording goes to the job only when its consent names that recording; the others are left out of the
+    # request and keep the place the search gave them. A job with no consent of its own (none, or a cloud one) is not asked.
+    consent = getattr(getattr(getattr(reranker, "job", None), "job", None), "consent", None)
+    sendable = candidates
+    if consent is not None and not consent.everything:
+        recordings = index.recording_contents()
+        sendable = [key for key in candidates
+                    if not (rows[key]["family"] == "speech" or key[0] in recordings) or consent.goes(source_digest(key[0]))]
+    left_out = len(candidates) - len(sendable)
+    order_key: dict = {}
+    if len(sendable) >= 2:
         reranker_status = (reranker or Reranker()).precheck() or "used"
         if reranker_status != "used" and getattr(reranker, "job", None):
             trace.denied(operation_id, "rerank", "query", "held")
         if reranker_status == "used":
             try:
-                result = reranker.rerank(request["query"], [rerank_passage(rows[key]) for key in candidates], operation_id)
+                result = reranker.rerank(request["query"], [rerank_passage(rows[key]) for key in sendable], operation_id)
                 rerank_ms, rerank_requests, costs = result.ms, result.requests, costs + result.costs
                 if result.requests:       # a request was sent: the call's keys say so, whatever its outcome
-                    rerank_documents = len(candidates)
-                    rerank_notes = len({cid for cid, _ in candidates})
+                    rerank_documents = len(sendable)
+                    rerank_notes = len({cid for cid, _ in sendable})
                     rerank_reserved = reserved_in
-                    rerank_digest = hashlib.sha256("".join(f"{cid}:{uid}\n" for cid, uid in candidates).encode()).hexdigest()
+                    rerank_digest = hashlib.sha256("".join(f"{cid}:{uid}\n" for cid, uid in sendable).encode()).hexdigest()
                 if result.status:
                     reranker_status = result.status
-                elif result.scores is None or len(result.scores) != len(candidates):
+                elif result.scores is None or len(result.scores) != len(sendable):
                     reranker_status = "failed"      # one score per candidate or a bad answer, as the job's own validator holds
                 else:
-                    relevance = dict(zip(candidates, result.scores))
-                    rerank_score_digest = hashlib.sha256("".join(f"{relevance[key]:.6f}\n" for key in candidates).encode()).hexdigest()
+                    relevance = dict(zip(sendable, result.scores))
+                    rerank_score_digest = hashlib.sha256("".join(f"{relevance[key]:.6f}\n" for key in sendable).encode()).hexdigest()
+                    order_key = {key: -value for key, value in relevance.items()}
+                    if left_out:
+                        # the scored ones take, by score, the places they held; a unit not sent keeps its own place
+                        slots = [place for place, key in enumerate(candidates) if key in relevance]
+                        order_key = {key: place for place, key in zip(slots, sorted(relevance, key=lambda key: -relevance[key]))}
+                        order_key.update({key: place for place, key in enumerate(candidates) if key not in relevance})
             except Exception as error:
                 log.event(10, "search", "QUERY_FAILED", operation_id=operation_id, reason="rerank_failed",
                           error_class=type(error).__name__)
-                reranker_status, relevance, rerank_score_digest = "failed", {}, "-"
+                reranker_status, relevance, rerank_score_digest, order_key = "failed", {}, "-", {}
     # step 9, the units each note keeps (the cap, after the reranker). With `relevance`: the note's candidates by relevance
     # (stable: ties keep the fused order), then the units of its capped list that are not candidates, in that list's order;
     # the first `units_per_note` of these. Without it: the capped list. A note can keep both the unit the last-slot rule left
     # out of its capped list (when it is a candidate) and the unit the rule put in its place.
     if relevance:
         kept_by_note: dict[str, list[tuple[str, str]]] = {}
-        for key in sorted(candidates, key=lambda key: -relevance[key]):
+        for key in sorted(candidates, key=order_key.__getitem__):
             kept_by_note.setdefault(key[0], []).append(key)
         picked = {}
         for cid in notes_ranked:
             if cid in note_rows:
-                chosen = kept_by_note.get(cid, []) + [key for key in capped[cid] if key not in relevance]
+                chosen = kept_by_note.get(cid, []) + [key for key in capped[cid] if key not in order_key]
                 picked[cid] = chosen[:per_note]
     else:
         picked = {cid: capped[cid] for cid in notes_ranked if cid in note_rows}
     # step 10, the answer order: the kept candidates by relevance, then every other kept unit in the capped fused order; the
     # notes come in the order of their first unit, the first `limit` are the answer, and `rank` numbers their units 1..N
     kept = {key for keys in picked.values() for key in keys}
-    answer_order = ([key for key in sorted(candidates, key=lambda key: -relevance[key]) if key in kept] if relevance else []) + \
-                   [key for key in capped_order if key in kept and key not in relevance]
+    answer_order = ([key for key in sorted(candidates, key=order_key.__getitem__) if key in kept] if relevance else []) + \
+                   [key for key in capped_order if key in kept and key not in order_key]
     chosen_notes: list[str] = []
     seen: set[str] = set()
     for cid, _ in answer_order:
@@ -395,6 +412,7 @@ def search(index: Index, vectors: VectorEngine, body: dict, operation_id: str, r
               embed_ms=embed_ms, embed_requests=embed_requests, reranker=reranker_status, reranked=len(relevance),
               rerank_ms=rerank_ms, rerank_requests=rerank_requests, rerank_documents=rerank_documents,
               rerank_digest=rerank_digest, rerank_score_digest=rerank_score_digest, rerank_notes=rerank_notes, rerank_reserved=rerank_reserved,
+              rerank_withheld=left_out,
               beyond_cap=beyond_cap,
               cost=format_cost(costs), **semantic_trace)
     ranked = sorted(((unit["rank"], log_entry(note["contentId"], unit["unitId"])) for note in out_notes for unit in note["units"]))

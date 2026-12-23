@@ -37,11 +37,11 @@ Each item is the human's to decide or to give. Ask before you start, and write t
 
    `uv` runs the pipeline and the search module, `ffmpeg` (with `ffprobe`) reads audio and video, Pandoc reads HTML and EPUB, and Python 3.12 is the base of the Docling runtime below.
 3. **Docker** for the Harness: Docker Desktop for Mac, or another Docker for Apple Silicon. Its current context must be a local socket: `docker context inspect --format '{{.Endpoints.docker.Host}}'` prints an address that starts with `unix://`. Turn on "Start Docker Desktop when you sign in", so that it is there when the server starts.
-4. Print the folder of each program, for the LaunchAgent's `PATH`. A `.` means the program isn't installed:
+4. Print the folder of each program, for the LaunchAgent's `PATH`. A `.` means the program isn't installed. The last line prints the absolute path of `pandoc`, for `MEMORY_OS_LOCAL_DOCUMENT_PANDOC`:
 
    ```sh
    for p in uv ffmpeg docker; do dirname "$(command -v $p)"; done
-   command -v pandoc            # the absolute path, for MEMORY_OS_LOCAL_DOCUMENT_PANDOC
+   command -v pandoc
    ```
 
 ## Clone and build
@@ -100,8 +100,10 @@ Docling converts PDF, DOCX, PPTX, XLSX, CSV and TSV, HTML, EPUB and pictures by 
    mkdir -p "$H/models--docling-project--docling-layout-heron/refs"
    printf 8f39ad3c0b4c58e9c2d2c84a38465abf757272d8 > "$H/models--docling-project--docling-layout-heron/refs/main"
    "$D/docling/venv/bin/hf" download docling-project/docling-models --revision v2.3.0
-   cat "$H/models--docling-project--docling-models/refs/v2.3.0"   # prints fc0f2d45e2218ea24bce5045f58a389aed16dc23
+   cat "$H/models--docling-project--docling-models/refs/v2.3.0"
    ```
+
+   The last line prints `fc0f2d45e2218ea24bce5045f58a389aed16dc23`.
 
 3. The OCR models of RapidOCR. They live in the package's own folder: the detector and the classifier come with the
    package, and the recognizer that reads Cyrillic, Kazakh and Latin text is fetched once, while the Mac is online, by
@@ -195,9 +197,10 @@ HF="$D/docling/venv/bin/hf"
   1_Pooling/config.json pytorch_model.bin sentencepiece.bpe.model special_tokens_map.json \
   tokenizer.json tokenizer_config.json
 echo "21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08  $D/models/bge-m3/tokenizer.json" | shasum -a 256 -c -
+echo "b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38  $D/models/bge-m3/pytorch_model.bin" | shasum -a 256 -c -
 ```
 
-The last line prints `OK`. Then, only without a cloud `embed` job, `SEARCH_EMBEDDING_MODEL` is `/Users/USER/.local/share/knowledge-os/models/bge-m3`; and `MEMORY_OS_DOCLING_TOKENIZER` is that folder's `tokenizer.json`.
+The last two lines print `OK`; the second one reads the 2.3 GB weights and takes a minute. Then, only without a cloud `embed` job, `SEARCH_EMBEDDING_MODEL` is `/Users/USER/.local/share/knowledge-os/models/bge-m3`; and `MEMORY_OS_DOCLING_TOKENIZER` is that folder's `tokenizer.json`.
 
 ### The Harness image
 
@@ -229,7 +232,7 @@ Or keep it in the Keychain ([deployment.md](deployment.md), the same section). S
 
 ## The models file
 
-`<DATA_DIR>/models.toml` says which model does each job, with which key, and what may leave the Mac. [models.example.toml](models.example.toml) explains every section; the file below is a complete working one for an `owner` instance with every stage on, with the provider orders every stage was checked with. The search index keeps the size of the vectors it was built with: change the `embed` model, or set its `dimensions`, only on an empty index ([deployment.md](deployment.md), "The search module", how to delete it). Create `DATA_DIR` first (`mkdir -p "<DATA_DIR>"`), write the file there and `chmod 600` it.
+`<DATA_DIR>/models.toml` says which model does each job, with which key, and what may leave the Mac. [models.example.toml](models.example.toml) explains every section; the file below is a complete working one for an `owner` instance with every stage on, with the provider orders every stage was checked with. The search index keeps the size of the vectors it was built with: change the `embed` model, or set its `dimensions`, only on an empty index ([deployment.md](deployment.md), "The search module", how to delete it). Create `DATA_DIR` first (`mkdir -p "<DATA_DIR>"`), write the file there and `chmod 600` it. For an install with local models only, use [the complete file for local models only](#a-complete-file-for-local-models-only) instead of this one.
 
 ```toml
 version = 1
@@ -350,7 +353,7 @@ The `embed` job is pinned to one upstream (`order` of one name, `allow_fallbacks
 
 - **A stage the human didn't consent to**: delete its job, or write `use = []`, and its rule. The log names each job that is off (`MODEL_JOB_NOT_CONFIGURED`).
 - **On invented material**: `layer = "synthetic"`, `layers = ["synthetic"]` in each rule, and no `recorded`.
-- **For a customer's material**: `layer = "customer"`, no cloud provider and no `[[egress]]`; search with the local BGE-M3 (`SEARCH_EMBEDDING_MODEL`), and no description or graph.
+- **For a customer's material**: `layer = "customer"`, no cloud provider and no `[[egress]]`; search with the local BGE-M3 (`SEARCH_EMBEDDING_MODEL`), and no description or graph. If every model runs on this Mac and the layer may be `owner`, [a complete file for local models only](#a-complete-file-for-local-models-only) has all stages.
 
 Check it before the first start; it sends nothing and prints what leaves the Mac:
 
@@ -358,6 +361,145 @@ Check it before the first start; it sends nothing and prints what leaves the Mac
 cd ~/Applications/knowledge-os/apps/mdfy-pipeline
 uv run --locked memory-os config check --config "<DATA_DIR>/models.toml"
 ```
+
+## Nothing leaves this Mac
+
+For an install whose every model runs on the Mac itself, the models file's layer is `owner`, every provider is `local` and on loopback, and the
+LaunchAgent sets one variable beside the others:
+
+```
+KOS_LOCAL_MODELS_ONLY=1
+```
+
+With it the models file is refused (`cloud_forbidden`, naming the provider) if any provider is a cloud one, also behind a loopback proxy, or if the page model
+is given only by variables. Any value but `1` refuses the start. The pipeline, the search and the graph read it and never send anything to a cloud
+recipient. With `KWIZ_PROFILE` (a protected profile, which this guide's install does not use) the server sets it for all its children itself, so such a profile needs no edit. A workspace's own settings cannot name it.
+The page and `memory-os config check` then say "Cloud models: forbidden on this instance". The setting does not cover a loopback server that itself forwards to a
+cloud, a module's command started by hand in a Terminal without it, the updater's download, or an agent connected over MCP: a connected agent can read a
+recording's text, its file with `read_file` and pieces of its sound with `read_citation`, and a cloud agent receives them even with the setting on.
+
+A slow local model is served, within these limits:
+
+- **A description** waits 285 seconds for the next byte of a local model and ends `model_timeout` when none comes. The whole description of a file has 30
+  minutes (1,800 seconds), that of a recording 20 minutes (1,200 seconds). A cloud model keeps its 45 seconds for a byte.
+- **The short answer** waits 75 seconds for the model's whole reply, 75 more for its check, and 160 in all. When the reply does not come in time the page says
+  "No answer this time" and `answer` over MCP gives the state `timed_out`; when the check does not, nothing unchecked is shown and the state is `rejected`
+  with the reason `check_unavailable`. Both still give the passages found. Search, descriptions and the graph are not affected.
+- **The graph**, by its direct route (`extract_graph`), waits 585 seconds for the whole reply to one call of a local model: 285 to read the prompt and 300 to
+  write. A cloud model keeps its 240 seconds. By the Harness route the limits of a description hold: 285 seconds for the next byte, 30 minutes for a note.
+
+A recording is never sent to a model without a rule. A rule with `sources = "listed"` that names `transcripts` for a local provider and model lets the listed
+recordings reach that model, for descriptions, answers, the reranker and the graph, and no other recording. Another provider, another model or a cloud answer job
+needs its own rule, and a cloud answer job needs `sources = "all"`. The local meaning index inside the search process needs no rule: nothing leaves that process.
+
+A rule for one recording. `shasum -a 256 <file>` prints the digest of the recording's bytes; `mac_llm` and the model are the names your file already uses:
+
+```toml
+[[egress]]
+to = "mac_llm"
+layers = ["owner"]
+material = ["transcripts"]
+models = ["<the local model>"]
+sources = "listed"
+recorded = "<where the consent of the people in the recording is written>"
+listed = [ { sha256 = "<64 hex digits>" } ]
+```
+
+One rule serves every job that uses this provider and model; a reranker on another provider needs its own. The rule takes effect at the next start of the app:
+check the file with `config check`, then restart the service with `launchctl kickstart -k gui/$(id -u)/<label>`. A recording whose description ended
+`speech_text_not_authorized` before the rule stays without one until you press **Retry now** on the skipped descriptions in the Operations view. The commented
+example in `docs/models.example.toml` holds the same rule.
+
+### A complete file for local models only
+
+The file below is one `models.toml` for an install with `KOS_LOCAL_MODELS_ONLY=1`: description, graph, pictures, embedder, reranker, answers and speech, each on this Mac. Its layer is `owner` (a `customer` layer has no description and no graph). It has no `[[egress]]` rule, because text to a local model needs none; a recording reaches a model only by the rule above. **The reranker in it does not run until you add a rule for it**, given below the file; the other jobs run without one. Replace the model names, the addresses and the ports with your own, and `USER` with the user's name; the weights are those of this guide (Whisper, BGE-M3). The pictures model must read images, and the server of `mac_llm` must speak both chat-completions and Anthropic Messages on loopback. Check it before the first start with the variable set; it sends nothing:
+
+```sh
+cd ~/Applications/knowledge-os/apps/mdfy-pipeline
+KOS_LOCAL_MODELS_ONLY=1 uv run --locked memory-os config check --config "<DATA_DIR>/models.toml"
+```
+
+It ends with "Cloud models: forbidden on this instance". The weights the check calls `missing` are the ones not downloaded yet.
+
+```toml
+version = 1
+
+[instance]
+layer = "owner"
+
+# One model server on this Mac serves the pictures, the descriptions, the graph and the answers. It speaks
+# chat-completions and Anthropic Messages (the Harness uses the second) and listens on loopback.
+[providers.mac_llm]
+protocol = ["chat-completions", "messages"]
+locality = "local"
+base_url = "http://127.0.0.1:1234/v1"
+# key = { file = "/Users/USER/.config/knowledge-os/local-model.env", var = "LOCAL_MODEL_KEY" }   # only when the server asks for one
+
+# The search runtimes on this Mac: the embedder is a folder of weights, the reranker a server on loopback.
+[providers.embedder_local]
+protocol = "sentence-transformers"
+locality = "local"
+weights = "/Users/USER/.local/share/knowledge-os/models/bge-m3"
+
+[providers.reranker_local]
+protocol = "rerank"
+locality = "local"
+base_url = "http://127.0.0.1:9012/v1"
+
+[providers.whisper_local]
+protocol = "whisper-cpp"
+locality = "local"
+weights = "/Users/USER/.local/share/knowledge-os/models/ggml-large-v3-turbo.bin"
+gpu = true
+
+# Pictures: scans, photos and drawings in documents. The model must read images.
+[jobs.read_pages]
+use = ["mac_llm:your-local-model-id"]
+
+# The description: both passes of the Harness.
+[jobs.harness_generate]
+use = ["mac_llm:your-local-model-id"]
+
+[jobs.harness_review]
+use = ["mac_llm:your-local-model-id"]
+
+# The graph: the direct route, and the Harness route that the Update graph button runs (`app_spend_cap` is the only number a run is held to; a local model is settled at 0).
+[jobs.extract_graph]
+use = ["mac_llm:your-local-model-id"]
+
+[jobs.extract_graph_harness]
+use = ["mac_llm:your-local-model-id"]
+app_spend_cap = 1.00
+
+# Search: vectors, reranking and the short answer.
+[jobs.embed]
+use = ["embedder_local"]
+
+[jobs.rerank]
+use = ["reranker_local:your-open-weight-reranker"]
+
+[jobs.answer]
+use = ["mac_llm:your-local-model-id"]
+spend_cap_per_answer = 0.02
+spend_cap_per_day = 1.00
+
+[jobs.recognize_speech]
+use = ["whisper_local"]
+```
+
+**The reranker needs a rule of its own.** Passages of recordings can be among those it orders, so search starts a local reranker only when a rule names `transcripts` for its provider and model. Without the rule `config check` still shows the job as configured, search's log says `RERANKER_NOT_CONFIGURED reason=transcripts_not_allowed`, and search works without it: by words and by meaning, with the passages in their own order. To use it, add this to the file:
+
+```toml
+[[egress]]
+to = "reranker_local"
+layers = ["owner"]
+material = ["transcripts"]
+models = ["your-open-weight-reranker"]
+sources = "all"
+recorded = "<where the consent of the people in the recordings is written>"
+```
+
+What it opens: with `sources = "all"` the passages of **every** recording, also those added later, may go to this one reranker on this Mac, and to no other model. To open only some recordings, write `sources = "listed"` and the `listed` line of the rule above: the reranker then runs too, and gets nothing of the other recordings. The text of notes needs no rule in either case.
 
 ## The service's environment
 
@@ -377,14 +519,15 @@ Write the LaunchAgent as in [deployment.md](deployment.md), "The LaunchAgent", w
 | `MEMORY_OS_DSH_PROFILE` | the models file's layer: `owner` or `synthetic` | descriptions |
 | `MEMORY_OS_DSH_PILOT_CAP_USD` | the human's ceiling, such as `2.00` (a UTC day under `owner`, one start of the pipeline under `synthetic`) | descriptions |
 | `MEMORY_OS_HARNESS_NOTE_FORMAT` | `2`: notes with mentions, sections and navigation for the graph; left out, the earlier format 1 | descriptions |
-| `MEMORY_OS_MENTION_TYPES_FILE` | `<GRAPH_DATA_DIR>/mention-types.json`, made in "First start" | descriptions of format 2 |
+| `MEMORY_OS_MENTION_TYPES_FILE` | `<GRAPH_DATA_DIR>/mention-types.json`, made in "First start"; after a restore or `store new-store` the launcher points it at the same place in the store in use, so the plist stays as it is | descriptions of format 2 |
+| `KOS_LOCAL_MODELS_ONLY` | `1`, for an install where no model may be a cloud one ("Nothing leaves this Mac") | every module that reads the models file |
 | `GRAPH_DATA_DIR` | the graph's store, such as `<DATA_DIR>/graph` (the default when left out) | the graph |
 
 Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) call retired (`MEMORY_OS_TEXT_MODEL` and the others) are not set: beside a models file some of them refuse the start.
 
 ## First start, in order
 
-1. **Load the agent** and read the log: [deployment.md](deployment.md), "Create the log folder, then load the agent", and the start lines in "Check it before the other devices use it". Each stage writes one line at the start:
+1. **Load the agent** with three separate folders in its plist: `DATA_DIR`, `BLOB_DIR` and `GRAPH_DATA_DIR`, none inside another that the plist does not name (the default `<DATA_DIR>/blobs` and `<DATA_DIR>/graph` also work). Then read the log: [deployment.md](deployment.md), "Create the log folder, then load the agent", and the start lines in "Check it before the other devices use it". Each stage writes one line at the start:
    - `CONFIG_CHECKED`, then `MODEL_JOB_CONFIGURED` for each job of the models file;
    - `DOCLING_RUNTIME_CHECKED outcome=available`;
    - `READY_VALIDATED`.
@@ -413,7 +556,15 @@ Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) ca
    Then, with the server stopped, add `"settings": {"MEMORY_OS_MENTION_TYPES_FILE": "<data directory>/workspaces/<id>/graph/mention-types.json"}` to that workspace's entry in `<data directory>/workspaces.json` (the path is absolute and inside its directory), and start the server again; without it the workspace's format-2 descriptions leave mentions untyped. Write the file again after each release of new types, as above.
 
    A new workspace has no `models.toml` and no Harness settings, and nothing of it leaves the Mac until they are written ([deployment.md](deployment.md), "Workspaces"). Its folders are added in the web app at `/w/<id>/`.
-3. **Add the watched folders**, in the web app: [deployment.md](deployment.md), "The watched folders". Give the `node` binary Full Disk Access first if a folder is in Documents, Desktop, Downloads or iCloud Drive.
+3. **Start the app once, then run `setup`.** `setup` needs the app to have started once (`app_never_started` otherwise), a `DATA_DIR` in the plist (`data_dir_not_set`), a store of this release (`store_from_earlier_build`, naming the store) and a backup folder that holds no root, state folder, clone or watched folder (`backup_folder_unsuitable`). Choose the backup folder on another disk if you can. From the clone:
+
+   ```sh
+   python3 apps/updater/updater.py setup --clone "<clone>" --state "<state folder>" --plist ~/Library/LaunchAgents/<label>.plist --backups "<backup folder>"
+   ```
+
+   It writes `knowledge-os-store.json` into each of the three folders and the backup folder, and a pointer to the current folders. It leaves a small folder (`<state folder>/commands`) with **Update**, **Status** and the command `store`, and in it the folder `package`, where the files of a new version go ([operations.md](operations.md), "Updating"). To name another backup folder later, run `setup` again: it changes only that and never the store in use. A backup folder that holds the copies of another install is refused. From now on the launcher looks for the three store files before each start: if a disk is away it starts no server, creates nothing, looks every 10 seconds and starts by itself when the disk is back; **Status** names the missing path.
+4. **Make a first copy and a restore, on a folder with invented files.** Add a folder with a few invented files (step 5), then `store backup`: it closes the app, copies, checks and starts the app again; exit 0 is a whole copy, 3 a copy with originals missing (named), 1 no copy. Then `store restore` lists the copies, `store restore <ID>` restores into new folders `knowledge-os-g<N>` beside the old ones, `store back` returns to the former folders ([operations.md](operations.md), "Backing up and restoring"). To leave the test behind, run `store new-store`: it starts an empty store beside the old one with only `models.toml`, switches to it and deletes nothing; delete by hand the folders it prints, the test copies, the test folder and the logs. The reset by hand in [deployment.md](deployment.md) is not for an install that was set up. Then run the graph set-up of step 2 again, all of it, before the person's own folders: the new store has no list of mention types until its last line writes one, and descriptions made earlier leave mentions untyped. `G` is now the new store's graph folder, not the one in the plist: `store new-store` prints the new folders (a graph folder inside the data folder is `graph` in `knowledge-os-g<N>`), and `roots` in `<state folder>/generation.json` names it at any time. Other workspaces are made anew too.
+5. **Add the watched folders**, in the web app: [deployment.md](deployment.md), "The watched folders". Give the `node` binary Full Disk Access first if a folder is in Documents, Desktop, Downloads or iCloud Drive.
 
 ## Check each stage
 
@@ -440,29 +591,33 @@ shasum -a 256 knowledge-os-<n>.bundle > knowledge-os-<n>.bundle.sha256
 git tag delivered/<install>/<n> main
 ```
 
-On the Mac, in place of `git fetch && git checkout <commit>` in deployment.md's "Update", with both files in one folder outside the clone:
+On the Mac, in place of `git fetch && git checkout <commit>` in deployment.md's "Update", with both files in one folder outside the clone (`B` names it):
 
 ```sh
-B=~/Downloads                                        # the folder with the two files
-(cd "$B" && shasum -a 256 -c knowledge-os-<n>.bundle.sha256)   # OK
+B=~/Downloads
+(cd "$B" && shasum -a 256 -c knowledge-os-<n>.bundle.sha256)
 cd ~/Applications/knowledge-os
-git log --oneline -1                                 # the running commit: write it down, it is the way back
+git log --oneline -1
 git switch main
-git status --short                                   # prints nothing
+git status --short
 git bundle verify "$B/knowledge-os-<n>.bundle"
 git pull --ff-only "$B/knowledge-os-<n>.bundle" main
-git log --oneline -1                                 # the commit now running: tell the giver
+git log --oneline -1
 ```
 
+- `shasum` must print `OK`. The first `git log` prints the running commit: write it down, it is the way back.
 - `git switch main` matters after a way back: `git checkout <commit>` leaves the clone on no branch, and a pull there moves only that loose position and leaves `main` behind.
 - `git status --short` must print nothing: an edit on the Mac can stop the pull. Don't force it; ask the giver.
 - `git bundle verify` ends with "Repository lacks these prerequisite commits" when the Mac misses an earlier bundle: ask for one made from the tag of the commit the Mac is at. Stop there if it fails; don't run the pull.
-- The last line lets the giver check that the Mac is at the tag they made, before they cut the next bundle.
+- The last line prints the commit that is now installed: tell it to the giver, who can then check that the Mac is at the tag they made, before they cut the next bundle.
 
 Then run the commands of deployment.md's "Update" after its `git fetch` line.
 
 The parts that changed:
 
+- A rule that lists recordings for a local recipient now reaches the answer model, the reranker and the graph for those recordings too, where it opened only their descriptions before. If you do not want that for a recording, take it off the rule **before** the update; its next description and its next graph run then need the rule again. Look at the rules with `memory-os config check`.
+- A protected profile (`KWIZ_PROFILE`; the install in this guide has none) refuses every cloud provider in the models file, used by a job or not, and a page model given only by variables: the start ends `invalid_model_config`, and the Models page names the provider. An install without a profile gets the same refusal (`cloud_forbidden`) with `KOS_LOCAL_MODELS_ONLY=1`, as in "Nothing leaves this Mac".
+- Files with pictures left unread, and recordings that waited for the speech weights: some go on by themselves and some need **Retry now** once; see "Pictures that could not be read" and the section before it in [operations.md](operations.md).
 - `apps/search/uv.lock`: `(cd apps/search && uv sync --locked)`.
 - `apps/mdfy-pipeline/docling-runtime/requirements.txt`: install it again into the Docling runtime, then convert one PDF and check `CONVERT_ROUTE_FINISHED route=docling`.
 - `OCR_MODELS` in `apps/mdfy-pipeline/src/memory_os/converters/docling_structured_child.py`: fetch the OCR model it names as in "The Docling runtime", step 3, and check its digest against the table, before the service restarts; until the file is there, every PDF and picture ends `docling_model_weights_unavailable`.

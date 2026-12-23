@@ -742,7 +742,7 @@ def _describe_harness(item, roles, trace, deadline, cancelled, profile, instance
             trace(10, "HARNESS_NOT_PUBLISHED", reason="unexpected", error_class=type(error).__name__)
             return StepResult("failed", "unexpected")
         metadata = harness_structured.publication_map(report) if kind in {"html", "pdf"} else None
-        return StepResult("done", getattr(markdown, "reason", "described"), _note(markdown), route="harness", model=harness_enrich.MODEL,
+        return StepResult("done", getattr(markdown, "reason", "described"), _note(markdown), route="harness", model=harness_enrich.model_of(keys),
                           source_identity=identity, harness_item_map=metadata, deadline=grown)
     except harness_enrich.HarnessFailure as error:
         trace(9, "HARNESS_NOT_PUBLISHED", reason=error.reason, harness_reason=error.detail)

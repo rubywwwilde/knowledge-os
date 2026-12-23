@@ -322,3 +322,7 @@
     color: var(--ink-2);
   }
 }
+
+/* SPEC-330: where the year of a date value comes from, beside the value; cut by the width in a table cell. */
+.kos-date-words { color: var(--muted); font-size: var(--text-s, 12px); }
+.kos-date-words-clipped { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

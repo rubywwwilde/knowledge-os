@@ -1,5 +1,6 @@
 """Invented tool events through the actual unarmed observer, worker and server relay."""
 
+import contextlib
 import base64
 import io
 import json
@@ -110,7 +111,8 @@ def capture(monkeypatch, rows, broker_rows=()):
             stopping.set()
 
     service = SimpleNamespace(stopping=stopping, hooks=door.DoorHooks(), changed=threading.Condition(),
-                              _barrier=lambda *a: None, _inject=lambda *a: None, _execute=execute)
+                              _barrier=lambda *a: None, _inject=lambda *a: None, _execute=execute,
+                              _reading=SimpleNamespace(gate=lambda step: contextlib.nullcontext()))
     item = dict(item_id="c" * 32, sha256="d" * 64, epoch=1, kind="text")
     door.logger.addHandler(handler)
     try:

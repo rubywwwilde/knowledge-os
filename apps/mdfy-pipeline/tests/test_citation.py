@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import wave
 from zipfile import ZipFile
 
@@ -17,10 +18,14 @@ from memory_os import citation
 
 
 def call(kind, data, words="", **kwargs):
+    """Run the worker as the server does: the request alone on standard input, the original on descriptor 3 (read-only)."""
     request = {"kind": kind, "source": words, "sent": words, "claim": words, "quotes": [], **kwargs}
-    proc = subprocess.run([sys.executable, "-IB", str(Path(citation.__file__))],
-                          input=json.dumps(request).encode() + b"\n" + data,
-                          stdout=subprocess.PIPE, check=True, timeout=8)
+    with tempfile.NamedTemporaryFile() as original:
+        original.write(data)
+        original.flush()
+        proc = subprocess.run(["sh", "-c", 'exec "$0" -IB "$1" 3<"$2"', sys.executable, str(Path(citation.__file__)), original.name],
+                              input=json.dumps(request).encode() + b"\n",
+                              stdout=subprocess.PIPE, check=True, timeout=30)
     return json.loads(proc.stdout)
 
 
@@ -235,23 +240,6 @@ def test_media_with_a_trailing_index_opens_the_exact_selected_samples(tmp_path):
 
 
 
-def test_media_input_is_a_private_descriptor_closed_even_on_failure(monkeypatch):
-    saved = []
-    def abort(args, **kwargs):
-        source = kwargs["stdin"]
-        assert source.seekable() and source.read() == b"media"
-        assert args[args.index("-protocol_whitelist") + 1] == "fd"
-        assert args[args.index("-i") + 1] == "fd:"
-        saved.append(source)
-        raise subprocess.TimeoutExpired(args, 5)
-
-    monkeypatch.setattr(subprocess, "run", abort)
-    with pytest.raises(subprocess.TimeoutExpired):
-        citation.audio(b"media", dict(startMs=100, endMs=430, segment=1))
-    assert saved[0].closed
-
-
-
 def test_native_crop_includes_the_subject_and_distinguishing_value():
     from test_pdf_routes import fixture_pdf, text
     title, low, high = "Annual total", "Cobalt stock 45", "Cobalt stock 91"
@@ -363,3 +351,30 @@ def test_too_many_places_for_one_line_never_turn_into_a_partial_hit():
     original = docx(first, *[repeated] * 40)
     got = call("docx", original, first + "\n" + repeated, claim="")
     assert got["reason"] == "limit" and "paragraph" not in got
+
+
+# -- SPEC-328: an original over 10 MB opens; its pixels, pages and bytes of the part decide the memory, not its size -----------
+
+def test_a_pdf_a_picture_and_a_word_file_over_ten_megabytes_open_their_place():
+    pdf = pdf_lines("Standing order moved to 21 May", pages=1)
+    head, rest = pdf.split(b"\n", 1)
+    big_pdf = head + b"\n" + b"%" + b"padding " * 1_400_000 + b"\n" + rest          # a comment before the first object: about 11 MB
+    assert len(big_pdf) > 11_000_000
+    page = call("pdf", big_pdf, "Standing order moved to 21 May", claim="Standing order moved to 21 May")
+    assert page["kind"] == "page" and page["number"] == 1 and b64decode(page["data"])[:4] == b"\x89PNG"
+
+    noise = BytesIO()
+    Image.new("RGB", (3200, 3200), (10, 200, 30)).save(noise, "BMP")
+    assert len(noise.getvalue()) > 10_000_000
+    picture = call("image", noise.getvalue(), "Октябрь 2031")
+    assert picture["kind"] == "frame" and picture["number"] == 1
+
+    word = BytesIO()
+    with ZipFile(word, "w") as archive:
+        archive.writestr("word/document.xml",
+                         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+                         "<w:p><w:r><w:t>First paragraph</w:t></w:r></w:p><w:p><w:r><w:t>Second paragraph</w:t></w:r></w:p></w:body></w:document>")
+        archive.writestr("word/media/padding.bin", bytes(11_000_000))          # a part the worker never reads
+    assert len(word.getvalue()) > 10_000
+    opened = call("docx", word.getvalue(), "Second paragraph", claim="Second paragraph")
+    assert opened["kind"] == "paragraph" and opened["paragraph"] == 2 and opened["text"] == "Second paragraph"

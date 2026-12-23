@@ -183,7 +183,7 @@ def test_an_owner_file_whose_rules_cannot_match_the_harness_jobs_is_refused_by_t
     assert ("job_without_egress", "jobs.harness_review.use") in found
 
 
-def scripted_docker(tmp_path, monkeypatch, *, context="unix", image="ok", delay=0):
+def scripted_docker(tmp_path, monkeypatch, *, context="unix", image="ok", delay=0, daemon=None):
     """A `docker` on PATH that logs each call (`DOCKER_HOST|DOCKER_CONTEXT|arguments`) and answers the check."""
     folder = tmp_path / "bin"
     folder.mkdir(exist_ok=True)
@@ -195,12 +195,16 @@ case "$1 $2" in
   "context inspect")
     if [ "$FAKE_CONTEXT" = "tcp" ]; then host=tcp://10.0.0.1:2375; else host={ENDPOINT}; fi
     echo "[{{\\"Endpoints\\":{{\\"docker\\":{{\\"Host\\":\\"$host\\"}}}}}}]" ;;
+  "version --format")
+    # the real client prints nothing on standard output when the daemon cannot be reached
+    if [ "$FAKE_DAEMON" = "down" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
+    echo "27.0.0" ;;
   "image inspect")
     sleep {delay}
     case "$FAKE_IMAGE" in
       ok) echo '[{{"Id":"{harness_worker.IMAGE}","Os":"linux","Architecture":"arm64"}}]' ;;
       missing) echo '[]'; exit 1 ;;
-      down) exit 1 ;;
+      down) echo '[]'; exit 1 ;;
       other_id) echo '[{{"Id":"sha256:{"0" * 64}","Os":"linux","Architecture":"arm64"}}]' ;;
       other_os) echo '[{{"Id":"{harness_worker.IMAGE}","Os":"windows","Architecture":"arm64"}}]' ;;
       other_arch) echo '[{{"Id":"{harness_worker.IMAGE}","Os":"linux","Architecture":"amd64"}}]' ;;
@@ -213,6 +217,7 @@ exit 0
     monkeypatch.setenv("PATH", f"{folder}:/usr/bin:/bin")
     monkeypatch.setenv("FAKE_CONTEXT", context)
     monkeypatch.setenv("FAKE_IMAGE", image)
+    monkeypatch.setenv("FAKE_DAEMON", daemon or ("down" if image in ("down", "slow") else "up"))
     monkeypatch.setattr(harness_worker, "SANDBOX_ENDPOINT", None)
     return log
 
@@ -354,7 +359,7 @@ def test_each_refusal_of_the_container_check_ends_the_item_skipped_model_not_con
     assert not_published(trace) == ("model_not_configured", "sandbox_unverified")
     assert trace.of("HARNESS_SANDBOX_CHECKED") == [{"outcome": "refused", "check": check, "layer": "owner"}]
     assert not calls
-    assert all(call[2].split()[0] in {"context", "image"} for call in calls_of(log))     # no run, no volume, nothing started
+    assert all(call[2].split()[0] in {"context", "image", "version"} for call in calls_of(log))     # no run, no volume, nothing started
     assert harness_worker.SANDBOX_ENDPOINT is None                                       # a refusal is not kept
 
 

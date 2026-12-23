@@ -159,7 +159,7 @@ def test_a_unit_waiting_on_the_container_runtime_is_held_with_no_start_and_relea
     assert len(described) == 2
     with closing(sqlite3.connect(f"file:{instance / DATABASE_NAME}?mode=ro", uri=True)) as db:
         counted = db.execute("SELECT released FROM attempts WHERE step='describe' ORDER BY rowid").fetchall()
-    assert counted == [(1,), (0,)] or counted[0] == (1,)   # the held start was released: it used no attempt
+    assert counted == [(2,), (0,)]   # the held start was released for an outage (2, apart from the 1 of a stop): it used no attempt
 
 
 def test_a_unit_waiting_on_docling_waits_on_docling_and_does_not_mark_the_container_runtime_down(monkeypatch, tmp_path, instance):

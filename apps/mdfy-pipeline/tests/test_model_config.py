@@ -144,7 +144,7 @@ def test_every_reason_of_the_table_is_exercised_here_or_below():
     covered |= {"config_file_unsafe", "config_unreadable", "config_unparsable", "config_file_too_large", "override_invalid",
                 "override_provider_unknown", "key_missing", "key_file_unsafe",
                 "job_not_built", "config_file_missing", "job_layer_not_allowed", "search_rule_invalid", "override_provider_mismatch",
-                "answer_cap_invalid", "job_retired"}  # in test_model_config_search.py, test_model_config_answer.py
+                "answer_cap_invalid", "job_retired", "cloud_forbidden"}  # cloud_forbidden: test_a2_local_models_only.py; the others in test_model_config_search.py, test_model_config_answer.py
     assert set(model_config.REASONS) <= covered
 
 
@@ -409,6 +409,32 @@ def test_the_example_holds_no_secret_and_is_valid_apart_from_its_placeholder_key
         assert section in text
 
 
+def guide_models_file():
+    guide = (Path(__file__).resolve().parents[3] / "docs" / "install.md").read_text()
+    section = guide.split("### A complete file for local models only", 1)[1]
+    return section.split("```toml\n", 1)[1].split("```", 1)[0]
+
+
+def test_the_guides_models_file_for_local_models_only_is_valid_and_sends_nothing_anywhere(tmp_path):
+    text = guide_models_file()
+    eff = load(tmp_path, text, env={"KOS_LOCAL_MODELS_ONLY": "1"})
+    assert not eff.errors, reasons(eff)
+    jobs = ("read_pages", "harness_generate", "harness_review", "extract_graph", "extract_graph_harness", "embed", "rerank", "answer",
+            "recognize_speech")
+    assert all(eff.jobs[name].state == "configured" for name in jobs)
+    assert all(eff.providers[eff.jobs[name].provider].locality == "local" for name in jobs)
+    assert "[[egress]]" not in text and "sk-" not in text and "openrouter" not in text.lower()
+    paths = re.findall(r'"(/[^"\s]*)"', text)
+    assert paths and all(path.startswith("/Users/USER/") for path in paths)
+    hosts = {line.split("//")[1].split("/")[0].split(":")[0] for line in text.splitlines() if "base_url" in line and "//" in line}
+    assert hosts == {"127.0.0.1"}
+
+
+def test_the_guide_names_the_digest_of_the_embedder_weights():
+    guide = (Path(__file__).resolve().parents[3] / "docs" / "install.md").read_text()
+    assert "b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38  $D/models/bge-m3/pytorch_model.bin" in guide
+
+
 def test_the_shipped_example_passes_the_config_check_and_its_answer_job_switches_reasoning_off(tmp_path):
     """T-399: the answer job's request is `reasoning_effort = "none"` (OpenCode Go ignores the OpenRouter `reasoning` table, and reasoning
     then eats the answer's output tokens). With the placeholder keys left out of the check, the example has no other error."""
@@ -416,7 +442,7 @@ def test_the_shipped_example_passes_the_config_check_and_its_answer_job_switches
     eff = load(tmp_path, text, keys="skip")
     assert not eff.errors, reasons(eff)
     answer = eff.jobs["answer"]
-    assert answer.state == "configured" and dict(answer.request) == {"reasoning_effort": "none"}
+    assert answer.state == "configured" and dict(answer.request) == {"reasoning_effort": "none", "temperature": 0}
 
 
 # ---- roles: keys per provider, request parameters, egress and consent at run time ------------------------------
@@ -631,7 +657,7 @@ def test_the_check_says_key_state_in_words_and_json(tmp_path, capsys, monkeypatc
     assert cli.main(["config", "check", "--config", path, "--json"]) == 2
     answer = json.loads(capsys.readouterr().out)
     assert answer["valid"] is False and answer["errors"] == [
-        {"reason": "key_missing", "path": "providers.openai.key", "variable": None, "line": None}]
+        {"reason": "key_missing", "path": "providers.openai.key", "variable": None, "line": None, "provider": "openai"}]
     row = next(r for r in answer["jobs"] if r["job"] == "harness_generate")
     assert (row["key_source"], row["key"], row["egress"]) == ("env", "missing", "all")
     assert next(r for r in answer["jobs"] if r["job"] == "recognize_speech")["weights"] == "missing"
