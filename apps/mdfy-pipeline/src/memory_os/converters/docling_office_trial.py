@@ -90,6 +90,8 @@ def sha(data):
 @dataclass
 class Admission:
     wire: bytes = b""
+    # SPEC-337: the texts a Word file's note must hold, once its copy has been written.
+    expected: list | None = None
     facts: dict = field(default_factory=dict)
     sections: list = field(default_factory=list)
     pictures: list = field(default_factory=list)
@@ -646,6 +648,8 @@ def projection(source, kind, admission):
                         original_xml,
                         etree.XMLParser(resolve_entities=False, no_network=True),
                     )
+                    if admission.profile:
+                        root = _word_copy(root, original_xml, part, admission, package)
                     _word_paragraphs(root, part, admission, package)
                 if role == "officeDocument" and kind == "xlsx":
                     from lxml import etree
@@ -665,9 +669,16 @@ def projection(source, kind, admission):
                             continue
                         sheet.set("state", "visible")
                     mime = next(iter(xlsx.MAIN_TYPES))
+                if role == "styles" and admission.expected is not None:     # the numbers are text now: no list by style
+                    from lxml import etree
+
+                    root = _tree(package, part)
+                    for node in list(root.iter(W + "numPr")):
+                        node.getparent().remove(node)
                 parts[part] = (
                     etree.tostring(root, encoding="utf-8")
                     if kind in {"docx", "xlsx"} and role == "officeDocument"
+                    or role == "styles" and admission.expected is not None
                     else package._read(package.info(part))
                 )
                 if (admission.drop or admission.unchecked) and (kind, role) in {
@@ -737,6 +748,34 @@ def projection(source, kind, admission):
                 zipfile.ZipInfo(part), data, compress_type=zipfile.ZIP_DEFLATED
             )
     return out.getvalue()
+
+
+def _tree(package, part):
+    from lxml import etree
+
+    package.xml(part)       # the guarded reading first: no document type, no entities, bounded
+    return etree.fromstring(package._read(package.info(part)), etree.XMLParser(resolve_entities=False, no_network=True))
+
+
+def _word_copy(root, original_xml, part, admission, package):
+    """The document with its numbers and notes as text (SPEC-337). Where that fails the copy is the one made before it."""
+    from lxml import etree
+
+    from .docx_copy import word_copy
+
+    kinds = {"numbering": None, "styles": None, "footnotes": None, "endnotes": None}
+    try:
+        for relation in package.relationships(part).values():
+            if relation.kind in kinds and not relation.external and kinds[relation.kind] is None:
+                kinds[relation.kind] = _tree(package, relation.target)
+        counts, admission.expected = word_copy(root, kinds["numbering"], kinds["styles"],
+                                               {"footnote": kinds["footnotes"], "endnote": kinds["endnotes"]})
+        admission.facts["copy"] = counts
+        return root
+    except (pptx.PptxError, etree.XMLSyntaxError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError) as error:
+        admission.expected = None
+        admission.facts["copy_failed"] = type(error).__name__
+        return etree.fromstring(original_xml, etree.XMLParser(resolve_entities=False, no_network=True))
 
 
 def _word_paragraphs(root, part, admission, package):

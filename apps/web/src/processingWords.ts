@@ -243,8 +243,8 @@ const sentenceOf = (entry: NotRead): string => {
   const n = entry.units
   if (entry.reason === "text_incomplete") {
     return n === 1
-      ? "Part of the text of 1 picture or page reading could not be kept."
-      : `Part of the text of ${n} picture or page readings could not be kept.`
+      ? "Text is missing from the note in 1 place."
+      : `Text is missing from the note in ${n} places.`
   }
   if (entry.reason === "picture_beside") {
     return n === 1

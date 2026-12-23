@@ -1237,7 +1237,7 @@ def convert_pdf_windows(converter, source, metrics, tokenizer_file):
     return order_pdf_items(items, scans, sizes, metrics), chunks
 
 
-def chunk_document(doc, items, aliases, tokenizer_file):
+def chunk_document(doc, items, aliases, tokenizer_file, limit=ITEM_LIMIT):
     chunker = hybrid_chunker(tokenizer_file)
     item_ids = {item["id"] for item in items}
     chunks = []
@@ -1248,7 +1248,7 @@ def chunk_document(doc, items, aliases, tokenizer_file):
         if ids:
             chunks.append(ids)
             covered.update(ids)
-        if len(chunks) > ITEM_LIMIT:
+        if len(chunks) > limit:
             raise WorkerError("chunk-limit")
     # HybridChunker puts headings in metadata and can absorb captions into floating items.
     # A stand-alone picture can also have no tokens.
@@ -1499,11 +1499,11 @@ def extract(kind, source):
             items, aliases, image_total = render_items(doc, kind, captions, resources, metrics)
             if kind in {"pptx", "xlsx"}:
                 items = position_sections(items, doc, kind, source)
-        limit = PDF_ITEM_LIMIT if kind == "pdf" else ITEM_LIMIT
+        limit = PDF_ITEM_LIMIT if kind in {"pdf", "docx"} else ITEM_LIMIT
         if len(items) > limit or len(metrics["ocr_regions"]) > limit:
             raise WorkerError("item-limit")
         if kind != "pdf":
-            chunks = chunk_document(doc, items, aliases, tokenizer_file)
+            chunks = chunk_document(doc, items, aliases, tokenizer_file, limit)
     metrics["tables"] = sum(item["kind"] == "table" for item in items)
     metrics["pictures"] = sum(item["kind"] == "picture" for item in items)
     metrics["supplements"] = sum(item.get("supplement", False) for item in items)

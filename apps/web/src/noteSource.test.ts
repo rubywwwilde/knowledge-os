@@ -418,7 +418,7 @@ describe("the line under a shown note (SPEC-111 W4)", () => {
   it("is the loss sentence alone for a ready note that was not read in full", () => {
     assert.strictEqual(
       noteRemark(shownWith({ ...ready, notRead: lost })),
-      "Part of the text of 1 picture or page reading could not be kept."
+      "Text is missing from the note in 1 place."
     )
   })
 
@@ -437,7 +437,7 @@ describe("the line under a shown note (SPEC-111 W4)", () => {
     const line = noteRemark(shownWith({ ...ready, state: "ready_base", why: "model_not_configured", notRead: lost }))
     assert.strictEqual(
       line,
-      "Enrichment is not set up on this server, so it isn't enriched. Part of the text of 1 picture or page reading could not be kept."
+      "Enrichment is not set up on this server, so it isn't enriched. Text is missing from the note in 1 place."
     )
   })
 })

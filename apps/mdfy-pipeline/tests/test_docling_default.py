@@ -2,7 +2,8 @@
 
 The unit-level criteria: the routing decision and its reasons, the three fallback classes (a `KeyError` among them),
 a superseded or stopped unit, the runtime-unavailable codes, the trial override, the settings, the receipts and the
-guards that now belong to trial-listed digests only. No Docling process starts and no model is called here.
+guards that now belong to trial-listed digests only. No Docling process starts and no model is called here, except in the
+three tests at the end (SPEC-337, a Word file), which start the pinned worker and skip without it.
 """
 
 import hashlib
@@ -1655,3 +1656,101 @@ def test_without_the_profile_a_limit_still_falls_back_to_the_earlier_reader(runt
     except RuntimeError:
         pass
     assert ran == [True]
+
+
+# ---- SPEC-337: a Word file with the pinned Docling worker (skipped without it; the only tests here that start one) ----
+
+import zipfile
+from io import BytesIO
+
+import test_docling_holds_a10 as a10
+from memory_os.converters import docx_copy
+
+W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+RUBY = "<w:p><w:r><w:t xml:space=\"preserve\">Before </w:t></w:r><w:r><w:ruby><w:rubyPr/><w:rt><w:r><w:t>furigana</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>kanjiword</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>"
+
+
+def clause(text):
+    return f'<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>'
+
+
+def word_file(*paragraphs):
+    """A small Word file whose clauses are numbered by the file's own list."""
+    data = BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                         '<Default Extension="xml" ContentType="application/xml"/>'
+                         '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                         '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>')
+        archive.writestr("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" '
+                         'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        archive.writestr("word/_rels/document.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r2" '
+                         'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>')
+        archive.writestr("word/document.xml", f'<w:document {W_NS}><w:body>{"".join(paragraphs)}</w:body></w:document>')
+        archive.writestr("word/numbering.xml", f'<w:numbering {W_NS}><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/>'
+                         '<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>')
+    return data.getvalue()
+
+
+@pytest.fixture
+def real_word(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEMORY_OS_DOCLING_PYTHON", a10.PYTHON)
+    monkeypatch.setenv("MEMORY_OS_DOCLING_TOKENIZER", a10.TOKENIZER)
+    monkeypatch.setenv("MEMORY_OS_DSH_PROFILE", "synthetic")
+    folder = tmp_path / "docling"
+    folder.mkdir(mode=0o700)
+    docling_route.configure(folder)
+
+    def convert(data):
+        path = tmp_path / "word.docx"
+        path.write_bytes(data)
+        result, trace = converts(path, hashlib.sha256(data).hexdigest())
+        digest = hashlib.sha256(data).hexdigest()
+        receipt = folder / f"{digest}.3.json"
+        return SimpleNamespace(result=result, trace=trace, note=(result.note or {}).get("markdown", ""),
+                               receipt=json.loads(receipt.read_text()) if receipt.is_file() else None,
+                               not_run={e["reason"]: e["units"] for e in (result.jobs_not_run or ())})
+
+    return convert
+
+
+@a10.needs_worker
+def test_a_word_file_keeps_its_clauses_numbers_and_order_end_to_end(real_word):
+    got = real_word(word_file(clause("Subject zeropoint"), "<w:p><w:r><w:t>Plain between</w:t></w:r></w:p>", clause("Liability zeropoint")))
+    body = got.note.split("\n---\n", 1)[-1]
+    assert got.result.outcome == "done" and got.not_run == {}
+    assert body.index("1. Subject zeropoint") < body.index("Plain between") < body.index("2. Liability zeropoint")
+    assert got.trace.one("DOCX_COPY_READ") == {"outcome": "written", "numbers": 2, "unknown": 0, "notes": 0, "missing": 0}
+
+
+@a10.needs_worker
+def test_a_word_file_with_a_word_that_docling_loses_is_partly_read_and_the_receipt_names_the_paragraph(real_word):
+    got = real_word(word_file(clause("Alpha zeropoint"), RUBY))
+    assert got.not_run == {"text_incomplete": 1} and got.trace.one("DOCX_COPY_READ")["missing"] == 1
+    assert got.receipt["office"]["missing_paragraphs"] == [2]
+
+
+@a10.needs_worker
+def test_an_error_while_the_copy_is_written_gives_the_earlier_copy_and_one_text_incomplete(real_word, monkeypatch):
+    def broken(*_args):
+        raise ValueError("invented")
+
+    monkeypatch.setattr(docx_copy, "word_copy", broken)
+    got = real_word(word_file(clause("Alpha zeropoint")))
+    assert got.result.outcome == "done" and got.not_run == {"text_incomplete": 1}
+    assert got.trace.one("DOCX_COPY_READ")["outcome"] == "as_it_was" and "Alpha zeropoint" in got.note
+    assert "1. Alpha" not in got.note
+
+
+@a10.needs_worker
+def test_deleted_words_and_the_instruction_of_a_field_are_not_in_the_note_and_the_result_of_the_field_stands_once(real_word):
+    mixed = ('<w:p><w:r><w:t xml:space="preserve">Keep </w:t></w:r><w:del w:id="1"><w:r><w:delText>gonezeta words</w:delText></w:r></w:del>'
+             '<w:ins w:id="2"><w:r><w:t xml:space="preserve">insertedomega </w:t></w:r></w:ins><w:r><w:t xml:space="preserve">see </w:t></w:r>'
+             '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF _RefQuartz \\r </w:instrText></w:r>'
+             '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>clause 2.2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>')
+    got = real_word(word_file(mixed))
+    body = got.note.split("\n---\n", 1)[-1]
+    assert got.result.outcome == "done" and got.not_run == {}
+    assert "gonezeta" not in body and "RefQuartz" not in body and "REF " not in body
+    assert body.count("insertedomega") == 1 and body.count("clause 2.2") == 1

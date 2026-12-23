@@ -187,7 +187,7 @@ def read_worker(trial, kind, source, *, deadline=None, eligible=None, raster_gua
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         raise ComparisonError("worker", "comparison_reply_invalid") from None
     if (not isinstance(reply, dict) or not isinstance(reply.get("items"), list)
-            or len(reply["items"]) > (PDF_ITEM_LIMIT if kind == "pdf" else 8192) or (kind not in {"text", "web", "image"} and not reply["items"])
+            or len(reply["items"]) > (PDF_ITEM_LIMIT if kind in {"pdf", "docx"} else 8192) or (kind not in {"text", "web", "image"} and not reply["items"])
             or not isinstance(reply.get("chunks"), list)
             or not isinstance(reply.get("versions"), dict) or not isinstance(reply.get("metrics"), dict)):
         raise ComparisonError("worker", "comparison_reply_invalid")
@@ -1077,6 +1077,18 @@ def prepare_office(
         admission.recognised = frozenset(
             region["page"] for region in reply["metrics"].get("ocr_regions", ()) if region["text"].strip())
         admission.turned = frozenset(turned)
+        lost = []
+        if admission.expected is not None:
+            from .docx_copy import missing as lost_paragraphs
+
+            lost = lost_paragraphs(admission.expected, items)
+            if lost:
+                note_not_run("text_incomplete", len(lost))
+        elif "copy_failed" in admission.facts:
+            note_not_run("text_incomplete")
+        if kind == "docx" and profile:
+            trace(8, "DOCX_COPY_READ", outcome="written" if admission.expected is not None else "as_it_was",
+                  **admission.facts.get("copy", {}), missing=len(lost))
         # Validate all locations, assets and table byte ownership before the page role is reachable.
         directory = digest + ".assets"
         office.render_office(items, kind, admission, {}, directory)
@@ -1199,7 +1211,7 @@ def prepare_office(
     trace(8, "DOCLING_COMPARISON_EXTRACTED", items=len(items), duration_ms=duration)
     if table_text := reply["metrics"].get("table_text"):
         # SPEC-121 part 1.8: the lines the worker recovered from a table and the words it could not, counted
-        if (not isinstance(table_text, list) or len(table_text) > (PDF_ITEM_LIMIT if kind == "pdf" else 8192) or not all(
+        if (not isinstance(table_text, list) or len(table_text) > (PDF_ITEM_LIMIT if kind in {"pdf", "docx"} else 8192) or not all(
                 isinstance(entry, dict) and type(entry.get("page")) is int
                 and (entry.get("table") is None or (isinstance(entry["table"], str) and re.fullmatch(r"#/tables/[0-9]+", entry["table"])))
                 and all(type(entry.get(key, 0)) is int and entry.get(key, 0) >= 0 for key in ("lines", "dropped"))
@@ -1272,6 +1284,7 @@ def prepare_office(
             "ownership": "unchecked" if admission.unchecked else "checked",
             "ownership_reasons": unowned,
             "pruned": admission.pruned,
+            **({"missing_paragraphs": lost[:1000]} if lost else {}),
         },
     }
     if scan_facts:

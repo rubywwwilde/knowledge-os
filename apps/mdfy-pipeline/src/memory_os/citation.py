@@ -55,7 +55,11 @@ def positions(haystack, needle):
 STRUCTURE = re.compile(r"^\s*(?:#{1,6}\s|!\[|<!--|Uncertain alignment|Visual (?:transcription|description)|_\s*$)")
 # A picture whose image was left out of the note is a line of words, not a link: the module that writes the words says what it is.
 # This file runs alone, so it loads that module by its path.
-NOT_KEPT_LINE = __import__("runpy").run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "picture_labels.py"))["NOT_KEPT_LINE"]
+def beside(*path):
+    return __import__("runpy").run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), *path))
+
+
+NOT_KEPT_LINE = beside("picture_labels.py")["NOT_KEPT_LINE"]
 
 
 def is_structure(line):
@@ -155,28 +159,49 @@ def stamped(target, precision, why, count):
     return target
 
 
-def paragraphs_of(data):
-    with ZipFile(data) as package:
-        part = package.getinfo("word/document.xml")
-        if part.file_size > 8_000_000 or sum(x.filename == part.filename for x in package.infolist()) != 1:
-            return None
-        xml = package.read(part).decode("utf-8-sig")
-        if "<!DOCTYPE" in xml or "<!ENTITY" in xml:
-            return None
-    word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    body = ElementTree.fromstring(xml).find(word + "body")
-    if body is None:
+def word_part(package, name):
+    """The root of a part of a Word file; None when it is absent, too big, there twice or declares a document type."""
+    found = [x for x in package.infolist() if x.filename == name]
+    if len(found) != 1 or found[0].file_size > 8_000_000:
         return None
-    paragraphs = []
-    for node in body.iter(word + "p"):
-        runs = []
-        for run in node.iter():
-            if run.tag == word + "t":
-                runs.append(run.text or "")
-            elif run.tag in {word + "tab", word + "br", word + "cr"}:
-                runs.append("\t" if run.tag == word + "tab" else "\n")
-        paragraphs.append("".join(runs))
-    return paragraphs
+    xml = package.read(found[0]).decode("utf-8-sig")
+    return None if "<!DOCTYPE" in xml or "<!ENTITY" in xml else ElementTree.fromstring(xml)
+
+
+def paragraphs_of(data):
+    """The paragraphs of the original as Word shows them, `(number, text)`: the rules that wrote the numbers into the note (SPEC-337)
+    count them here too. Its foot and end notes follow, as in the note."""
+    word = beside("converters", "docx_numbers.py")
+    with ZipFile(data) as package:
+        root = word_part(package, "word/document.xml")
+        body = root.find(word["W"] + "body") if root is not None else None
+        if body is None:
+            return None
+        rows, found, marks = [(p, "", None) for p, _ in word["paragraphs"](body)], [], {}
+        try:
+            rows = word["numbers"](body, word_part(package, "word/numbering.xml"), word_part(package, "word/styles.xml"))[0]
+            found, marks = word["notes"](body, {kind: word_part(package, f"word/{kind}s.xml") for kind in ("footnote", "endnote")})
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, ElementTree.ParseError):
+            pass                # a damaged list or note costs the numbers, not the place
+    said = [(number, word["own_text"](p, marks)) for p, number, _ in rows]
+    for mark, note in found:
+        said += [("" if n else mark, word["own_text"](p)) for n, (p, _) in enumerate(word["paragraphs"](note))]
+    return [(number, text.replace(word["MATH_BREAK"], " ")) for number, text in said]
+
+
+HEADING = re.compile(r"^\s*#{1,6}\s+")
+
+
+def word_lines(source):
+    """The lines of a Word file's note are the paragraphs of the file, its headings too, and a cell holds one or more of them."""
+    pieces = [re.sub(r"</?(?:table|tr|t[dh])\b[^>]*>", " ", piece) for line in source.split("\n") if not is_structure(HEADING.sub("", line))
+              for piece in re.split(r"<br\s*/?>|</t[dh]>", line)]
+    return [(0, 0, piece.strip()) for piece in pieces if words(piece)]
+
+
+def words(text):
+    """What a line of the note and a paragraph of the original share: words, without list marks, escapes and raised digits."""
+    return " ".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", unescape(text)).casefold()))
 
 
 def paragraph_target(paragraphs, first, last, precision):
@@ -194,13 +219,15 @@ def paragraph_target(paragraphs, first, last, precision):
 def document(data, request, lines, chosen, choice):
     paragraphs = paragraphs_of(data)
     if paragraphs is None:
-        return fallback("invalid_location")
-    forms = [norm(t) for t in paragraphs]
+        return fallback("invalid_location"), "passage"
+    forms = [(words(text), words(f"{number} {text}")) for number, text in paragraphs]
+    paragraphs = [f"{number} {text}".strip() for number, text in paragraphs]
 
     def hits(text):
-        want = norm(text)
-        exact = [n for n, form in enumerate(forms, 1) if form == want]
-        return exact or [n for n, form in enumerate(forms, 1) if want and want in form]
+        want = words(text)
+        exact = [n for n, form in enumerate(forms, 1) if want == form[1]] or [n for n, form in enumerate(forms, 1) if want == form[0]]
+        exact = exact or [n for n, form in enumerate(forms, 1) if want and f" {want} " in f" {form[1]} "]
+        return exact or [n for n, form in enumerate(forms, 1) if want and want in form[0]]    # a note made before may cut a word
 
     if chosen is not None:
         found = hits(chosen[2])
@@ -209,7 +236,8 @@ def document(data, request, lines, chosen, choice):
         if target["kind"] == "paragraph":
             target = paragraph_target(paragraphs, target["paragraph"], target["paragraph"], "line")
         return target, "line"
-    per_line = [hits(text) for _, _, text in lines]
+    per_line = [found for _, _, text in lines for found in [hits(text)] if found or not HEADING.match(text)]    # a note made before
+    # the numbers were read may show a heading with another number
     if not per_line or any(not found for found in per_line):
         return fallback("no_location"), "passage"
     for found in per_line:
@@ -512,7 +540,7 @@ def frame(data, request, lines, chosen, choice):
 def preview(request, data):
     if request["kind"] == "media":
         return audio(data, request)
-    lines = content_lines(request["source"])
+    lines = (word_lines if request["kind"] == "docx" else content_lines)(request["source"])
     if not lines:
         return fallback("no_location")
     if len(lines) > 256:

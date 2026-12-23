@@ -14,7 +14,7 @@ The criterion's precondition was therefore not met by a real reading.
 To still see the web app's rendering, the third file's stored value was set by hand
 (`update items set convert_jobs_not_run='[{"job":"read_pages","reason":"text_incomplete","units":1}]'`), then reset to NULL.
 What it showed (not a live result of the pipeline, only of the app on that stored value):
-- folder row: "Partly read"; tooltip "Converted and enriched. Part of the text of 1 picture or page reading could not be kept.";
+- folder row: "Partly read"; tooltip "Converted and enriched. Part of the text of 1 picture or page reading could not be kept." (since SPEC-337 the sentence reads "Text is missing from the note in 1 place.");
 - the file page's Note panel: the same sentence under the note, no "Converted and enriched." in front of it.
 The other two files kept "Ready" / "Converted and enriched.".
 

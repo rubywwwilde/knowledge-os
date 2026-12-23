@@ -124,7 +124,7 @@ describe("what was not read, and a refused key", () => {
   const text = (units: number): Entry => ({ job: "read_pages", reason: "text_incomplete", units })
   const row = (state: "ready" | "ready_base", why: string | undefined, notRead?: ReadonlyArray<Entry>) =>
     describeProcessing({ ...base, state, final: true, note: true, ...(why === undefined ? {} : { why }), ...(notRead === undefined ? {} : { notRead }) })
-  const lossOne = "Part of the text of 1 picture or page reading could not be kept."
+  const lossOne = "Text is missing from the note in 1 place."
 
   it("reads Partly read for a ready note with text left out", () => {
     const got = row("ready", undefined, [text(1)])
@@ -138,7 +138,7 @@ describe("what was not read, and a refused key", () => {
     assert.strictEqual(got.label, "Partly read")
     assert.strictEqual(
       got.title,
-      "Converted and enriched. Part of the text of 2 picture or page readings could not be kept. 3 pictures or pages were not read (no page model is set up)."
+      "Converted and enriched. Text is missing from the note in 2 places. 3 pictures or pages were not read (no page model is set up)."
     )
   })
 
@@ -299,7 +299,7 @@ describe("what was not read, and a refused key", () => {
     }
     const mixed = row("ready", undefined, [entry(0), entry(2), { job: "read_pages", reason: "model_refused", units: 0.5 }])
     assert.strictEqual(mixed.label, "Partly read")
-    assert.strictEqual(mixed.title, "Converted and enriched. Part of the text of 2 picture or page readings could not be kept.")
+    assert.strictEqual(mixed.title, "Converted and enriched. Text is missing from the note in 2 places.")
   })
 })
 

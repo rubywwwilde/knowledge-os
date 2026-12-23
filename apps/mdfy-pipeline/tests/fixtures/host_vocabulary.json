@@ -935,7 +935,10 @@
   "occurrence": "provider_count",
   "local_only": "counter",
   "old_check": "code",
-  "counted": "flag"
+  "counted": "flag",
+  "numbers": "counter",
+  "unknown": "counter",
+  "missing": "counter"
  },
  "reasons": [
   "answer_cap_invalid",

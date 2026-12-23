@@ -69,6 +69,8 @@ const calendarFields = new Set(["operation_id", "sha256", "reader", "events", "o
 const counters = new Set([
   // SPEC-324: scheduled retries and held units.
   "used", "delay_s", "recheck_s", "in_seconds", "held", "roles", "reported",
+  // SPEC-337: the numbers a Word file's copy wrote, the ones not shown, and the paragraphs missing from the note.
+  "numbers", "unknown", "missing",
   // SPEC-327 B2: a later reading of pictures, by its number, and how many were unread before it.
   "reading", "unread_before", "gained", "lost",
   "local_lines", "scan_lines", "paired", "paired_local", "paired_scan", "retained", "alignment_limited",

@@ -378,3 +378,84 @@ def test_a_pdf_a_picture_and_a_word_file_over_ten_megabytes_open_their_place():
     assert len(word.getvalue()) > 10_000
     opened = call("docx", word.getvalue(), "Second paragraph", claim="Second paragraph")
     assert opened["kind"] == "paragraph" and opened["paragraph"] == 2 and opened["text"] == "Second paragraph"
+
+
+# ---- a Word file's numbers, notes and cells (SPEC-337 part 4) ----
+
+W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+CLAUSES = ('<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>'
+           '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2."/></w:lvl></w:abstractNum>'
+           '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>')
+
+
+def numbered(body, numbering=CLAUSES, footnotes=""):
+    """A Word file whose paragraphs are numbered by the file's own list, with foot notes if given."""
+    data = BytesIO()
+    with ZipFile(data, "w") as archive:
+        archive.writestr("word/document.xml", f'<w:document {W_NS}><w:body>{body}</w:body></w:document>')
+        if numbering:
+            archive.writestr("word/numbering.xml", f"<w:numbering {W_NS}>{numbering}</w:numbering>")
+        if footnotes:
+            archive.writestr("word/footnotes.xml", f"<w:footnotes {W_NS}>{footnotes}</w:footnotes>")
+    return data.getvalue()
+
+
+def item(text, level=0, number=1):
+    return f'<w:p><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{number}"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>'
+
+
+def plain(text):
+    return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+
+CONTRACT = numbered(item("Subject of the agreement") + item("The seller delivers steel", 1) + item("The buyer pays the price", 1) + plain("Payment is final")
+                    + item("Liability"))
+
+
+@pytest.mark.parametrize("line, number", [("- 1.2. The buyer pays the price", 3), ("- The buyer pays the price", 3)])
+def test_a_line_of_a_word_note_opens_its_paragraph_with_its_number_and_a_note_without_numbers_opens_too(line, number):
+    target = call("docx", CONTRACT, line, claim=line)
+    assert target["kind"] == "paragraph" and target["paragraph"] == number
+    assert target["text"] == "1.2. The buyer pays the price"
+
+
+def test_the_number_tells_two_equal_lines_apart_and_a_heading_of_the_note_is_a_paragraph():
+    twice = numbered(item("Terms") + item("Terms") + item("Subject"))
+    assert call("docx", twice, "- 2. Terms", claim="- 2. Terms")["paragraph"] == 2
+    assert call("docx", twice, "# 3. Subject", claim="# 3. Subject")["paragraph"] == 3
+
+
+def test_a_heading_with_an_old_false_number_does_not_stop_the_other_lines_of_the_passage_from_opening_their_place():
+    assert call("docx", CONTRACT, "# 7. Liability\n- Payment is final", claim="")["paragraph"] == 4
+    assert call("docx", CONTRACT, "# 7. Liability", claim="")["reason"] == "no_location"      # alone, it has no place to open
+
+
+def test_a_cell_of_two_paragraphs_opens_each_and_a_table_tag_is_no_word():
+    two = numbered(plain("Alpha clause") + plain("Beta clause"), numbering="")
+    source = "<table><tr><td>Alpha clause<br>Beta clause</td></tr></table>"
+    target = call("docx", two, source, claim="")
+    assert (target["kind"], target["paragraph"], target.get("last")) == ("paragraph", 1, 2)
+
+
+def test_a_foot_note_opens_from_its_mark_and_text_after_the_text_of_the_document():
+    note = '<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>The price includes carriage</w:t></w:r></w:p></w:footnote>'
+    data = numbered(plain("Price") + '<w:p><w:r><w:t>Terms</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>', numbering="", footnotes=note)
+    target = call("docx", data, "[^1] The price includes carriage", claim="")
+    assert target["kind"] == "paragraph" and target["paragraph"] == 3 and target["text"] == "[^1] The price includes carriage"
+
+
+def test_a_note_cut_at_a_raised_digit_by_an_earlier_build_still_opens_its_paragraph():
+    data = numbered('<w:p><w:r><w:t>Sales 10</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>6</w:t></w:r><w:r><w:t> units sold</w:t></w:r></w:p>', numbering="")
+    assert call("docx", data, "- Sales 10", claim="")["paragraph"] == 1
+
+
+def test_a_damaged_numbering_part_costs_the_numbers_and_not_the_place():
+    data = numbered(item("Alpha clause") + item("Beta clause"), numbering="<w:abstractNum/><w:num w:numId=\"1\"/>")
+    assert call("docx", data, "- Beta clause", claim="")["paragraph"] == 2
+
+
+def test_a_word_file_that_declares_a_document_type_is_invalid_and_not_a_crash():
+    data = BytesIO()
+    with ZipFile(data, "w") as archive:
+        archive.writestr("word/document.xml", f'<!DOCTYPE x><w:document {W_NS}><w:body/></w:document>')
+    assert call("docx", data.getvalue(), "- Anything at all", claim="")["reason"] == "invalid_location"
