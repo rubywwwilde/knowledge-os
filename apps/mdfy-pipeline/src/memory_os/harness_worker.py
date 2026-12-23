@@ -43,6 +43,10 @@ PASSING_CAUSES = ("upstream", "upstream_stream", "rate_limited")
 # (`harness_broker.LOCAL_WAIT_SECONDS`, 285), so the broker decides first and names the reason. A cloud recipient keeps 45.
 LOCAL_ONLY = "KOS_LOCAL_MODELS_ONLY"
 LOCAL_BRIDGE_SECONDS = 300
+# T-419: the worker's first sign of life (any row from it, or the first request the broker sees) must come within this many seconds of its
+# start, or the pass ends `harness_worker_silent`. The worker sends its `session` row when the agent starts, before it asks the model: a
+# slow model never counts against this limit, and after the first sign it no longer exists.
+WORKER_SILENT_SECONDS = 180
 CLOUD_BRIDGE_SECONDS = 45
 MAX_LINE = 768 * 1024
 PILOT_CAP_ENV = "MEMORY_OS_DSH_PILOT_CAP_USD"
@@ -1520,8 +1524,11 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
         broker = None
         broker_reason = None
 
+        signs = False    # the worker's first sign of life: a row of its own, or its first request seen by the broker
+
         def receive_broker(row):
-            nonlocal broker_reason
+            nonlocal broker_reason, signs
+            signs = signs or row.get("event") == "request"
             _hand(transcript, "broker", row)
             reason = budget.receive(row, event, "generation")
             if row.get("event") == "outcome" and row.get("complete") is True and broker_reason in PASSING_CAUSES:
@@ -1581,6 +1588,7 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
             if not 0 < len(prompt_bytes) <= MAX_BYTES:
                 raise RuntimeError("harness_input_limit")
             worker = _Pipe(docker, worker_args, prompt_bytes)
+            began = time.monotonic()
             try:
                 while not worker.done:
                     _guard(deadline, cancelled, event)
@@ -1590,7 +1598,12 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
                         raise RuntimeError("harness_broker_unavailable")
                     if budget.latched == "upstream_silent":
                         break      # SPEC-327 B0: the broker's wait passed without a byte; the agent's own limit is 15 s later and must not be waited for
+                    if not signs and time.monotonic() - began >= WORKER_SILENT_SECONDS:
+                        # T-419: no row and no request since the start: whatever stands still in the container, the pass does not wait on it
+                        event("harness_worker_silent", elapsed_ms=int((time.monotonic() - began) * 1000))
+                        raise RuntimeError("harness_worker_silent")
                     for row in worker.rows():
+                        signs = True
                         _hand(transcript, "worker", row)
                         state.receive(row)
                 for row in broker.rows(wait=0):

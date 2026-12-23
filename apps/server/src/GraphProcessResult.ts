@@ -129,7 +129,10 @@ export class ProcessEvidence {
     const skippedReasons = this.breakdown(counts.skipped!)
     const issue = skippedReasons.unknown === undefined ? undefined : "skip_details_unavailable"
     if (issue === undefined) counts.deferred = skippedReasons.not_final ?? 0
-    const incomplete = counts.skipped! > 0 || counts.notDone! > 0 || stopped !== undefined || this.incomplete || line?.incomplete
+    // A file that has no note (`no_note`: unreadable, or not converted yet) is skipped in every run and waits for nothing a later run adds
+    // (T-419): it is counted, and the card says how many, but it does not make the run incomplete.
+    const waiting = counts.skipped! - (skippedReasons.no_note ?? 0)
+    const incomplete = waiting > 0 || counts.notDone! > 0 || stopped !== undefined || this.incomplete || line?.incomplete
     let outcome = exit
     if (success && incomplete) outcome = "not_done"
     else if (success && (counts.claimsRefused ?? 0) > 0) outcome = "done_with_refusals"

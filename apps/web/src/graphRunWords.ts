@@ -231,8 +231,10 @@ export const runningLine = (run: Pick<RunningRun, "phase" | "notes" | "job">): s
 export const lastLine = (last: LastRun): string => {
   const counts = last.counts
   if (last.job !== "apply" && last.outcome === "done" && last.stopped === undefined && counts !== undefined) {
-    if (counts.notes === 0) return "No notes to update"
-    if (counts.notes !== undefined && counts.notes > 0 && counts.notes === counts.unchanged) return "All notes already up to date"
+    // A file that has no note is neither updated nor waiting (T-419): it counts with the unchanged ones here, and its own line says how many.
+    const noNote = last.skippedReasons?.["no_note"] ?? 0
+    if (counts.notes === 0 || (counts.notes !== undefined && counts.notes > 0 && counts.notes === noNote)) return "No notes to update"
+    if (counts.notes !== undefined && counts.notes > 0 && counts.notes === (counts.unchanged ?? 0) + noNote) return "All notes already up to date"
   }
   if (last.job !== "apply" && last.outcome === "not_done" && last.reason === undefined) return "Graph update incomplete"
   const outcome = last.job === "apply" ? applyOutcomeWords(last.outcome) : outcomeWords(last.outcome)
@@ -279,26 +281,30 @@ export const countLines = (last: LastRun): ReadonlyArray<string> => {
   if (done !== undefined) lines.push(`${plural(done, "note", "notes")} processed`)
   const unchanged = n("unchanged")
   if (unchanged !== undefined) lines.push(`${unchanged} already up to date`)
-  const skipped = n("skipped")
-  if (skipped !== undefined) lines.push(`${skipped} skipped`)
+  const noNote = last.skippedReasons?.["no_note"] ?? 0
+  const skipped = n("skipped") === undefined ? undefined : n("skipped")! - noNote   // the files without a note are said on a line of their own
+  if (skipped !== undefined && skipped > 0) lines.push(`${skipped} skipped`)
   if (skipped !== undefined && skipped > 0 && last.skippedReasons !== undefined) {
     const deferred = n("deferred")
     lines.push(deferred === undefined
       ? "The number of skipped notes awaiting finalization is unknown"
       : `Of the skipped notes, ${deferred} ${deferred === 1 ? "awaits" : "await"} finalization`)
     for (const [reason, total] of Object.entries(last.skippedReasons)) {
-      if (reason === "not_final") continue
+      if (reason === "not_final" || reason === "no_note") continue
       switch (reason) {
         case "version_changed": lines.push(`The file or note version changed before extraction for ${plural(total, "item", "items")}`); break
         case "not_enriched": lines.push(plural(total, "final note lacks a description", "final notes lack descriptions")); break
         case "attempts_exhausted": lines.push(`${plural(total, "note was", "notes were")} left by the scheduled update after three failures of their own; press the button to try again`); break
-        case "no_note": lines.push(`The graph received no note for ${plural(total, "item", "items")}`); break
         case "reader_not_supported": lines.push(plural(total, "note uses an unsupported format", "notes use an unsupported format")); break
         case "source_content_mismatch": lines.push(`${plural(total, "note did", "notes did")} not match the source`); break
         case "transcripts_not_allowed": lines.push(`Transcript processing was not allowed for ${plural(total, "note", "notes")}`); break
         default: lines.push(`Reason unknown for ${plural(total, "skipped note", "skipped notes")}`)
       }
     }
+  }
+  if (noNote > 0) {
+    lines.push(`${plural(noNote, "file has", "files have")} no note, so the graph has nothing to read from ${noNote === 1 ? "it" : "them"}; ` +
+      "each file's mark in the Library says why")
   }
   const notDone = n("notDone")
   if (notDone !== undefined) {

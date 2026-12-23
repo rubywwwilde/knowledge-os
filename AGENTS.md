@@ -74,7 +74,7 @@ The updater (`apps/updater/`) and its launcher write one line per event to `~/Li
 `KWIZ_UPDATER_LOG`): `time [IMP:n][function][BLOCK] update=<update ID> key=value`. The update ID is the operation identifier. Events:
 `UPDATER_STARTED`, `UPDATER_STOPPED` (6); `UPDATE_STATE_CHANGED` (7); `INSTALL_FINISHED` (8); `PACKAGE_VERIFIED`, `PACKAGE_REFUSED`, `PLAN_READY`,
 `UPDATE_CONFIRMED`, `LAUNCH_CONFIG_UPDATED`, `CLIENTS_CLOSED`, `SNAPSHOT_FINISHED`, `UPDATE_RECOVERY_STARTED`, `ROLLBACK_FINISHED`,
-`UPDATE_CHECK_FINISHED` on a pass (9); `SNAPSHOT_FAILED`, `START_REFUSED`, `ROLLBACK_FAILED`, `UPDATE_CHECK_FINISHED` on a failure (10).
+`UPDATE_CHECK_FINISHED` on a pass, `PORT_CHOSEN` (`port`, `from` = `plist`, `default` or `setup`: the port a `store` command uses) (9); `WAIT_STARTED` and `WAIT_ENDED` of a `store` command's wait (`what`, `port`, `limit_s`, `waited_s`, `outcome`) (8); `SNAPSHOT_FAILED`, `START_REFUSED`, `ROLLBACK_FAILED`, `UPDATE_CHECK_FINISHED` on a failure, `COPY_FAILED` and `RESTORE_FAILED` (`reason`, `detail`, and `port` for `port_in_use`, `restore_check_failed` and the others that name it) (10).
 View it with `tail -f` on that file. The limits of the retries and stops are settings: `KWIZ_RETRY_FIRST_MS`, `KWIZ_RETRY_SECOND_MS`,
 `KWIZ_DEPENDENCY_RECHECK_MS`, `KWIZ_PICTURES_WAIT_MS` (how long a description waits for its pictures; a day when left out), `KWIZ_SUPERVISOR_FAILED_STARTS`, `KWIZ_SUPERVISOR_WINDOW_MS`, `KWIZ_GRAPH_FAILURE_BOUND`,
 `KWIZ_SHUTDOWN_GRACE_MS`, `KWIZ_DIAGNOSTICS_MAX_RECORDS` and `KWIZ_DIAGNOSTICS_MAX_BYTES`.

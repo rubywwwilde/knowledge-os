@@ -20,7 +20,9 @@ import sys
 import tempfile
 import time
 import unicodedata
+import http.client
 import urllib.error
+from xml.parsers.expat import ExpatError
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,6 +46,15 @@ def _write_atomic(path: Path, value, mode: int = 0o600) -> None:
         os.fsync(handle.fileno())
     os.chmod(name, mode)
     os.replace(name, path)
+
+
+def _plist(path) -> dict:
+    """A plist as a dict; a file cut in the middle of a tag is a `ValueError`, which the callers handle."""
+    import plistlib
+    try:
+        return plistlib.loads(Path(path).read_bytes())
+    except ExpatError as error:
+        raise ValueError("plist_unreadable") from error
 
 
 def connect_ro(path: Path) -> sqlite3.Connection:
@@ -101,17 +112,41 @@ class Ops:
             self.profile = json.loads(self.profile_path.read_text())
 
     # -- the environment of a maintenance run ------------------------------------------------------------------------
+    def _plist_environment(self) -> "dict | None":
+        """`EnvironmentVariables` of the agent's plist, `{}` when it has none, None when the plist cannot be read."""
+        pointer = _read(self.state / "agent.json") or _read(self.state / "launcher-config.json") or {}
+        try:
+            import plistlib
+            values = _plist(pointer["plist"]).get("EnvironmentVariables", {})
+            return {str(k): str(v) for k, v in values.items()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
     def agent_environment(self) -> dict:
         """The environment the agent itself runs the server with: the `EnvironmentVariables` of the plist the launcher and the profile
         come from. The protected profile binds more than the three data roots (the Web root, the temporary folder), so a maintenance run
         starts from the whole of it and no variable can be missing; `agent.json` names the plist (written by the updater)."""
-        pointer = _read(self.state / "agent.json") or _read(self.state / "launcher-config.json") or {}
-        try:
-            import plistlib
-            values = plistlib.loads(Path(pointer["plist"]).read_bytes()).get("EnvironmentVariables", {})
-            return {str(k): str(v) for k, v in values.items()}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return {}
+        return self._plist_environment() or {}
+
+    def port(self) -> int:
+        """The port of the server on an ordinary install: `PORT` of the agent's plist, 8100 when it has none; when the plist cannot be read
+        or `PORT` is not a number from 1 to 65535, the one `setup` recorded, then 8100 (the same rule as `store_copy.agent_port`, which this
+        file does not call: after an update that was rolled back this file can stand beside the former `store_copy.py`)."""
+        def valid(value):
+            text = "" if value is None else str(value)
+            return int(text) if text.isascii() and text.isdigit() and 1 <= int(text) <= 65535 else None
+        env = self._plist_environment()
+        if env is not None and "PORT" not in env:
+            return 8100
+        if env is not None and valid(env["PORT"]):
+            return valid(env["PORT"])
+        return valid((_read(self.state / "setup.json") or {}).get("port")) or 8100
+
+    def server_url(self) -> str:
+        """Where the server answers: the protected profile's own `server_url` as it is; an ordinary install's from the plist, at each call."""
+        if self.kind == "ordinary":
+            return f"http://127.0.0.1:{self.port()}"
+        return self.settings.get("server_url", "http://127.0.0.1:8100")
 
     def env(self, profile_path: Path | None = None) -> dict:
         profile_path = profile_path or self.profile_path
@@ -195,7 +230,7 @@ class Ops:
         """The update's copy: the same code, proof and record as `store backup` (SPEC-329, B4), taken with the app already closed."""
         sc = _store_copy()
         ctx = self._context()
-        hooks = sc.Hooks(self.state, self.clone, ctx.setup.get("port") or 8100, None)   # the update has closed the agent
+        hooks = sc.Hooks(self.state, self.clone, self.port(), None)   # the update has closed the agent
         try:
             sc.prove_stopped(ctx.roots, hooks)
             record = sc.capture(ctx, hooks)
@@ -292,7 +327,7 @@ class Ops:
 
     # -- the running copy ----------------------------------------------------------------------------------------------
     def _get(self, path: str, timeout: float = 5.0):
-        with urllib.request.urlopen(self.settings.get("server_url", "http://127.0.0.1:8100") + path, timeout=timeout) as answer:
+        with urllib.request.urlopen(self.server_url() + path, timeout=timeout) as answer:
             return json.loads(answer.read())
 
     def clients(self) -> int:
@@ -304,7 +339,7 @@ class Ops:
             if isinstance(error.reason, ConnectionRefusedError) and self.processes() == 0:
                 return 0
             raise SystemExit("clients_unknown")
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
             raise SystemExit("clients_unknown")
 
     def processes(self) -> int:
@@ -328,7 +363,7 @@ class Ops:
         try:
             import plistlib
             pointer = _read(self.state / "agent.json") or _read(self.state / "launcher-config.json") or {}
-            command = [str(a) for a in plistlib.loads(Path(pointer["plist"]).read_bytes())["ProgramArguments"]]
+            command = [str(a) for a in _plist(pointer["plist"])["ProgramArguments"]]
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return set()
         launcher = _one_form(os.path.realpath(self.state / "launcher.py"))      # the plist may name the state folder through a link

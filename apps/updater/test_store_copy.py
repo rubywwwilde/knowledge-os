@@ -190,7 +190,7 @@ class BackupTests(unittest.TestCase):
         os.symlink("/nonexistent", Path(install.roots["data"]) / "link")
         code, lines = install.backup()
         self.assertEqual(code, 1)
-        self.assertIn("symbolic_link", lines[0])
+        self.assertIn("symbolic_link", "\n".join(lines))
         self.assertEqual(install.platform.calls, ["bootout", "bootstrap"])
         self.assertEqual(sc.list_copies(install.backups), [])
         self.assertFalse(list(install.backups.glob("*.partial")))
@@ -564,11 +564,11 @@ class ReviewFixTests(unittest.TestCase):
         os.chmod(locked, 0)
         self.addCleanup(os.chmod, locked, 0o755)
         code, lines = install.backup()
-        self.assertEqual((code, lines[0]), (1, sc.sentence("folder_unreadable", str(locked))))
+        self.assertEqual((code, sc.sentence("folder_unreadable", str(locked)) in lines), (1, True))
         os.chmod(locked, 0o755)
         with mock.patch.object(sc, "copy_one", side_effect=OSError(28, "No space left on device")):
             code, lines = install.backup()
-        self.assertEqual((code, lines[0], install.platform.calls[-1]), (1, sc.sentence("insufficient_space", "the disk filled up"), "bootstrap"))
+        self.assertEqual((code, sc.sentence("insufficient_space", "the disk filled up") in lines, install.platform.calls[-1]), (1, True, "bootstrap"))
         self.assertEqual(sc.list_copies(install.backups), [])
 
     def test_two_workspaces_are_copied_restored_and_both_are_asked(self):
@@ -611,7 +611,7 @@ class ReviewFixTests(unittest.TestCase):
         (Path(install.roots["data"]) / "upload-names.sqlite").write_bytes(b"this is not a database" * 100)
         code, lines = install.backup()
         self.assertEqual(code, 1)
-        self.assertIn("integrity_failed", lines[0])
+        self.assertIn("integrity_failed", "\n".join(lines))
         self.assertEqual(sc.list_copies(install.backups), [])
 
 

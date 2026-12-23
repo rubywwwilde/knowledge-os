@@ -1340,10 +1340,11 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
             if reason in RUNTIME_REASONS and latest is None:
                 stop = "runtime_unavailable"
                 break
-        if outcome == "no_output" and reason == "harness_upstream_silent":
+        if outcome == "no_output" and reason in ("harness_upstream_silent", "harness_worker_silent"):
             # SPEC-327 B0: a local model that sent no byte for its whole wait ends the run: no further pass, an earlier pass's
-            # description is published, and without one the description ends `model_timeout`.
-            stop = "upstream_silent"
+            # description is published, and without one the description ends `model_timeout`. T-419: so does a worker that gave no
+            # sign of life: the retry of the description (1 and 5 minutes) is the next start.
+            stop = "upstream_silent" if reason == "harness_upstream_silent" else "worker_silent"
             break
         if outcome == "described":
             latest = {"markdown": markdown, "previous": checked.previous, "remarks": remarks_json(checked), "pass": number,
@@ -1375,7 +1376,7 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
             raise harness_enrich.HarnessFailure("model_budget", "harness_budget")
         if stop == "description_cap":
             raise harness_enrich.HarnessFailure("description_cap", "harness_description_cap")
-        if stop == "upstream_silent":
+        if stop in ("upstream_silent", "worker_silent"):
             raise harness_enrich.HarnessFailure("model_timeout", "harness_no_description")
         if stop == "runtime_unavailable":
             raise harness_enrich.HarnessFailure(empty_reasons[-1], "harness_no_description")

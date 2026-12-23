@@ -56,12 +56,25 @@ describe("the words of the graph run", () => {
       skippedReasons: { not_final: 1, no_note: 1, not_enriched: 1 }, notDoneReasons: { model_not_configured: 1 }
     })
     assert.deepStrictEqual(countLines(mixed), [
-      "5 notes considered", "1 note processed", "0 already up to date", "3 skipped", "Of the skipped notes, 1 awaits finalization",
-      "The graph received no note for 1 item", "1 final note lacks a description", "1 failed attempt (no model is set: 1)", "2 claims refused"
+      "5 notes considered", "1 note processed", "0 already up to date", "2 skipped", "Of the skipped notes, 1 awaits finalization",
+      "1 final note lacks a description", "1 file has no note, so the graph has nothing to read from it; each file's mark in the Library says why",
+      "1 failed attempt (no model is set: 1)", "2 claims refused"
     ])
     const missing = finished({ counts: { skipped: 3 }, skippedReasons: { unknown: 3 } })
     assert.include(countLines(missing), "The number of skipped notes awaiting finalization is unknown")
     assert.include(countLines(missing), "Reason unknown for 3 skipped notes")
+  })
+
+  it("does not call a run incomplete for files that have no note, and says how many (T-419)", () => {
+    const two = finished({ counts: { notes: 5, done: 1, unchanged: 2, skipped: 2, deferred: 0 }, skippedReasons: { no_note: 2 } })
+    assert.strictEqual(lastLine(two), "Done")
+    assert.deepStrictEqual(countLines(two), [
+      "5 notes considered", "1 note processed", "2 already up to date",
+      "2 files have no note, so the graph has nothing to read from them; each file's mark in the Library says why"
+    ])   // no "N skipped" and no line on finalization when nothing else was skipped
+    assert.strictEqual(lastLine(finished({ counts: { notes: 4, done: 0, unchanged: 2, skipped: 2 }, skippedReasons: { no_note: 2 } })), "All notes already up to date")
+    assert.strictEqual(lastLine(finished({ counts: { notes: 1, done: 0, unchanged: 0, skipped: 1 }, skippedReasons: { no_note: 1 } })), "No notes to update")
+    assert.strictEqual(lastLine(finished({ counts: { notes: 3, done: 0, unchanged: 1, skipped: 2 }, skippedReasons: { no_note: 1, not_final: 1 } })), "Done")
   })
 
   it("reports changed versions separately from notes awaiting finalization", () => {

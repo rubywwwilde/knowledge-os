@@ -23,6 +23,7 @@ import unicodedata
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 ROLES = ("data", "blob", "graph")
 STORE_FILE = "knowledge-os-store.json"
@@ -579,7 +580,9 @@ def room_for_restore(record: dict, new_roots: dict) -> bool:
 # names and on no other. `generation.json` (the pointer) alone says which folders are in use; `stores.json` lists every store there was,
 # the latest in use last, and is read only to name folders, never to start on them. Only the holder of the updater's lock writes these.
 # ======================================================================================================================
+import contextlib
 import errno
+import http.client
 import shlex
 import signal
 import socket
@@ -603,9 +606,15 @@ CHECK_WAIT_S = 600.0
 class Refusal(Exception):
     """A command that did not begin or did not finish: `code` is the exit code (2 refused before closing the app, 1 failed)."""
 
-    def __init__(self, reason: str, detail: str | None = None, code: int = 2):
+    def __init__(self, reason: str, detail: str | None = None, code: int = 2, port: int | None = None, early: bool = False):
         super().__init__(reason if detail is None else f"{reason}: {detail}")
-        self.reason, self.detail, self.code = reason, detail, code
+        self.reason, self.detail, self.code, self.port, self.early = reason, detail, code, port, early
+
+
+def port_of(error: BaseException) -> int | None:
+    """The port a refusal names, if it names one."""
+    port = getattr(error, "port", None)
+    return port if isinstance(port, int) else None
 
 
 def reason_of(error: BaseException) -> tuple:
@@ -614,6 +623,8 @@ def reason_of(error: BaseException) -> tuple:
         return error.reason, error.detail
     if isinstance(error, KeyboardInterrupt):
         return "interrupted", None
+    if isinstance(error, ValueError) and str(error) == "plist_unreadable":
+        return "launch_label_unknown", None
     if isinstance(error, OSError):
         if error.errno == errno.ENOSPC:
             return "insufficient_space", str(error.filename) if error.filename else "the disk filled up"
@@ -644,7 +655,9 @@ MESSAGES = {
     "database_unreadable": "A database of the app could not be read. " + AGAIN,
     "unexpected": "Something went wrong that this program did not expect. " + AGAIN,
     "clients_still_open": "A browser tab of the app was still open after the longest wait. Close every tab, then try again.",
-    "clients_unknown": "The app did not say how many browser tabs are open. Wait until it has started, or double-click Status, then try again.",
+    "clients_unknown": "The app did not say how many browser tabs are open on port {port}. Wait until it has started, or double-click Status, then try again. "
+                       "If PORT was changed in the LaunchAgent, load the agent again.",
+    "launch_label_unknown": "The LaunchAgent file cannot be read, or names no Label, so nothing was changed. Repair the file, then run the command again.",
     "app_not_started": "The app could not be started. Double-click Status, or log out and in.",
     # where the data is
     "store_missing": "{} is not there. Connect the disk with the app's data, then try again.",
@@ -662,6 +675,7 @@ MESSAGES = {
     # copies
     "stop_not_proved": "It could not be proved that the app is closed, so nothing was copied or switched. Run the command again.",
     "store_in_use": "{} still has the app's data open. Quit it, then run the command again.",
+    "port_in_use": "Another program answers on port {port}. Quit it, or give the app another port in the LaunchAgent and load it again. Then run the command again.",
     "store_changed": "A file changed while it was copied. Close every program that uses the app's data, then run the command again.",
     "copy_mismatch": "{} was not written correctly. Check that disk, then run the command again.",
     "integrity_failed": "The database {} is damaged, so no copy was made of it. Keep the earlier copies and ask whoever helps you.",
@@ -678,6 +692,10 @@ MESSAGES = {
     "place_unsuitable": "{} overlaps the app's data, its code, its copies or a watched folder. Name another folder with --to.",
     "new_folder_not_empty": "The new folder {} is not empty. Run the command again: it takes the next name.",
     "restore_check_failed": "The app did not pass its check on the other data. " + AGAIN,
+    "restore_check_failed:server_not_answering": "The app did not answer on port {port} within 10 minutes; the former data is in use again. " + AGAIN,
+    "restore_check_failed:server_not_answering:early": "The app did not answer on port {port}: the launcher gave up starting it; the former data is in use again. " + AGAIN,
+    "restore_check_failed:port_in_use": "Another program answers on port {port}, not the app; the former data is in use again. Quit that program, or give the "
+                                        "app another port in the LaunchAgent and load it again, then run the command again.",
     "no_former_store": "There is no former data to go back to: no other folders were used before these.",
     "no_former_store_after_failed_update": "There is no former data to go back to: an update failed, and a newer version had written in those folders.",
     # an update
@@ -699,9 +717,14 @@ MESSAGES = {
 }
 
 
-def sentence(reason: str, detail: str | None = None) -> str:
-    """One plain sentence or two for a code, with the code in brackets for support."""
-    text = MESSAGES.get(reason) or MESSAGES.get(reason.split("_")[0]) or MESSAGES["unexpected"]
+def sentence(reason: str, detail: str | None = None, port: int | None = None, early: bool = False) -> str:
+    """One plain sentence or two for a code, with the code in brackets for support. `port` is the one the command used, where a sentence names it."""
+    early_key = f"{reason}:{detail}:early"
+    text = (MESSAGES.get(early_key) if early else None) or MESSAGES.get(f"{reason}:{detail}") or MESSAGES.get(reason) or MESSAGES.get(reason.split("_")[0]) or MESSAGES["unexpected"]
+    if "{port}" in text:
+        text = text.replace("{port}", str(port)) if port else text.replace(" on port {port}", "").replace("{port}", "the app's port")
+    if f"{reason}:{detail}" in MESSAGES or (early and early_key in MESSAGES):
+        return text + f" ({reason}: {detail})"
     if "{}" in text:
         return text.replace("{}", detail or "Something the app needs") + f" ({reason})"
     return text + (f" ({reason}: {detail})" if detail else f" ({reason})")
@@ -746,11 +769,83 @@ class Interrupts:
             signal.signal(number, handler if handler is not None else signal.SIG_DFL)
 
 
+WAIT_NOTE_EVERY_S = 30.0     # a wait says so at least this often
+DEFAULT_PORT = 8100          # the server's own default
+
+
+def agent_port(plist, setup_port=None) -> tuple:
+    """`(port, source)` of the server the LaunchAgent starts: `PORT` of the plist's `EnvironmentVariables` (`plist`), 8100 when the plist
+    has none (`default`); when the plist cannot be read, or its `PORT` is not a number from 1 to 65535, the port `setup` recorded
+    (`setup`), then 8100 (`default`). The recorded port is a fallback only: the plist is what the app starts with."""
+    def valid(value) -> int | None:
+        text = str(value) if value is not None else ""
+        return int(text) if text.isascii() and text.isdigit() and 1 <= int(text) <= 65535 else None
+    try:
+        values = read_plist_roots(Path(plist))
+    except (OSError, ValueError, TypeError, AttributeError):
+        values = None
+    if values is not None:
+        if "PORT" not in values:
+            return DEFAULT_PORT, "default"
+        if valid(values["PORT"]):
+            return valid(values["PORT"]), "plist"
+    recorded = valid(setup_port)
+    return (recorded, "setup") if recorded else (DEFAULT_PORT, "default")
+
+
+class Waits:
+    """What a command says of each wait, at once: for what, on which port if it asks one, since when and for how long at most, and again
+    every `WAIT_NOTE_EVERY_S` seconds (`wait(...)` as a `with`; `tick()` in the wait's loop). The same goes to the log (`WAIT_STARTED`,
+    `WAIT_ENDED`). The time limits are those of the waits themselves; nothing here ends a wait."""
+
+    def __init__(self, talk, emit=None, port: int | None = None, clock=time.monotonic):
+        self.talk, self.emit, self.port, self.clock = talk, emit, port, clock
+
+    def wait(self, what: str, limit_s: float, port: bool = False) -> "Wait":
+        return Wait(self, what, limit_s, self.port if port else None)
+
+
+def _span(seconds: float) -> str:
+    seconds = int(seconds)
+    return f"{seconds // 60} min" if seconds >= 120 and seconds % 60 == 0 else f"{seconds} s"
+
+
+class Wait:
+    def __init__(self, owner: Waits, what: str, limit_s: float, port: int | None):
+        self.owner, self.what, self.limit_s, self.port = owner, what, limit_s, port
+        self.outcome = None
+
+    def __enter__(self):
+        self.began, self.noted = self.owner.clock(), self.owner.clock()
+        self.at = time.strftime("%H:%M:%S")
+        where = f" on port {self.port}" if self.port else ""
+        self.owner.talk(f"waiting for {self.what}{where}: began {self.at}, at most {_span(self.limit_s)}")
+        if self.owner.emit:
+            self.owner.emit(8, "WAIT_STARTED", what=self.what.replace(" ", "_").replace(",", ""), **({"port": self.port} if self.port else {}), limit_s=int(self.limit_s))
+        return self
+
+    def tick(self) -> None:
+        now = self.owner.clock()
+        if now - self.noted >= WAIT_NOTE_EVERY_S:
+            self.noted = now
+            self.owner.talk(f"still waiting for {self.what}: {_span(now - self.began)} of at most {_span(self.limit_s)} (since {self.at})")
+
+    def __exit__(self, kind, error, _trace):
+        if self.outcome is None:
+            self.outcome = "ok" if error is None else "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
+        if self.owner.emit:
+            self.owner.emit(8, "WAIT_ENDED", what=self.what.replace(" ", "_").replace(",", ""), waited_s=int(self.owner.clock() - self.began),
+                            outcome=self.outcome)
+        return False
+
+
 class Hooks:
     """What touches the machine beyond the platform: the proof of a stop, the check of a started server. Tests replace them."""
 
     def __init__(self, state: Path, clone: Path, port: int | None, label: str | None):
         self.state, self.clone, self.port, self.label = Path(state), Path(clone), port, label
+        self.waits: Waits | None = None   # set by a command that says what it waits for
+        self.stopped_early = False        # the last check ended because the launcher gave up starting the app
 
     def agent_unloaded(self) -> bool:
         if not self.label:
@@ -777,17 +872,25 @@ class Hooks:
             return False   # nothing to ask: the check never passes by asking nothing
         paths = ["/operations/status"] + [f"/w/{name}/operations/status" for name in (workspaces or [])]
         end = time.time() + wait
-        while time.time() < end:
-            try:
-                for path in paths:
-                    with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=10) as answer:
-                        json.loads(answer.read())
-                return True
-            except (OSError, ValueError):
-                if (read_json(self.state / STATUS) or {}).get("stopped"):
-                    return False
-                time.sleep(1)
-        return False
+        with (self.waits.wait("the app to answer after its start", wait, port=True) if self.waits else contextlib.nullcontext()) as note:
+            while time.time() < end:
+                try:
+                    for path in paths:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=10) as answer:
+                            json.loads(answer.read())
+                    return True
+                except (OSError, ValueError, http.client.HTTPException):   # a program that does not speak HTTP is a failed answer, not a crash
+                    if (read_json(self.state / STATUS) or {}).get("stopped"):
+                        self.stopped_early = True
+                        if note:
+                            note.outcome = "launcher_stopped"
+                        return False
+                    if note:
+                        note.tick()
+                    time.sleep(1)
+            if note:
+                note.outcome = "timeout"
+            return False
 
     def serves(self, roots: dict, wait: float = 15.0) -> bool:
         """The running server holds the history of these roots open: an app that answers from other folders does not pass the check."""
@@ -972,7 +1075,10 @@ def events_in(roots: dict) -> int | None:
 
 def read_plist_roots(plist: Path) -> dict:
     import plistlib
-    values = plistlib.loads(Path(plist).read_bytes()).get("EnvironmentVariables", {})
+    try:
+        values = plistlib.loads(Path(plist).read_bytes()).get("EnvironmentVariables", {})
+    except ExpatError as error:   # a file cut in the middle of a tag: the `ValueError` every caller handles
+        raise ValueError("plist_unreadable") from error
     return {str(k): str(v) for k, v in values.items()}
 
 
@@ -1037,19 +1143,38 @@ def setup_store(clone: Path, state: Path, plist: Path, backups: Path, emit, inst
 def prove_stopped(roots: dict, hooks: Hooks, wait: float = STOP_WAIT_S) -> None:
     """The agent is unloaded, the port closed, and one list of open files shows under the roots only the store files this program holds. A
     list that does not show those proves nothing: `stop_not_proved`. A root that is not there needs no proof, and neither does a folder at
-    its place that is not a store. Within `wait` seconds, else `store_in_use` with the program's name."""
+    its place that is not a store. Within `wait` seconds, else the one that is in the way is named: `store_in_use` with the program that
+    holds a file, or with the app itself while its agent is loaded, else `port_in_use` with the port that still answers."""
     end = time.time() + wait
     present = [r for r in roots.values() if (Path(r) / STORE_FILE).is_file()]
-    while True:
-        proof = hooks.open_files(present) if present else {"ok": True, "others": []}
-        if not proof["ok"]:
-            raise Refusal("stop_not_proved", None, 1)
-        if hooks.agent_unloaded() and hooks.port_closed() and not proof["others"]:
-            return
-        if time.time() >= end:
-            names = sorted({item["command"] for item in proof["others"]})
-            raise Refusal("store_in_use", ", ".join(names) if names else "The app itself", 1)
-        time.sleep(0.5)
+    waits = getattr(hooks, "waits", None)
+    note = None
+    try:
+        while True:
+            proof = hooks.open_files(present) if present else {"ok": True, "others": []}
+            if not proof["ok"]:
+                raise Refusal("stop_not_proved", None, 1)
+            unloaded, closed = hooks.agent_unloaded(), hooks.port_closed()
+            if unloaded and closed and not proof["others"]:
+                return
+            if time.time() >= end:
+                if note:
+                    note.outcome = "timeout"
+                names = sorted({item["command"] for item in proof["others"]})
+                if names:
+                    raise Refusal("store_in_use", ", ".join(names), 1, port=hooks.port)
+                if not unloaded:
+                    raise Refusal("store_in_use", "The app itself", 1, port=hooks.port)
+                raise Refusal("port_in_use", str(hooks.port), 1, port=hooks.port)
+            if waits and note is None:   # said once, at the first look that did not pass: a store that is closed already needs no line
+                note = waits.wait("the app to close", wait, port=True)
+                note.__enter__()
+            if note:
+                note.tick()
+            time.sleep(0.5)
+    finally:
+        if note:
+            note.__exit__(*sys.exc_info())
 
 
 def start_app(platform, talk) -> None:
@@ -1069,6 +1194,8 @@ def capture(ctx: Context, hooks: Hooks) -> dict:
         prove_stopped(ctx.roots, hooks, 5.0)
     except Refusal as error:
         shutil.rmtree(record["folder"], ignore_errors=True)
+        if error.reason == "port_in_use":
+            raise   # another program took the port while the copy was written: said as it is, with its port
         raise CopyError("store_changed", error.detail)
     counts = record["counts"]
     write_atomic(ctx.state / LAST_COPY, json.dumps({
@@ -1112,12 +1239,13 @@ def run_backup(ctx: Context, platform, hooks: Hooks, emit, talk=None) -> tuple:
         try:
             platform.bootout()
             prove_stopped(ctx.roots, hooks)
+            talk("writing the copy of the store, then checking it: this takes longer the bigger the store is")
             record = capture(ctx, hooks)
         except (Exception, KeyboardInterrupt) as error:   # noqa: BLE001 - whatever went wrong, the app starts again and the reason is said
             signals.hold()
-            reason, detail = reason_of(error)
-            emit(10, "COPY_FAILED", reason=reason, **({"detail": detail} if detail else {}))
-            talk(sentence(reason, detail), "no copy was made; the app is started again")
+            reason, detail, port = *reason_of(error), port_of(error)
+            emit(10, "COPY_FAILED", reason=reason, **({"detail": detail} if detail else {}), **({"port": port} if port else {}))
+            talk(sentence(reason, detail, port), "no copy was made; the app is started again")
         finally:
             signals.hold()
             start_app(platform, talk)
@@ -1238,7 +1366,9 @@ def check_store(ctx: Context, hooks: Hooks, roots: dict, record: dict | None, an
     """Step 5: every workspace answers, from these folders; every database has the installed code's schemas; each history is at least the
     copy's head."""
     if not hooks.server_answers(workspaces=workspace_ids(roots["data"])):
-        return False, "server_not_answering"
+        # Something that listens and is not the app (it holds no history of these folders open) is another program's; nothing listening, or
+        # the app itself answering with an error, is the app that does not answer.
+        return False, "server_not_answering" if hooks.port_closed() or hooks.serves(roots, 5.0) else "port_in_use"
     answered()
     if not hooks.serves(roots):
         return False, "app_on_another_store"
@@ -1297,7 +1427,7 @@ def switch_store(ctx: Context, platform, hooks: Hooks, emit, talk, command: str,
                 raise Refusal("app_not_started", None, 1)
             passed, reason = check_store(ctx, hooks, roots, record, answered)
             if not passed:
-                raise Refusal("restore_check_failed", reason, 1)
+                raise Refusal("restore_check_failed", reason, 1, port=getattr(hooks, "port", None), early=bool(getattr(hooks, "stopped_early", False)))
             signals.hold()
             entry["stage"] = "done"
             _write_entry(state, name, entry)
@@ -1305,7 +1435,7 @@ def switch_store(ctx: Context, platform, hooks: Hooks, emit, talk, command: str,
             return pointer
         except (Exception, KeyboardInterrupt) as error:   # noqa: BLE001 - every failure takes the one way back
             signals.hold()
-            reason, detail = reason_of(error)
+            reason, detail, port, early = *reason_of(error), port_of(error), bool(getattr(error, "early", False))
             if entry["stage"] == "switched":
                 platform.bootout()
             try:
@@ -1313,7 +1443,7 @@ def switch_store(ctx: Context, platform, hooks: Hooks, emit, talk, command: str,
             except Exception as problem:   # noqa: BLE001 - the marker stays: the launcher, Status or the next command tries again
                 talk("the former store could not be put back now, double-click Status to try again: " + sentence(*reason_of(problem)))
                 start_app(platform, talk)
-                raise Refusal(reason, detail, 1)
+                raise Refusal(reason, detail, 1, port=port, early=early)
             start_app(platform, talk)
             if entry["stage"] == "switched":
                 talk("the failed update is open again, as it was before this command" if closes else "the app is on the former store again" if ctx.pointer
@@ -1322,7 +1452,7 @@ def switch_store(ctx: Context, platform, hooks: Hooks, emit, talk, command: str,
                 talk(*left_lines(settled["left"]))
             if any(Path(root).exists() for root in roots.values()) and not settled["left"] and command != "back":
                 talk("not in use, delete by hand when you like: " + ", ".join(outer(roots)))
-            raise Refusal(reason, detail, 1)
+            raise Refusal(reason, detail, 1, port=port, early=early)
 
 
 def left_lines(left: dict) -> list:
@@ -1383,9 +1513,9 @@ WHAT_COMES_BACK = (
 
 
 def _finish(emit, talk, error: BaseException, code: int) -> tuple:
-    reason, detail = reason_of(error)
-    emit(10, "RESTORE_FAILED", reason=reason, **({"detail": detail} if detail else {}))
-    talk(sentence(reason, detail))
+    reason, detail, port = *reason_of(error), port_of(error)
+    emit(10, "RESTORE_FAILED", reason=reason, **({"detail": detail} if detail else {}), **({"port": port} if port else {}))
+    talk(sentence(reason, detail, port, bool(getattr(error, "early", False))))
     return code, talk.lines
 
 
@@ -1429,6 +1559,7 @@ def run_restore(ctx: Context, platform, hooks: Hooks, emit, copy_id: str | None,
             watched = [] if missing_store_files(ctx.install, present) else watched_paths(present["data"])
             if any(_inside(Path(to), Path(other)) for other in (ctx.backups, folder, ctx.state, ctx.clone, *present.values(), *watched)):
                 raise Refusal("place_unsuitable", str(to))
+        talk("checking the copy: every file against its checksum")
         extra = verify_copy(folder, record)
         if extra:
             talk("files the copy does not name were left out: " + ", ".join(extra[:20]))
@@ -1443,6 +1574,7 @@ def run_restore(ctx: Context, platform, hooks: Hooks, emit, copy_id: str | None,
         def build():
             if closing:
                 closing["code"]()
+            talk("writing the files of the copy into the new folders")
             outcome["written"] = restore_files(folder, record, planned, {role: store_file_content(ctx.install, role) for role in ROLES})
             outcome["paths"] = rewrite_paths(planned, record["roots"], record)
 

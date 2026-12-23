@@ -39,6 +39,8 @@ The server runs its TypeScript directly with Node, without a build step. Only th
 
 All paths must be absolute: launchd doesn't expand `~`.
 
+A changed `PORT` is read from the plist at each `store` command and at each Update of an ordinary install, so the commands follow it once the agent is loaded again (below). What is recorded at `setup` and can go stale needs a step of your own: the plist's path (`setup.json`, `update.conf`, `agent.json`, `launcher-config.json`), the clone's and the state folder's paths, the path of the Python that ran `setup` (`update.conf` and the plist: if that Python is removed the launcher does not start the app), and `DATA_DIR`, `BLOB_DIR` and `GRAPH_DATA_DIR` of the plist (the record of the folders in use wins, by design). The address is always `127.0.0.1`. A changed port also has to be changed outside the app: the proxy or Tailscale, and each agent's MCP address.
+
 ## Install
 
 The commands in this document are for bash or zsh. If the Mac's login shell is another one, such as fish, run `bash` first.
@@ -502,7 +504,7 @@ The person who runs the copy has [the operations guide](operations.md). For whoe
 - The server reads `KWIZ_UPDATER_STATE` (the state directory), `KWIZ_RELEASE_COMMIT` and `KWIZ_RELEASE_MANIFEST_DIGEST` for the Operations view.
   The settings of the retries and stops are listed in `AGENTS.md`, "Logs".
 - `ops.json` (beside `update.conf`, copied once into the state directory) holds what the update commands need: `clone`, `profile` (the
-  first data generation's profile file), `backup_index`, `python` (the pipeline module's interpreter), `server_url`, `tmpdir`,
+  first data generation's profile file), `backup_index`, `python` (the pipeline module's interpreter), `server_url` (read only by a protected install; an ordinary install takes the port from the plist at each command), `tmpdir`,
   `max_age_seconds`, `check_wait_seconds` and an optional `web_dir` (the Web build the check looks for). The first update writes `commands.json` and installs `ops.py` from the package.
   A restore writes the snapshot into new empty roots under `<state>/generations/g<N>`, then switches `<state>/generation.json`; the launcher
   starts the server with that profile and its three roots. The failed generation stays until the owner removes it.

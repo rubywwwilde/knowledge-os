@@ -1326,6 +1326,8 @@ describe("the relay of the Harness route's blocks (SPEC-081 amendment 3)", () =>
     HARNESS_SOURCE_ACCEPTED: ["harness_attempt", "candidate_sha256", "source_sha256"],
     HARNESS_SUMMARY_DETAIL: ["harness_attempt", "kinds", "sent"],
     HARNESS_STOP: ["reason"],
+    // T-419: a worker that gave no row and no request within 180 seconds of its start.
+    HARNESS_WORKER_SILENT: ["elapsed_ms"],
     HARNESS_WINDOW_APPLIED: ["harness_attempt", "source_sha256", "window_edges"],
     HARNESS_WINDOW_OBSERVED: ["harness_attempt", "harness_phase", "window_start", "window_end", "block_id", "source_sha256",
       "view_sha256", "window_bytes"],

@@ -21,7 +21,7 @@ Each item is the human's to decide or to give. Ask before you start, and write t
 | **Consent to send material to each model**, for `owner`: which material (`text`, `pages`, `transcripts`, `queries`) may go to which model | Every rule that lets material leave names where the person's consent is written | `[[egress]]` rules, `recorded = "..."` |
 | **An OpenRouter key** | One key serves every cloud job: reading pictures, both Harness passes of a description, search's vectors, reranking and short answers, and the graph's extraction | A key file of mode 600 or a Keychain item (see "Keys") |
 | **A ceiling for descriptions, in USD** | The Harness refuses to describe without it: a day's ceiling under `owner`, the total of one start of the pipeline under `synthetic` | `MEMORY_OS_DSH_PILOT_CAP_USD` |
-| **The owner's full name and other forms of it** | The graph records the owner as the first person; mentions of these names become that person | `kos_graph owner --name ... --alias ...` |
+| **The owner's full name and every other form of it**, the short name as it stands in the notes included | The graph records the owner as the first person; mentions of these names become that person. Give each form its own `--alias` before the first "Update graph": a form given later does not join the persons already made | `kos_graph owner --name "Alex Q. Example" --alias "Alex Example" --alias "Alex"` (invented names) |
 | **The name the other devices will use**, and the private network that reaches it | There is no sign-in yet: whoever reaches the address reads and changes everything ([deployment.md](deployment.md), "Before you start") | `ALLOWED_HOST`, the reverse proxy |
 | **Where the data and the file copies live** | They can't move easily once folders are watched | `DATA_DIR`, `BLOB_DIR` |
 | **Network access to Docker Hub, the npm registry and `snapshot.debian.org`** while the Harness image is built | The image is built from its recipe (see "The Harness image") | `harness-image/build.sh` |
@@ -539,10 +539,12 @@ Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) ca
    G="<GRAPH_DATA_DIR>"
    run() { PYTHONPATH=apps/graph/src apps/mdfy-pipeline/.venv/bin/python -B -m kos_graph "$@"; }
    run prepare --data "$G"
-   run owner --data "$G" --name "<the owner's full name>" --alias "<another form of it>"
+   run owner --data "$G" --name "<the owner's full name>" --alias "<another form of it>" --alias "<the short name as in the notes>"
    run lake mark-test --url http://127.0.0.1:<PORT>/mcp --data "$G" --with-files
    run registry show --data "$G" --json > "$G/mention-types.json"
    ```
+
+   Give every form of the owner's name in this step, each with its own `--alias` (the option can be repeated), before the first "Update graph": the full name, and the short name as it stands in the notes. A form given later does not join the persons already made. For example, for an invented owner: `run owner --data "$G" --name "Alex Q. Example" --alias "Alex Example" --alias "Alex"`.
 
    The last line writes the list of types that format-2 descriptions sort mentions into. Write it again after each release of new types applied from the inbox; each description reads it anew.
    For another workspace, make it first (the sidebar's head, "New workspace…", or `curl -X POST -H 'content-type: application/json' -d '{"name": "<name>"}' http://127.0.0.1:<PORT>/workspaces`, which answers its `id`), then set up its own graph store the same way, with its own address and store, before or after its folders:
@@ -550,7 +552,7 @@ Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) ca
    ```sh
    G="<data directory>/workspaces/<id>/graph"
    run prepare --data "$G"
-   run owner --data "$G" --name "<the owner's full name>" --alias "<another form of it>"
+   run owner --data "$G" --name "<the owner's full name>" --alias "<another form of it>" --alias "<the short name as in the notes>"   # every form, as above; e.g. --name "Alex Q. Example" --alias "Alex Example" --alias "Alex"
    run lake mark-test --url http://127.0.0.1:<PORT>/w/<id>/mcp --data "$G" --with-files
    run registry show --data "$G" --json > "$G/mention-types.json"
    ```

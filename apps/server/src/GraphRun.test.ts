@@ -692,11 +692,30 @@ describe("the end of a run", () => {
       const last = await run({ ...empty, notes: 4, skipped: 4 }, stderr)
       const deferred = reason === "not_final" ? 4 : 0
       expect(last).toMatchObject({
-        outcome: "not_done", countsFrom: "line", exitCode: 0, skippedReasons: { [reason]: 4 },
+        // T-419: a file that has no note waits for nothing a later run adds, so it does not make the run incomplete
+        outcome: reason === "no_note" ? "done" : "not_done", countsFrom: "line", exitCode: 0, skippedReasons: { [reason]: 4 },
         counts: { notes: 4, skipped: 4, deferred, done: 0, unchanged: 0, notDone: 0 }
       })
-      expect(blocks("GRAPH_RUN_FINISHED").at(-1)).toMatchObject({ [`skipped_${reason}`]: 4, deferred, counts_from: "line", outcome: "not_done" })
+      expect(blocks("GRAPH_RUN_FINISHED").at(-1)).toMatchObject({
+        [`skipped_${reason}`]: 4, deferred, counts_from: "line", outcome: reason === "no_note" ? "done" : "not_done"
+      })
     }
+  })
+
+  it("counts a file without a note but ends the run complete only when nothing else is left (T-419)", async () => {
+    const two = [1, 2].flatMap((n) => [skip(n, "no_note"), finishSkip(n, "no_note")])
+    const withNoNote = { ...empty, notes: 3, done: 1, skipped: 2 }
+    expect(await run(withNoNote, two)).toMatchObject({ outcome: "done", skippedReasons: { no_note: 2 }, counts: { skipped: 2 } })
+    expect(await run({ ...withNoNote, claims_refused: 1 }, two)).toMatchObject({ outcome: "done_with_refusals" })
+    // another skip beside them, a note not done, an unknown reason, and a stop each still make the run incomplete
+    const other = (reason: string) => [...two, skip(3, reason), finishSkip(3, reason)]
+    for (const reason of ["not_final", "not_enriched", "version_changed", "attempts_exhausted", "transcripts_not_allowed",
+      "reader_not_supported", "source_content_mismatch", "secret_example"]) {
+      expect(await run({ ...withNoNote, notes: 4, skipped: 3 }, other(reason)), reason).toMatchObject({ outcome: "not_done" })
+    }
+    expect(await run({ ...withNoNote, not_done: 1, notes: 4 }, two, 1)).toMatchObject({ outcome: "not_done" })
+    expect(await run({ ...withNoNote, stopped: "provider_refused", not_started: 1 }, two, 8)).toMatchObject({ outcome: "stopped" })
+    expect(await run(withNoNote, [skip(1, "no_note")])).toMatchObject({ outcome: "not_done" })   // two skips, one explained: the rest is unknown
   })
 
   it("separates failed notes and refused claims from waiting and unstarted notes", async () => {
@@ -712,7 +731,7 @@ describe("the end of a run", () => {
     })
     expect(await run({ ...empty, stopped: "provider_refused", not_started: 2 }, [])).toMatchObject({ outcome: "not_done" })
     expect(await run({ ...empty, notes: 1, skipped: 1, claims_refused: 1 }, [skip(1, "no_note")], 1))
-      .toMatchObject({ outcome: "not_done", counts: { claimsRefused: 1, skipped: 1 } })
+      .toMatchObject({ outcome: "done_with_refusals", counts: { claimsRefused: 1, skipped: 1 } })   // T-419: a file without a note is not incomplete
   })
 
   it("separates version changes before extraction from attempts withheld before publication", async () => {

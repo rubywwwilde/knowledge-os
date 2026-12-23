@@ -24,6 +24,7 @@ import sys
 import time
 import unicodedata
 import urllib.parse
+from xml.parsers.expat import ExpatError
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -142,7 +143,7 @@ class Platform:
             return self.config.label
         import plistlib
         try:
-            label = plistlib.loads(self.config.plist.read_bytes()).get("Label")
+            label = read_plist(self.config.plist).get("Label")
         except (OSError, ValueError, AttributeError):
             label = None
         if not isinstance(label, str) or not label:
@@ -619,7 +620,7 @@ def set_up_launcher(config: Config, platform: Platform) -> None:
     import plistlib
     flag = config.state / "launcher-installed"
     one_form = lambda path: unicodedata.normalize("NFC", os.path.realpath(path))   # noqa: E731 - a letter such as «й» has two forms
-    called = [one_form(str(part)) for part in plistlib.loads(config.plist.read_bytes()).get("ProgramArguments", [])]
+    called = [one_form(str(part)) for part in read_plist(config.plist).get("ProgramArguments", [])]
     if flag.exists() and one_form(config.state / "launcher.py") not in called:
         flag.unlink()
     if launcher_needed(config):
@@ -881,26 +882,50 @@ def restore_environment(config: Config, update_id: str) -> int:
 CLIENTS_UNKNOWN_WAIT_S = 120.0   # an ordinary install: how long a server may take to start before its clients can be counted
 
 
-def wait_for_clients(config: Config, platform: Platform, update_id: str) -> None:
+def wait_for_clients(config: Config, platform: Platform, update_id: str, waits=None) -> None:
+    """Waits until no browser tab is open. `waits` (a `store_copy.Waits`) says what the wait waits for, and again every 30 seconds."""
     waited, unknown_since = 0.0, None
-    while True:
-        try:
-            count = platform.client_count()
-        except StepFailed as failure:
-            # Straight after a copy the server is still starting: its answer is waited for, never guessed.
-            unknown_since = unknown_since or time.monotonic()
-            if failure.reason != "clients_unknown" or not _ordinary(config) or time.monotonic() - unknown_since > CLIENTS_UNKNOWN_WAIT_S:
-                raise
-            time.sleep(1.0)
-            continue
-        if count == 0:
-            event(9, "wait_for_clients", "CLIENTS_CLOSED", update_id, waited_s=int(waited))
+    current = None   # the wait that is being said now: `(Wait, what)`
+
+    def watch(what: str | None = None, limit: float = 0.0) -> None:
+        nonlocal current
+        if waits is None:
             return
-        platform.notify("Update", f"Close every Knowledge OS tab to go on. Open now: {count}")
-        if waited >= config.client_wait_seconds:
-            raise StepFailed("clients_still_open")
-        time.sleep(config.client_poll_seconds)
-        waited += config.client_poll_seconds
+        if current is not None and current.what != what:
+            current.__exit__(None, None, None)
+            current = None
+        if what and current is None:
+            current = waits.wait(what, limit, port=True).__enter__()
+        if current is not None:
+            current.tick()
+    try:
+        while True:
+            try:
+                count = platform.client_count()
+            except StepFailed as failure:
+                # Straight after a copy the server is still starting: its answer is waited for, never guessed.
+                unknown_since = unknown_since or time.monotonic()
+                if failure.reason != "clients_unknown" or not _ordinary(config) or time.monotonic() - unknown_since > CLIENTS_UNKNOWN_WAIT_S:
+                    if current is not None:
+                        current.outcome = "timeout" if failure.reason == "clients_unknown" else "failed"
+                    raise
+                watch("the app to say how many browser tabs are open", CLIENTS_UNKNOWN_WAIT_S)
+                time.sleep(1.0)
+                continue
+            if count == 0:
+                event(9, "wait_for_clients", "CLIENTS_CLOSED", update_id, waited_s=int(waited))
+                return
+            platform.notify("Update", f"Close every Knowledge OS tab to go on. Open now: {count}")
+            if waited >= config.client_wait_seconds:
+                if current is not None:
+                    current.outcome = "timeout"
+                raise StepFailed("clients_still_open")
+            watch("every browser tab of the app to be closed", config.client_wait_seconds)
+            time.sleep(config.client_poll_seconds)
+            waited += config.client_poll_seconds
+    finally:
+        if current is not None:
+            current.__exit__(*sys.exc_info())
 
 
 def run_update(package: Path, config: Config, platform: Platform, update_id: str | None = None) -> str:
@@ -1144,7 +1169,7 @@ def _protected(config: Config) -> bool:
     if (_read_json(config.state / "ops.json") or {}).get("profile"):
         return True
     try:
-        return bool(plistlib.loads(config.plist.read_bytes()).get("EnvironmentVariables", {}).get("KWIZ_PROFILE"))
+        return bool(read_plist(config.plist).get("EnvironmentVariables", {}).get("KWIZ_PROFILE"))
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -1159,13 +1184,22 @@ def closing_update(config: Config, platform: Platform) -> dict | None:
     return {"id": journal.update_id, "commit": journal.data["previous_commit"], "code": lambda: return_code(config, journal)}
 
 
-def plain(reason: str, detail: str | None = None) -> str:
+def read_plist(path) -> dict:
+    """A plist as a dict; a file cut in the middle of a tag (`ExpatError`) is a `ValueError`, which every caller already handles."""
+    import plistlib
+    try:
+        return plistlib.loads(Path(path).read_bytes())
+    except ExpatError as error:
+        raise ValueError("plist_unreadable") from error
+
+
+def plain(reason: str, detail: str | None = None, port: int | None = None) -> str:
     """The sentence a person reads for a code (`store_copy.MESSAGES`); the code alone where that file is not beside this one."""
     try:
         import store_copy
     except ImportError:
         return reason
-    return store_copy.sentence(reason, detail)
+    return store_copy.sentence(reason, detail, port)
 
 
 def say(text: str) -> None:
@@ -1176,6 +1210,14 @@ def say(text: str) -> None:
         nowhere = os.open(os.devnull, os.O_WRONLY)      # else the last flush of the program would turn a good end into an error code
         os.dup2(nowhere, 1)
         os.dup2(nowhere, 2)
+
+
+def update_port(config: Config) -> int | None:
+    """The port the server of an ordinary install is on, for the sentence of an update that names it (`clients_unknown`)."""
+    if not _ordinary(config):
+        return None
+    import store_copy
+    return store_copy.agent_port(config.plist, (_read_json(config.state / "setup.json") or {}).get("port"))[0]
 
 
 def run_store_command(args, config: Config, lock: "UpdaterLock") -> int:
@@ -1234,8 +1276,14 @@ def run_store_command(args, config: Config, lock: "UpdaterLock") -> int:
         try:
             label = platform._label()
         except StepFailed:
-            label = None
-        hooks = store_copy.Hooks(config.state, config.clone, (ctx.setup or {}).get("port") or 8100, label)   # the server's own default port
+            # the LaunchAgent file cannot be read, or names no Label: nothing can be closed or started on it, so nothing is begun
+            event(10, "store", "STORE_REFUSED", "-", reason="launch_label_unknown")
+            say(plain("launch_label_unknown", str(config.plist)))
+            return 2
+        port, source = store_copy.agent_port(config.plist, (ctx.setup or {}).get("port"))   # what the app starts with, not what `setup` recorded
+        emit(9, "PORT_CHOSEN", port=port, **{"from": source})
+        hooks = store_copy.Hooks(config.state, config.clone, port, label)
+        hooks.waits = waits = store_copy.Waits(talk, emit, port)
 
         def wait():
             try:
@@ -1244,9 +1292,9 @@ def run_store_command(args, config: Config, lock: "UpdaterLock") -> int:
             except StepFailed:
                 pass
             try:
-                wait_for_clients(config, platform, "-")
+                wait_for_clients(config, platform, "-", waits)
             except StepFailed as failure:
-                raise store_copy.Refusal(failure.reason, None, 2)
+                raise store_copy.Refusal(failure.reason, None, 2, port=port)
 
         if sub == "backup":
             return store_copy.run_backup(ctx, platform, hooks, emit, talk)[0]
@@ -1391,7 +1439,7 @@ class MacPlatform(Platform):
         if match:
             return [line.strip() for line in match.group(1).splitlines() if line.strip()]
         import plistlib
-        return list(plistlib.loads(self.config.plist.read_bytes())["ProgramArguments"])
+        return list(read_plist(self.config.plist)["ProgramArguments"])
 
     def launcher_trial(self, launcher: Path, command: list[str]) -> bool:
         """Runs the new launcher once around the old command: it starts the old code, sees it listen, stops it with SIGTERM and
@@ -1403,7 +1451,7 @@ class MacPlatform(Platform):
         cwd = None
         port = None
         try:
-            plist = plistlib.loads(self.config.plist.read_bytes())
+            plist = read_plist(self.config.plist)
             env.update({str(k): str(v) for k, v in plist.get("EnvironmentVariables", {}).items()})
             cwd = plist.get("WorkingDirectory")
             port = env.get("PORT")
@@ -1621,7 +1669,7 @@ def main(argv: list[str]) -> int:
             say(outcome)
             if outcome != "done":
                 journal = Journal.open(config)
-                say(next_step(config) or plain("snapshot_failed" if outcome == "snapshot" else journal.data["history"][-1][2]))
+                say(next_step(config) or plain("snapshot_failed" if outcome == "snapshot" else journal.data["history"][-1][2], None, update_port(config)))
             if _ordinary(config):
                 if outcome != "done":      # after a good one, a notice of an earlier failed one would read as this one's; Status keeps it
                     for line in status(config).get("notices", []):

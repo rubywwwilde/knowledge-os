@@ -147,7 +147,8 @@ def test_twelve_requests_that_last_over_720_seconds_in_all_finish_for_a_local_re
                     return []
                 beats[0] += 1
                 clock[0] += 100.0          # twelve requests of 100 s: 1,200 s in all
-                return self.rows_to_send if beats[0] == 12 else []
+                # a worker that works says so (T-419: a worker with no row at all for 180 s is silent): one status row a beat
+                return self.rows_to_send if beats[0] == 12 else [{"type": "status", "phase": "step_start", "step": beats[0]}]
 
         monkeypatch.setattr(harness_worker, "_Pipe", Slow)
         monkeypatch.setattr(harness_worker, "_docker", lambda: "docker")

@@ -7,7 +7,7 @@ import os
 REVERSIBLE = frozenset({
     "model_timeout", "model_unreachable", "model_answer_invalid", "section_map_invalid", "coverage_invalid", "unexpected",
     "docling_timeout", "pandoc_timeout",
-    "harness_timeout", "harness_upstream", "harness_provider", "harness_upstream_silent", "upstream_silent", "harness_reply_cut", "harness_worker_exit",
+    "harness_timeout", "harness_upstream", "harness_provider", "harness_upstream_silent", "upstream_silent", "harness_worker_silent", "harness_reply_cut", "harness_worker_exit",
     "harness_worker_failed", "harness_terminal_missing", "harness_proposal_invalid", "time_limit",
     "child_exited", "spawn_failed", "startup_timeout", "status_failed", "invalid_readiness",
     "model_unavailable", "schema_failed", "answer_cut", "part_invalid", "none_kept", "check_failed", "harness_failed", "identity_unavailable", "vectors_unavailable", "vectors_failed", "model_load_failed",
