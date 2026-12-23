@@ -1,4 +1,7 @@
-// Raw upload to POST /files. Ordinary workspaces create independent files.
+// Raw upload to POST /files. An ordinary workspace compares the upload with its files before anything is
+// recorded: the same bytes as a file's current or earlier version, or the name a file was first uploaded
+// with, answer 409 `choice_required` and wait for a choice (keep, a new version, a separate copy). An
+// upload that matches nothing is recorded as a new file. Look and record are one step per workspace.
 // In a protected workspace, UploadHistory resolves retries and requires
 // explicit confirmation of a same-name copy or a new version. The event
 // sequence is returned only after the server copy and sync history agree.
@@ -14,14 +17,15 @@
 // reaches it can fill the server's disk: there is no limit on a file's size.
 import { Caller, owner } from "@knowledge-os/lake/Caller"
 import { modifiedAt } from "@knowledge-os/lake/File"
-import { LakeStore } from "@knowledge-os/lake/LakeStore"
+import { LakeStore, localHead } from "@knowledge-os/lake/LakeStore"
+import * as Queries from "@knowledge-os/lake/queries"
 import { Files, type Lake } from "@knowledge-os/lake/operations"
-import { Cause, Context, DateTime, Effect, Layer, Option, Path, Semaphore, type Scope, Stream } from "effect"
+import { Cause, Clock, Context, DateTime, Effect, Layer, Option, Path, Schema, Semaphore, type Scope, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { createHash, randomUUID } from "node:crypto"
 import type { BigIntStats } from "node:fs"
 import { bind, cleanup, failure, Intake, reason, retry, sameEntry } from "./Intake.ts"
-import { fields, isSetup, reader, receiptTag } from "./UploadHistory.ts"
+import { fields as protectedFields, isSetup, reader, receiptTag } from "./UploadHistory.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 import * as fs from "node:fs/promises"
 import { BlobStore } from "./BlobStore.ts"
@@ -31,7 +35,8 @@ import * as LocalOnly from "./LocalOnly.ts"
 import * as Look from "./Look.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 import { attempt, type Unreadable } from "./Unreadable.ts"
-import { UploadHandoff } from "./UploadNames.ts"
+import { SyncHistory } from "./SyncHistory.ts"
+import { UploadedAs, UploadHandoff } from "./UploadNames.ts"
 import { reportingStoreErrors } from "./LakeStoreError.ts"
 
 // The files on their way in. A service of its own, so that main.ts has its directory ready
@@ -102,9 +107,17 @@ export class Uploads extends Context.Service<Uploads, {
   }))
 }
 
+// An ordinary workspace names the version a person was shown by its content (`baseContentId`); the protected profile
+// does not take the field.
+const fields = Schema.Struct({ ...protectedFields.fields, baseContentId: protectedFields.fields.expectedContentId })
+
+// How many files a question names.
+const named = 5
+
 class Attempt extends Intake {
   code = "INVALID_REQUEST"
   version: number | undefined
+  matches: number | undefined
   outcome = "saved"
   conflict(code: string, message: string, data: object = {}) {
     this.code = code
@@ -134,11 +147,57 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const setup = workspace.checkInput?.setupId
   const history = yield* reader(workspace.storeId, Context.get(lake, LakeStore))
   const serial = yield* Semaphore.make(1)
+  const store = Context.get(lake, LakeStore)
+  const sync = yield* Effect.serviceOption(SyncHistory)
+  const lakeHead = yield* localHead
+  const uploadedAs = yield* UploadedAs
+  // The name a file was first uploaded with: the kept one, else the object's name.
+  const keptName = (id: string) => uploadedAs(id) || store.run(Queries.object, id)?.name || ""
+
+  // The files of this workspace that an upload may repeat, with the same bytes first: bytes held now or in an earlier
+  // version, then uploads first named so. Files in the trash are named only for the same bytes, and only when no
+  // file outside the trash matches. The bytes of an empty file count only together with the name.
+  // `behind` says the history did not reach the Lake's position in time: nothing can be said of earlier versions.
+  const repeats = Effect.fnUntraced(function*(incoming: string, name: string, size: number) {
+    // One pass over the files, as the one query: no query stays subscribed after the upload.
+    const all = store.run(Queries.allFiles)
+    const sameName = name === "" ? [] : all
+      .filter((f) => f.folderId === null && f.version !== null && keptName(f.id).trim() === name).map((f) => f.id)
+    const now = all.filter((f) => f.version?.contentId === incoming).map((f) => f.id)
+      .filter((id) => size > 0 || sameName.includes(id))
+    let before: ReadonlyArray<string> = []
+    if (size > 0 && Option.isSome(sync)) {
+      // The history may be a moment behind the server's copy of the Lake. With no current holder found, it is given up
+      // to a second to hold what the Lake held when the look began; if it does not, nothing is said and nothing recorded.
+      if (!now.length) {
+        const target = yield* lakeHead
+        const give = (yield* Clock.currentTimeMillis) + 1000
+        while (target !== undefined && (yield* sync.value.head(workspace.storeId)) < target) {
+          if ((yield* Clock.currentTimeMillis) >= give) return "behind" as const
+          yield* Effect.sleep("25 millis")
+        }
+      }
+      before = yield* sync.value.holding(workspace.storeId, incoming)
+    }
+    const found = [...new Set([...now, ...before, ...sameName])].flatMap((id) => {
+      const object = store.run(Queries.object, id)
+      const file = store.run(Queries.file, id)
+      if (!object || !file?.version) return []
+      const { contentId, modifiedAt, size } = file.version
+      return [{
+        id, name: object.name, path: file.path, gone: file.gone, trashed: object.trashed, contentId, size, modifiedAt,
+        sameContent: contentId === incoming, earlierMatch: contentId !== incoming && before.includes(id)
+      }]
+    })
+    const rank = (f: { sameContent: boolean; earlierMatch: boolean }) => f.sameContent ? 0 : f.earlierMatch ? 1 : 2
+    const open = found.filter((f) => !f.trashed).sort((a, b) => rank(a) - rank(b))
+    return open.length ? open : found.filter((f) => f.sameContent || f.earlierMatch).sort((a, b) => rank(a) - rank(b))
+  })
 
   // Tells the pipeline layer of the recorded version. Nothing here fails the upload.
   const handOver = (operationId: string, fileId: string, contentId: string, name: string | undefined, revision = false) => {
     const digest = contentId.slice("sha256:".length)
-    return Effect.suspend(() => handoff({ fileId, contentId, name, ...(setup ? { revision, operationId } : {}) })).pipe(
+    return Effect.suspend(() => handoff({ fileId, contentId, name, ...(setup ? { revision, operationId } : revision ? { revision } : {}) })).pipe(
       Effect.tap((result) => result === false ? Effect.void :
         Effect.sync(() =>
           pipelineTrace("Upload", "UPLOAD_HANDED_OVER", {
@@ -173,19 +232,20 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     if (key !== undefined && (!binding || !/^[^,\s]+$/.test(key))) return malformed
     const asked = yield* HttpServerRequest.schemaSearchParams(fields).pipe(Effect.option)
     if (Option.isNone(asked)) return malformed
-    const { modified, name, action, fileId, baseVersion, expectedContentId } = asked.value
+    const { modified, name, action, fileId, baseVersion, baseContentId, expectedContentId } = asked.value
     if (setup) {
       const params = new URLSearchParams(request.url.split("?").slice(1).join("?"))
       for (const field of params.keys()) {
-        if (!Object.hasOwn(fields.fields, field) || params.getAll(field).length !== 1) return malformed
+        if (!Object.hasOwn(protectedFields.fields, field) || params.getAll(field).length !== 1) return malformed
       }
       if (modified !== undefined && (!Number.isSafeInteger(modified) || !/^-?\d+$/.test(params.get("modified")!))) return malformed
     }
-    if (action && (!key || !expectedContentId)) return malformed
+    if (action && ((setup && !key) || !expectedContentId)) return malformed
     if (!action && expectedContentId !== undefined) return malformed
     if (action === "version") {
-      if (!fileId || !baseVersion || !Number.isSafeInteger(Number(baseVersion))) return malformed
-    } else if (fileId !== undefined || baseVersion !== undefined) return malformed
+      if (!fileId) return malformed
+      if (setup ? !baseVersion || !Number.isSafeInteger(Number(baseVersion)) : !baseContentId || baseVersion !== undefined) return malformed
+    } else if (fileId !== undefined || baseVersion !== undefined || baseContentId !== undefined) return malformed
     const time = modified === undefined ? Option.some(yield* DateTime.now) : DateTime.make(modified)
     if (Option.isNone(time)) return malformed
     op.stage = "staging"
@@ -255,6 +315,38 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
         }
       }
 
+      if (!setup) {
+        if (action && incoming !== expectedContentId) return op.conflict("changed_content", "The bytes changed. Select the file again.")
+        const looked = action ? [] : yield* repeats(incoming, (name ?? "").trim(), received)
+        if (looked === "behind") {
+          op.stage = "history"
+          op.code = "history_behind"
+          return refused("The server is still catching up with its history. Try again in a moment.", 503)
+        }
+        const found = looked
+        if (!action && found.length) {
+          // The same bytes are put in the blob store again, so an original lost from it comes back.
+          if (found.some((f) => f.sameContent || f.earlierMatch)) yield* publish
+          op.stage = "choice"
+          op.matches = found.length
+          return op.conflict("choice_required", "Choose what to do with this upload.",
+            { expectedContentId: incoming, candidates: found.slice(0, named), more: Math.max(0, found.length - named) })
+        }
+        if (fileId) {
+          // Only an uploaded file outside the trash takes a version; a file in a watched folder gets them from its folder.
+          const object = store.run(Queries.object, fileId)
+          const target = store.run(Queries.file, fileId)
+          if (!object || !target?.version || object.trashed || target.folderId !== null) {
+            return op.conflict("invalid_target", "Choose a matching upload. Select the file again.")
+          }
+          if (target.version.contentId !== baseContentId) return op.conflict("stale_base", "This file changed. Select the file again.")
+          if (target.version.contentId === incoming) {
+            yield* publish
+            return op.conflict("unchanged", "The version has identical content. Select the file again.")
+          }
+        }
+      }
+
       const content = yield* publish
       op.stage = "record"
       return yield* Effect.uninterruptible(Effect.gen(function*() {
@@ -268,7 +360,8 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
         )
         if (!versionStarted) return op.uncertain()
         op.fileId = object.id
-        let origin = name
+        // A new version keeps the name the file was first uploaded with, so its kind does not change.
+        let origin = fileId && !setup ? keptName(fileId) : name
         if (prior) {
           op.stage = "confirmation"
           const confirmed = yield* history(prior.head)
@@ -286,7 +379,7 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
           : { id: object.id })
       }))
     })
-    return yield* (setup ? serial.withPermit(decide) : decide)
+    return yield* serial.withPermit(decide)
   })
   yield* router.add("POST", "/files", Effect.suspend(() => {
     if (updatePaused()) return Effect.succeed(refused("The app is being updated. Try again in a few minutes.", 503))
@@ -317,7 +410,7 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
         const { status } = response
         pipelineTrace("Upload", "UPLOAD_RESULT", {
           operation_id: op.id, status, stage: op.stage, digest: op.digest, file_id: op.fileId,
-          setup_id: setup, version: op.version, outcome: status === 200 ? op.outcome : "refused", reason: status === 200 ? "ok" : op.code
+          setup_id: setup, version: op.version, matches: op.matches, outcome: status === 200 ? op.outcome : "refused", reason: status === 200 ? "ok" : op.code
         }, status === 200 ? 8 : 9)
         return HttpServerResponse.setHeader(response, "x-operation-id", op.id)
       })

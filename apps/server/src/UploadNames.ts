@@ -48,6 +48,13 @@ export const UploadHandoff = Context.Reference<(upload: UploadToHand) => Effect.
   { defaultValue: () => () => Effect.void }
 )
 
+// The name a file was first uploaded with, for a repeated upload to compare (Upload.ts): the kept name, or the object's
+// current name where none is kept. The default knows none, so the route and its tests run with no pipeline.
+export const UploadedAs = Context.Reference<(fileId: string) => string | undefined>(
+  "knowledge-os/server/UploadedAs",
+  { defaultValue: () => () => undefined }
+)
+
 export const fileName = "upload-names.sqlite"
 const asideSuffix = ".unreadable"
 const shape = 1

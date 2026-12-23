@@ -15,7 +15,9 @@ const decode = Schema.decodeUnknownSync(Schema.Struct({
   selected: Schema.Struct({
     ...version, contentId: Schema.String, size: Schema.Int, modifiedAt: Schema.String, recordedAt: Schema.String,
     epoch: Schema.NullOr(Schema.Int), noteContentId: Schema.NullOr(Schema.String),
-    original: stage, conversion: stage, description: stage, index: stage, graph: stage
+    original: stage, conversion: stage, description: stage,
+    // The ordinary install leaves both out: per version it does not know them.
+    index: Schema.optionalKey(stage), graph: Schema.optionalKey(stage)
   })
 }))
 type Answer = ReturnType<typeof decode>
@@ -106,8 +108,8 @@ function Details(props: { readonly answer: Answer }): JSX.Element {
       <p>Modified {v.modifiedAt} · Recorded {v.recordedAt}</p>
       <code>{v.contentId}</code>
       <dl>
-        <For each={stages}>{key => <>
-          <dt>{key}</dt><dd><strong>{v[key].state}</strong>{v[key].reason ? " · " + v[key].reason?.replaceAll("_", " ") : ""}</dd>
+        <For each={stages.filter(key => v[key] !== undefined)}>{key => <>
+          <dt>{key}</dt><dd><strong>{v[key]?.state}</strong>{v[key]?.reason ? " · " + v[key]?.reason?.replaceAll("_", " ") : ""}</dd>
         </>}</For>
       </dl>
       <Show when={v.epoch !== null}><p>Processing epoch {v.epoch}</p></Show>

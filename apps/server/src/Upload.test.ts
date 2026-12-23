@@ -8,7 +8,7 @@ import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import * as MediaType from "@knowledge-os/lake/MediaType"
 import * as Queries from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
-import { type Lake, Objects } from "@knowledge-os/lake/operations"
+import { Files, Folders, type Lake, Objects } from "@knowledge-os/lake/operations"
 import { MaterializeError, SqliteError, UnknownError } from "@livestore/common"
 import { Clock, Context, Effect, FileSystem, Layer, Path, Predicate, type Scope } from "effect"
 import { vi } from "vitest"
@@ -21,7 +21,7 @@ import { eventually, freshHistory, serverCopy } from "./testing.ts"
 import { UploadRoutes, Uploads } from "./Upload.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
-import { UploadHandoff } from "./UploadNames.ts"
+import { UploadedAs, UploadHandoff } from "./UploadNames.ts"
 
 // Not text: a NUL and a byte that is no UTF-8, which must be kept as they are.
 const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0x0a])
@@ -43,7 +43,9 @@ const serverWith = (
   serving: (context: Context.Context<Lake | LakeStore.LakeStore>) => Context.Context<Lake | LakeStore.LakeStore> = (context) =>
     context,
   setupId?: string,
-  delay?: () => boolean
+  delay?: () => boolean,
+  // The name each file was first uploaded with, as the pipeline layer keeps it; the default keeps none.
+  names?: (id: string) => string | undefined
 ) => Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -75,7 +77,8 @@ const serverWith = (
             BlobStore.layer(blobDir).pipe(Layer.provide(NodeServices.layer)),
             NodeHttpServer.layerHttpServices,
             NodeServices.layer,
-            ...(handoff === undefined ? [] : [Layer.succeed(UploadHandoff, handoff)])
+            ...(handoff === undefined ? [] : [Layer.succeed(UploadHandoff, handoff)]),
+            ...(names === undefined ? [] : [Layer.succeed(UploadedAs, names)])
           ])
         ),
         { disableLogger: true }
@@ -171,7 +174,7 @@ describe("Upload", () => {
       const { upload, files, arriving } = yield* serverWith(undefined, undefined, setup)
       const fs = yield* FileSystem.FileSystem
       yield* fs.rename(arriving, arriving + "-away")
-      for (const q of ["?action=copy", "?action=unknown", "?fileId=bad", "?modified=3.2", "?name=a&name=b"]) {
+      for (const q of ["?action=copy", "?action=unknown", "?fileId=bad", "?modified=3.2", "?name=a&name=b", "?baseContentId=" + idOf(bytes)]) {
         assert.strictEqual((yield* upload(q, bytes, headers("bad"))).status, 400)
       }
       assert.strictEqual((yield* upload("", bytes, { "idempotency-key": "a" })).status, 400)
@@ -277,28 +280,289 @@ describe("Upload", () => {
       }
     })), 60_000)
 
-  it.live("makes a new file of every upload, and stores the same bytes once", () =>
+  it.live("makes a new file of an upload that matches nothing, and stores the same bytes once", () =>
     live(Effect.gen(function*() {
       const { blobs, files, upload } = yield* server
       const first = yield* upload("?name=a.txt", bytes)
-      const second = yield* upload("?name=a.txt", bytes)
-      // An empty file with no name, and no modification time: it gets the time of the upload.
+      const same = yield* upload("?name=a.txt", bytes)
+      // The same bytes ask before anything is recorded (below); an upload copied on purpose is a file of its own.
+      const copy = yield* upload("?name=a.txt&action=copy&expectedContentId=" + idOf(bytes), bytes)
+      // An empty file with no name, and no modification time: it gets the time of the upload. The bytes of an empty
+      // file say nothing of another empty file without the name.
       const before = yield* Clock.currentTimeMillis
       const empty = yield* upload("", new Uint8Array())
-      assert.deepStrictEqual([first.status, second.status, empty.status], [200, 200, 200])
-      assert.notStrictEqual(first.json.id, second.json.id)
+      const another = yield* upload("", new Uint8Array())
+      assert.deepStrictEqual([first.status, same.status, copy.status, empty.status, another.status], [200, 409, 200, 200, 200])
+      assert.notStrictEqual(first.json.id, copy.json.id)
 
       const recorded = yield* files
       assert.deepStrictEqual(recorded.map((file) => [file.id, file.name, file.version?.contentId, file.version?.size]), [
         [first.json.id, "a.txt", idOf(bytes), bytes.length],
-        [second.json.id, "a.txt", idOf(bytes), bytes.length],
-        [empty.json.id, "", idOf(new Uint8Array()), 0]
+        [copy.json.id, "a.txt", idOf(bytes), bytes.length],
+        [empty.json.id, "", idOf(new Uint8Array()), 0],
+        [another.json.id, "", idOf(new Uint8Array()), 0]
       ])
       const at = Date.parse(recorded[2]?.version?.modifiedAt ?? "")
       // To the second, so it can be up to a second before the upload started.
       assert.isTrue(at > before - 1000 && at <= (yield* Clock.currentTimeMillis), `${at} is the time of the upload`)
       assert.deepStrictEqual(yield* blobs, [contentHash(idOf(bytes)), contentHash(idOf(new Uint8Array()))].sort())
     })), 60_000)
+
+  describe("a repeated upload asks", () => {
+    const other = new Uint8Array(bytes).reverse()
+    const third = new Uint8Array([1, 2, 3, 4])
+
+    it.live("for the same bytes under any name, in an earlier version, or a name, and records nothing before the choice", () =>
+      live(Effect.gen(function*() {
+        const sent: Array<Upload> = []
+        const kept = new Map<string, string | undefined>()
+        const { blobs, events, files, run, upload } = yield* serverWith(
+          (data) => Effect.sync(() => { sent.push(data); kept.set(data.fileId, data.name) }), undefined, undefined, undefined,
+          (id) => kept.get(id)
+        )
+        const first = (yield* upload("?name=a.txt", bytes)).json
+        const recordedBefore = (yield* events).length
+        const quiet = <A>(answer: { status: number; json: A }) => answer
+        // The same bytes under the same name, under another name, and the same name with other bytes.
+        const sameBoth = quiet(yield* upload("?name=a.txt", bytes))
+        assert.strictEqual(sameBoth.status, 409)
+        assert.deepInclude(sameBoth.json, { code: "choice_required", expectedContentId: idOf(bytes), more: 0 })
+        assert.deepStrictEqual(sameBoth.json.candidates.map((c: any) => [c.id, c.name, c.path, c.gone, c.trashed, c.contentId, c.sameContent, c.earlierMatch]),
+          [[first.id, "a.txt", null, false, false, idOf(bytes), true, false]])
+        assert.deepStrictEqual(Object.keys(sameBoth.json.candidates[0]).sort(),
+          ["contentId", "earlierMatch", "gone", "id", "modifiedAt", "name", "path", "sameContent", "size", "trashed"])
+        const elsewhere = yield* upload("?name=renamed-on-the-way.txt", bytes)
+        assert.strictEqual(elsewhere.json.candidates[0].id, first.id)
+        assert.isTrue(elsewhere.json.candidates[0].sameContent)
+        const otherBytes = yield* upload("?name=a.txt", other)
+        assert.strictEqual(otherBytes.status, 409)
+        assert.deepInclude(otherBytes.json.candidates[0], { id: first.id, sameContent: false, earlierMatch: false })
+        // Nothing was recorded, handed over or put in the blob store for the questions.
+        assert.lengthOf(yield* files, 1)
+        assert.lengthOf(yield* events, recordedBefore)
+        assert.lengthOf(sent, 1)
+        assert.lengthOf(yield* blobs, 1)
+        // Other bytes under another name make a file of their own, as before.
+        assert.strictEqual((yield* upload("?name=b.txt", third)).status, 200)
+
+        // A new version, then the first bytes again: they were an earlier version of the file.
+        const version = yield* upload(
+          `?name=a.txt&action=version&fileId=${first.id}&baseContentId=${idOf(bytes)}&expectedContentId=${idOf(other)}`, other
+        )
+        assert.strictEqual(version.status, 200)
+        const earlier = (yield* upload("?name=again.txt", bytes))
+        assert.strictEqual(earlier.status, 409)
+        assert.deepInclude(earlier.json.candidates[0], { id: first.id, sameContent: false, earlierMatch: true, contentId: idOf(other) })
+
+        // The file in a watched folder holds bytes that a person uploads: it is named, and gone from its folder is said.
+        const folder = yield* run(Folders.record({ name: "Library" }))
+        const watched = yield* run(Files.record({
+          placement: { folderId: folder.id, path: "notes/watched.md" },
+          version: { contentId: idOf(new Uint8Array([9, 9])), size: 2, modifiedAt: "2026-11-30T09:00:00Z" }
+        }))
+        const hit = yield* upload("?name=whatever.md", new Uint8Array([9, 9]))
+        assert.strictEqual(hit.status, 409)
+        assert.deepInclude(hit.json.candidates[0], { id: watched.id, path: "notes/watched.md", gone: false, sameContent: true })
+        yield* run(Files.markGone({ id: watched.id }))
+        assert.isTrue((yield* upload("?name=whatever.md", new Uint8Array([9, 9]))).json.candidates[0].gone)
+        // Its name is not compared: other bytes under its name are a file of their own.
+        assert.strictEqual((yield* upload("?name=watched.md", new Uint8Array([8]))).status, 200)
+      })), 60_000)
+
+    it.live("with the trash named only for the same bytes, and only when nothing outside it matches", () =>
+      live(Effect.gen(function*() {
+        const { files, run, upload } = yield* server
+        const first = (yield* upload("?name=a.txt", bytes)).json
+        yield* run(Objects.trash({ id: first.id }))
+        // The only holder is in the trash: it is named, as in the trash; the same name with other bytes does not name it.
+        const hit = yield* upload("?name=a.txt", bytes)
+        assert.strictEqual(hit.status, 409)
+        assert.deepInclude(hit.json.candidates[0], { id: first.id, trashed: true, sameContent: true })
+        assert.isTrue(Object.hasOwn(hit.json, "more"))
+        assert.strictEqual((yield* upload("?name=a.txt", other)).status, 200)
+        // A separate copy is always offered; with it, a file outside the trash matches and the trash is not named.
+        const copy = (yield* upload("?name=a.txt&action=copy&expectedContentId=" + idOf(bytes), bytes)).json
+        const again = yield* upload("?name=c.txt", bytes)
+        assert.deepStrictEqual(again.json.candidates.map((c: any) => c.id), [copy.id])
+        assert.lengthOf(yield* files, 2)
+      })), 60_000)
+
+    it.live("names at most five files and counts the rest", () =>
+      live(Effect.gen(function*() {
+        const { upload } = yield* server
+        for (let n = 0; n < 7; n++) {
+          assert.strictEqual((yield* upload(`?name=c${n}.txt&action=copy&expectedContentId=${idOf(bytes)}`, bytes)).status, 200)
+        }
+        const asked = yield* upload("?name=c.txt", bytes)
+        assert.lengthOf(asked.json.candidates, 5)
+        assert.strictEqual(asked.json.more, 2)
+      })), 60_000)
+
+    it.live("of two uploads of the same bytes at once, one is recorded and the other asked", () =>
+      live(Effect.gen(function*() {
+        const { files, upload } = yield* server
+        const both = yield* Effect.all([upload("?name=a.txt", bytes), upload("?name=a.txt", bytes)], { concurrency: 2 })
+        assert.deepStrictEqual(both.map((r) => r.status).sort(), [200, 409])
+        assert.lengthOf(yield* files, 1)
+      })), 60_000)
+
+    it.live("puts the same bytes in the blob store again, so an original lost from it comes back", () =>
+      live(Effect.gen(function*() {
+        const { blobDir, blobs, upload } = yield* server
+        yield* upload("?name=a.txt", bytes)
+        const fs = yield* FileSystem.FileSystem
+        yield* fs.remove(`${blobDir}/${contentHash(idOf(bytes))}`)
+        assert.deepStrictEqual(yield* blobs, [])
+        assert.strictEqual((yield* upload("?name=a.txt", bytes)).status, 409)
+        assert.deepStrictEqual(yield* blobs, [contentHash(idOf(bytes))])
+      })), 60_000)
+
+    it.live("logs the question with the number of matches and hands nothing over", () =>
+      live(Effect.gen(function*() {
+        const { upload } = yield* server
+        yield* upload("?name=a.txt", bytes)
+        const { lines } = yield* logged(upload("?name=a.txt", bytes))
+        const result = lines.find((line) => line.block === "UPLOAD_RESULT")!
+        assert.deepInclude(result, { status: 409, reason: "choice_required", matches: 1, outcome: "refused" })
+        assert.isUndefined(lines.find((line) => line.block === "UPLOAD_HANDED_OVER"))
+      })), 60_000)
+  })
+
+  describe("a repeated upload asks", () => {
+    const other = new Uint8Array(bytes).reverse()
+
+    it.live("and leaves nothing subscribed behind, so later changes of the Lake do no work over all files", () =>
+      live(Effect.gen(function*() {
+        let subscribed = 0
+        const counting = (context: Context.Context<Lake | LakeStore.LakeStore>) => {
+          const store = Context.get(context, LakeStore.LakeStore)
+          return Context.add(context, LakeStore.LakeStore, {
+            ...store,
+            live: (...args: [any, ...any[]]) => { subscribed++; return (store.live as any)(...args) },
+            subscribe: (...args: [any, any]) => { subscribed++; return store.subscribe(...args) }
+          } as typeof store)
+        }
+        const { run, upload } = yield* serverWith(undefined, counting)
+        const before = subscribed
+        const first = (yield* upload("?name=a.txt", bytes)).json
+        assert.strictEqual((yield* upload("?name=a.txt", bytes)).status, 409)
+        assert.strictEqual((yield* upload("?name=b.txt", other)).status, 200)
+        assert.strictEqual((yield* upload("?name=a.txt", other)).status, 409)
+        assert.strictEqual(subscribed, before)
+        // Recording a file of a folder afterwards is not met by work of the uploads.
+        const folder = yield* run(Folders.record({ name: "Library" }))
+        yield* run(Files.record({
+          placement: { folderId: folder.id, path: "x.txt" },
+          version: { contentId: idOf(new Uint8Array([5])), size: 1, modifiedAt: "2026-11-30T09:00:00Z" }
+        }))
+        assert.isString(first.id)
+      })), 60_000)
+
+    it.live("is refused in words, with nothing recorded, when the history is behind and no current holder is found; with a holder it does not wait", () =>
+      live(Effect.gen(function*() {
+        let held = true
+        const { events, files, upload } = yield* serverWith(undefined, undefined, undefined, () => held)
+        assert.strictEqual((yield* upload("?name=a.txt", bytes)).status, 200)
+        const count = (yield* files).length
+        const { lines, result } = yield* logged(upload("?name=b.txt", other))
+        assert.strictEqual(result.status, 503)
+        assert.match(result.json.message, /Try again/)
+        assert.deepInclude(lines.find((line) => line.block === "UPLOAD_RESULT"), { status: 503, reason: "history_behind", outcome: "refused" })
+        assert.lengthOf(yield* files, count)
+        // A current holder is a certain answer: no wait.
+        const started = yield* Clock.currentTimeMillis
+        assert.strictEqual((yield* upload("?name=c.txt", bytes)).status, 409)
+        assert.isBelow((yield* Clock.currentTimeMillis) - started, 500)
+        held = false
+        yield* eventually(Effect.map(events, (made) => made.filter((e) => e.name === "v1.FileVersionStarted").length === 1))
+        assert.strictEqual((yield* upload("?name=b.txt", other)).status, 200)
+      })), 60_000)
+  })
+
+  describe("a choice", () => {
+    const other = new Uint8Array(bytes).reverse()
+    const choice = (id: string, base: Uint8Array, body: Uint8Array, name = "a.txt") =>
+      `?name=${name}&action=version&fileId=${id}&baseContentId=${idOf(base)}&expectedContentId=${idOf(body)}`
+
+    it.live("saves the changed upload as a new version of the file, under the first name even after a rename", () =>
+      live(Effect.gen(function*() {
+        const sent: Array<Upload & { revision?: boolean }> = []
+        const kept = new Map<string, string | undefined>()
+        const { events, files, run, upload } = yield* serverWith(
+          (data) => Effect.sync(() => { sent.push(data); if (!(data as any).revision) kept.set(data.fileId, data.name) }),
+          undefined, undefined, undefined, (id) => kept.get(id)
+        )
+        const first = (yield* upload("?name=a.txt", bytes)).json
+        yield* run(Objects.rename({ id: first.id, name: "Renamed in the app" }))
+        // The question still finds the file by the name it was first uploaded with.
+        const asked = yield* upload("?name=a.txt", other)
+        assert.strictEqual(asked.json.candidates[0].id, first.id)
+        const { lines, result } = yield* logged(upload(choice(first.id, bytes, other, "b.pdf"), other))
+        assert.deepStrictEqual([result.status, result.json], [200, { id: first.id }])
+        const recorded = yield* files
+        assert.deepStrictEqual(recorded.map((f) => [f.id, f.name, f.version?.contentId]), [[first.id, "Renamed in the app", idOf(other)]])
+        assert.lengthOf((yield* events).filter((e) => e.name === "v1.FileVersionStarted"), 2)
+        // The pipeline layer is told of a revision under the first name, not the name of this request.
+        assert.deepInclude(sent.at(-1), { fileId: first.id, contentId: idOf(other), name: "a.txt", revision: true })
+        assert.deepInclude(lines.find((line) => line.block === "UPLOAD_RESULT"), { status: 200, outcome: "version" })
+        assert.isDefined(lines.find((line) => line.block === "UPLOAD_HANDED_OVER"))
+      })), 60_000)
+
+    it.live("keeps the name and kind of an old upload that has no kept name, whatever name the new version comes with", () =>
+      live(Effect.gen(function*() {
+        const sent: Array<Upload & { revision?: boolean }> = []
+        const { upload } = yield* serverWith((data) => Effect.sync(() => { sent.push(data) }))
+        const first = (yield* upload("?name=a.txt", bytes)).json
+        assert.strictEqual((yield* upload(choice(first.id, bytes, other, "scan.pdf"), other)).status, 200)
+        assert.deepInclude(sent.at(-1), { fileId: first.id, name: "a.txt", revision: true })
+      })), 60_000)
+
+    it.live("makes a file of its own for a separate copy and leaves the first as it was", () =>
+      live(Effect.gen(function*() {
+        const { files, upload } = yield* server
+        const first = (yield* upload("?name=a.txt", bytes)).json
+        const { lines, result } = yield* logged(upload(`?name=a.txt&action=copy&expectedContentId=${idOf(other)}`, other))
+        assert.strictEqual(result.status, 200)
+        assert.notStrictEqual(result.json.id, first.id)
+        assert.deepStrictEqual((yield* files).map((f) => [f.id, f.version?.contentId]), [[first.id, idOf(bytes)], [result.json.id, idOf(other)]])
+        assert.deepInclude(lines.find((line) => line.block === "UPLOAD_RESULT"), { status: 200, outcome: "copy" })
+      })), 60_000)
+
+    it.live("is refused when the bytes or the file changed, or the file cannot take a version, and records nothing", () =>
+      live(Effect.gen(function*() {
+        const { events, files, run, upload } = yield* server
+        const first = (yield* upload("?name=a.txt", bytes)).json
+        const count = (yield* events).length
+        // The bytes are not those the question was about.
+        assert.strictEqual((yield* upload(choice(first.id, bytes, bytes), other)).json.code, "changed_content")
+        assert.strictEqual((yield* upload(`?name=a.txt&action=copy&expectedContentId=${idOf(bytes)}`, other)).json.code, "changed_content")
+        // The file changed since the person saw it.
+        assert.strictEqual((yield* upload(choice(first.id, other, other), other)).json.code, "stale_base")
+        // The same bytes are not a new version.
+        assert.strictEqual((yield* upload(choice(first.id, bytes, bytes), bytes)).json.code, "unchanged")
+        // Not a file that is in the trash, nor one that lies in a watched folder, nor one that is not there.
+        const folder = yield* run(Folders.record({ name: "Library" }))
+        const watched = yield* run(Files.record({
+          placement: { folderId: folder.id, path: "w.txt" },
+          version: { contentId: idOf(other), size: 7, modifiedAt: "2026-11-30T09:00:00Z" }
+        }))
+        const third = new Uint8Array([4, 4])
+        assert.strictEqual((yield* upload(choice(watched.id, other, third, "w.txt"), third)).json.code, "invalid_target")
+        assert.strictEqual((yield* upload(choice("338b0a67-3625-42d9-9c4b-4f163fd51262", other, third), third)).json.code, "invalid_target")
+        yield* run(Objects.trash({ id: first.id }))
+        assert.strictEqual((yield* upload(choice(first.id, bytes, third), third)).json.code, "invalid_target")
+        // A file's page sends no other field than those of the choice.
+        for (const q of [
+          "?action=version&expectedContentId=" + idOf(other), "?action=version&fileId=" + first.id + "&expectedContentId=" + idOf(other),
+          choice(first.id, bytes, other) + "&baseVersion=3", "?baseContentId=" + idOf(bytes),
+          `?action=copy&expectedContentId=${idOf(other)}&fileId=${first.id}`, "?expectedContentId=" + idOf(other)
+        ]) assert.strictEqual((yield* upload(q, other)).status, 400, q)
+        // The file in the trash is not listed; only the file of the folder is.
+        assert.lengthOf(yield* files, 1)
+        assert.lengthOf((yield* events).filter((e) => e.name === "v1.FileVersionStarted"), 2)
+        assert.isAtLeast((yield* events).length, count)
+      })), 60_000)
+  })
 
   it.live("refuses a request it can't take, in words, and records nothing", () =>
     live(Effect.gen(function*() {
@@ -386,7 +650,7 @@ describe("Upload", () => {
       const inner = yield* serverWith((upload) => Effect.sync(() => { offers.push(upload) }))
       const { lines } = yield* logged(Effect.gen(function*() {
         yield* inner.upload("", bytes)
-        yield* inner.upload("?name=talk.wav", bytes)
+        yield* inner.upload("?name=talk.wav", new Uint8Array([7, 7]))
       }))
       assert.deepStrictEqual(offers.map((offer) => offer.name), [undefined, "talk.wav"])
       assert.deepStrictEqual(lines.filter((line) => line.block === "UPLOAD_HANDED_OVER").map((line) => line.named), [false, true])
@@ -418,7 +682,7 @@ describe("Upload", () => {
       const offers: Array<Upload> = []
       const inner = yield* serverWith((upload) => Effect.sync(() => { offers.push(upload) }))
       yield* inner.upload("?name=a.txt", bytes)
-      yield* inner.upload("?name=b.txt", bytes)
+      yield* inner.upload("?name=b.txt", new Uint8Array([7, 7]))
       assert.deepStrictEqual(offers.map((offer) => offer.name), ["a.txt", "b.txt"])
     })), 60_000)
 

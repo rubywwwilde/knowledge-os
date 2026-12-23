@@ -394,7 +394,7 @@ const listed = (workspace: Workspace) => ({
   name: workspace.name,
   default: workspace.id === defaultWorkspaceId,
   address: `${workspace.base}/`,
-  ...(workspace.checkInput ? { fileVersions: true } : {}),
+  fileVersions: true,
   mcp: `${workspace.base}/mcp`
 })
 

@@ -5,8 +5,9 @@ import { A } from "@solidjs/router"
 import { Schema } from "effect"
 import { Upload } from "lucide-solid"
 import { createSignal, For, type JSX, onMount, Show } from "solid-js"
-import { exactSize, modifiedTime, uploadFile } from "./files.ts"
+import { exactSize, modifiedTime, type Repeat, uploadFile } from "./files.ts"
 import { objectPath } from "./paths.ts"
+import { Button } from "./ui/button.tsx"
 import { api, workspace } from "./workspace.ts"
 
 const uuid = Schema.String.check(Schema.isUUID())
@@ -37,11 +38,17 @@ const [refusal, setRefusal] = createSignal<string>()
 const [receipt, setReceipt] = createSignal<typeof Receipt.Type>()
 const [pending, setPending] = createSignal<Selection>()
 const [choice, setChoice] = createSignal<typeof Choice.Type>()
+// An ordinary workspace asks about a repeat by content; the protected profile asks by version.
+const [repeat, setRepeat] = createSignal<Repeat>()
+// The file that got a new version: no new row appears for it, so the page says so.
+const [versioned, setVersioned] = createSignal<string>()
 const [blocked, setBlocked] = createSignal(false)
 
 const cancel = () => {
   setPending(undefined)
   setChoice(undefined)
+  setRepeat(undefined)
+  setVersioned(undefined)
   setRefusal(undefined)
   setReceipt(undefined)
 }
@@ -84,7 +91,11 @@ const send = async (request: Selection) => {
       return
     }
     if (pin.setup === null) {
-      await uploadFile(file)
+      const answer = await uploadFile(file, confirmed)
+      if ("repeat" in answer) {
+        setRepeat(answer.repeat)
+        setPending(request)
+      } else if (confirmed?.["action"] === "version") setVersioned(answer.id)
       return
     }
     const query = new URLSearchParams({ name: file.name, modified: String(file.lastModified), ...confirmed })
@@ -108,7 +119,12 @@ const send = async (request: Selection) => {
     if (pin.setup !== null) {
       setPending(request)
       setRefusal(uncertain)
-    } else setRefusal(error instanceof Error ? error.message : "Something went wrong.")
+    } else {
+      // A refusal of the choice, such as a file that changed meanwhile, is read with the question gone. A server that is
+      // only behind (5xx) is asked again by the person: the file stays selected.
+      if (error instanceof Error && "status" in error && Number(error.status) >= 500) setPending(request)
+      setRefusal(error instanceof Error ? error.message : "Something went wrong.")
+    }
   } finally {
     setSending(undefined)
   }
@@ -116,7 +132,7 @@ const send = async (request: Selection) => {
 
 function confirm(confirmed: Record<string, string>) {
   const original = pending()
-  const prompt = choice()
+  const prompt = choice() ?? repeat()
   if (original && prompt) void send({
     ...original, key: crypto.randomUUID(),
     confirmed: { expectedContentId: prompt.expectedContentId, ...confirmed }
@@ -158,12 +174,17 @@ export function UploadFile(): JSX.Element {
           {saved().replayed && " The current version may have changed."}
         </p>
       }</Show>
+      <Show when={versioned()}>{(id) =>
+        <p role="status" class="kos-upload-refusal">
+          Saved as a new version of an existing file.{" "}
+          <A class="underline" href={objectPath(id())}>Open the file</A>
+        </p>
+      }</Show>
       <Show when={pending()}>{(request) =>
         <section aria-label="Pending upload" class="kos-upload-refusal space-y-2 break-words">
           <strong>{request().file.name}</strong>
-          <Show when={choice()} fallback={
-            <button class="kos-control" type="button" onClick={() => void send(request())}>Retry</button>
-          }>{(prompt) => <>
+          <Show when={repeat()}>{(question) => <Question question={question()} />}</Show>
+          <Show when={choice()}>{(prompt) => <>
             <p>{prompt().message}</p>
             <For each={prompt().candidates}>{(match) =>
               <div class="space-y-1">
@@ -171,19 +192,62 @@ export function UploadFile(): JSX.Element {
                 <p>Version {match.version} · {exactSize(match.size)} · {modifiedTime(match.modifiedAt)}</p>
                 <p>{match.sameContent ? "Matches the current version." : "Different from the current version."}
                   {match.earlierMatch && " Matches an earlier version."}</p>
-                <button class="kos-control" type="button" onClick={cancel}>Keep existing</button>
-                <Show when={!match.sameContent}>
-                  <button class="kos-control" type="button" onClick={() => confirm({
-                    action: "version", fileId: match.id, baseVersion: String(match.version)
-                  })}>Save as new version</button>
-                </Show>
+                <div class="flex flex-wrap gap-2">
+                  <Button type="button" variant="outline" size="sm" onClick={cancel}>Keep existing</Button>
+                  <Show when={!match.sameContent}>
+                    <Button type="button" variant="outline" size="sm" onClick={() => confirm({
+                      action: "version", fileId: match.id, baseVersion: String(match.version)
+                    })}>Save as new version</Button>
+                  </Show>
+                </div>
               </div>
             }</For>
-            <button class="kos-control" type="button" onClick={() => confirm({ action: "copy" })}>Create separate copy</button>
+            <Button type="button" variant="outline" size="sm" onClick={() => confirm({ action: "copy" })}>Create separate copy</Button>
           </>}</Show>
-          <button class="kos-control" type="button" onClick={cancel}>Cancel</button>
+          <Show when={!choice() && !repeat()}>
+            <Button type="button" variant="outline" size="sm" onClick={() => void send(request())}>Retry</Button>
+          </Show>
+          <Button type="button" variant="outline" size="sm" class="ml-2" onClick={cancel}>Cancel</Button>
         </section>
       }</Show>
     </>
   )
+}
+
+// The question about an upload that repeats files of an ordinary workspace: which case it is, each file named, and the
+// choices. Nothing was recorded when it was asked.
+function Question(props: { readonly question: Repeat }): JSX.Element {
+  const first = () => props.question.candidates[0]
+  const lead = () => first()?.sameContent ? "The same content is already here."
+    : first()?.earlierMatch ? "This content was here in an earlier version."
+    : "A file of this name has other content."
+  return <>
+    <div tabindex="-1" aria-label="What to do with this upload" ref={(el) => queueMicrotask(() => el.focus())}>
+      <p role="status">{lead()}</p>
+    </div>
+    <For each={props.question.candidates}>{(match) =>
+      <div class="space-y-1">
+        <Show when={!match.trashed} fallback={<span>{match.name || "Untitled"} · In the trash</span>}>
+          <A class="underline" href={objectPath(match.id)}>Open {match.name || "Untitled"}</A>
+        </Show>
+        <Show when={match.path}>{(path) => <span> · {path()}</span>}</Show>
+        <Show when={match.gone}><span> · Gone from its folder</span></Show>
+        <p>{exactSize(match.size)} · {modifiedTime(match.modifiedAt)}</p>
+        <p>{match.sameContent ? "The same content as its current version."
+          : match.earlierMatch ? "The same content as an earlier version." : "This file has other content."}</p>
+        <div class="flex flex-wrap gap-2">
+          <Show when={!match.trashed}>
+            <Button type="button" variant="outline" size="sm" aria-label={`Keep existing ${match.name || "Untitled"}`} onClick={cancel}>Keep existing</Button>
+          </Show>
+          <Show when={!match.trashed && match.path === null && !match.sameContent}>
+            <Button type="button" variant="outline" size="sm" aria-label={`Save as new version of ${match.name || "Untitled"}`} onClick={() => confirm({
+              action: "version", fileId: match.id, baseContentId: match.contentId
+            })}>Save as new version</Button>
+          </Show>
+        </div>
+      </div>
+    }</For>
+    <Show when={props.question.more > 0}><p>{props.question.more === 1 ? "1 more file matches." : `${props.question.more} more files match.`}</p></Show>
+    <Button type="button" variant="outline" size="sm" onClick={() => confirm({ action: "copy" })}>Create separate copy</Button>
+  </>
 }

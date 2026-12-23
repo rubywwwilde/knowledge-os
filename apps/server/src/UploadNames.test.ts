@@ -247,6 +247,17 @@ describe("AC-9 one rule for the upload hand-off and reconciliation", () => {
     expect(cache.nameFor("stale")).toBe("wrong.bin")
   })
 
+  it("keeps the kind of an old upload with no record when its new version is handed over under the name the route kept", () => {
+    const names = open(new Clock(), { old: "old.txt" })
+    const seen: Array<Registration> = []
+    const handOff = makeUploadHandoff({ names, enqueue: (registration) => { seen.push(registration) } })
+    // The route names the file by what it was first called, never by the name of the new version (Upload.ts).
+    Effect.runSync(handOff({ revision: true, fileId: "old", contentId: contentOf(7), name: names.nameFor("old") }))
+    expect(seen[0]?.textCandidate).toBe(true)
+    expect(names.nameFor("old")).toBe("old.txt")
+    expect(rowsInFile()).toEqual([{ file_id: "old", name: "old.txt" }])
+  })
+
   it("hands over and walks uploads with the rules it is given, by the recorded name", () => {
     const names = open(new Clock(), { cur: "cur.txt", noname: "noname.txt" })
     const seen: Array<{ registration: Registration; origin: string }> = []

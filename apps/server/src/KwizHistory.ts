@@ -3,7 +3,7 @@
 import { appliedHead, LakeStore } from "@knowledge-os/lake/LakeStore"
 import { clockKey, Meta } from "@knowledge-os/lake/Schema"
 import * as Queries from "@knowledge-os/lake/queries"
-import { Effect, Schema } from "effect"
+import { Clock, Effect, Schema } from "effect"
 import { contentInTrash } from "./FileTrash.ts"
 import { ContentId } from "./PipelineView.ts"
 import { SyncHistory, type Received } from "./SyncHistory.ts"
@@ -84,14 +84,48 @@ export class Stale extends Schema.TaggedError<Stale>()("Kwiz/Stale", {}) {}
 export const makeCatalog = Effect.gen(function*() {
   const store = yield* LakeStore
   const sync = yield* SyncHistory
-  const { storeId } = yield* CurrentWorkspace
+  const { storeId, checkInput } = yield* CurrentWorkspace
   const context = yield* Effect.context<Effect.Services<typeof appliedHead>>()
   const checkedHead = Effect.gen(function*() {
     const head = yield* sync.head(storeId)
     if (head !== (yield* appliedHead.pipe(Effect.provideContext(context)))) return yield* new Stale()
     return head
   })
-  return Effect.fnUntraced(function*(only?: string, maxEvents?: number) {
+  // One file, from its own events and nothing else, so that work on other files does not disturb the answer. The
+  // protected profile keeps the walk of the whole history below.
+  const one = Effect.fnUntraced(function*(id: string) {
+    const files = new Map<string, File>()
+    const events = yield* sync.about(storeId, id)
+    const f = store.run(Queries.file, id)
+    const object = store.run(Queries.object, id)
+    if (!f?.version || !object || object.trashed) return { files, check: Effect.void }
+    const result = occurrences(events)
+    if (!result || result.name !== object.name ||
+      (result.placement?.path ?? null) !== f.path || (result.placement?.folderId ?? null) !== f.folderId ||
+      result.current.contentId !== f.version.contentId || result.current.size !== f.version.size ||
+      result.current.modifiedAt !== f.version.modifiedAt) return yield* new Stale()
+    files.set(id, {
+      fileId: id, current: { version: result.current.version, name: object.name, path: f.path, folderId: f.folderId, gone: f.gone },
+      history: result.versions
+    })
+    const last = events.at(-1)?.event.seqNum
+    const check = Effect.gen(function*() {
+      if ((yield* sync.about(storeId, id)).at(-1)?.event.seqNum !== last) return yield* new Stale()
+    })
+    return { files, check }
+  })
+  // The server's copy of the Lake may be a moment ahead of the history it pushes to: the file is read again for up to
+  // a second before it is called changing.
+  const oneSettled = Effect.fnUntraced(function*(id: string) {
+    const give = (yield* Clock.currentTimeMillis) + 1000
+    while (true) {
+      const read = yield* one(id).pipe(Effect.result)
+      if (read._tag === "Success") return read.success
+      if ((yield* Clock.currentTimeMillis) >= give) return yield* new Stale()
+      yield* Effect.sleep("50 millis")
+    }
+  })
+  const whole = Effect.fnUntraced(function*(only?: string, maxEvents?: number) {
     const head = yield* checkedHead
     if (maxEvents !== undefined && head > maxEvents) return yield* new Stale()
     const files = new Map<string, File>()
@@ -127,5 +161,8 @@ export const makeCatalog = Effect.gen(function*() {
     yield* check
     return { files, check }
   })
+  return (only?: string, maxEvents?: number): Effect.Effect<
+    { readonly files: Map<string, File>; readonly check: Effect.Effect<void, Stale> }, Stale
+  > => only !== undefined && !checkInput ? oneSettled(only) : whole(only, maxEvents)
 })
 export type Catalog = Effect.Success<typeof makeCatalog>

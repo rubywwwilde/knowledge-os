@@ -41,7 +41,8 @@ Tools take IDs, never names. Names may repeat; an ID identifies exactly one obje
 | `set_text` | `id` of a text, `text` | The text, with its new words |
 | `trash` | `id` | The object, marked as in the trash |
 | `restore` | `id` | The object, back from the trash |
-| `read_file` | `id` of a file | The file as JSON, then the bytes of its current version: as text, a picture or an embedded resource (below) |
+| `read_file` | `id` of a file; optional `version` | The file as JSON, then the bytes of its current version, or of the earlier one that `version` names: as text, a picture or an embedded resource (below) |
+| `file_versions` | `fileId`; optional `version` | The file's versions in the order they were recorded, with the one selected: its original, conversion and description (below) |
 | `workspace_health` | `{}` | Active workspace, observation time and read ID, services, queue summaries, model checks, free space and backup evidence |
 | `processing` | `fileIds` and/or `contentIds`: 1 to 200 IDs in all | `pipeline`, and per version its `state`, `final`, `note` and `stages`; `notHeld` (below) |
 | `read_note` | `fileId` or `contentId`; optional `offset`, `maxBytes`, `noteContentId` | The answer as JSON, then one page of the pipeline's note as text (below) |
@@ -78,6 +79,12 @@ Unlike the other tools, `read_file` has no `structuredContent`: when a result ha
 A file that is gone from its folder reads too: its bytes stay in the blob store. A file in the trash gives no bytes: `read_file` refuses it (`isError: true`), names it as in the trash and points to `restore`; once restored, it reads as before. `read_file` refuses an object that isn't a file, a file over 10 MB, that is 10,000,000 bytes (the owner downloads it from the file's page), and a file whose bytes the server doesn't have. At that size the answer, with the bytes as base64, stays under 16 MiB, which is what Claude Code is said to read of one answer. The server reads at most two files from the blob store at once, since each read takes the whole file into memory. `read_file` reads only, and nothing the file brings is run.
 
 `read_file` isn't in the toolkit with the other tools (`apps/server/src/ReadFile.ts`): a toolkit tool answers with JSON only, so this one is registered on the MCP server directly, with the same strict input and hints.
+
+## A file's versions
+
+`file_versions` lists every version a file has had, as the web app's History does, and says of the selected one (the current version when `version` is left out) whether its original is whole and what the pipeline's receipt says of its conversion and description. A version's number is its place in the workspace's history, so the numbers have gaps; the answer gives each version's `recordedAt` and the current one's number. It is read from the file's own events in one step, so work on other files does not make it refuse. If the file's present state and its last event differ, the server reads again for up to a second and then answers "History is changing. Try again." A file in the trash has no versions until it is restored; a file gone from its folder has them. All of a file's versions are listed, also one whose bytes a file in the trash holds. The answer says nothing of the search or the graph: per version they are not known here. The protected profile's tool of the same name keeps its own answer, with both.
+
+`read_file` with `version`, a number from this list, gives that version's bytes under the same rules and the same limit of 10 MB; the JSON item then carries `versionNumber`. A number the file does not have is refused in words. The field is listed only where `file_versions` is. An earlier version's note is read with `read_note` and its `contentId`.
 
 ## Workspace health
 
@@ -405,7 +412,7 @@ The tool hints say which tools only read, which only add, and which change nothi
 - The server's copy can be a moment behind a browser, so a rule checked over MCP can pass while a browser makes a conflicting change. The merge then applies both (see "What a merge can break" in [events.md](events.md)).
 - There are no tools yet to reorder values or properties, to move a type under another type, to add or remove one of several types on an object, or to find objects by words in their names (MAR-99).
 - Duplicate names get no warning yet (MAR-115).
-- `read_file` reads only a file's current version. An earlier version's bytes are in the blob store, but no tool lists a file's versions or reads one of them yet (MAR-164 shows them on the file's page). `read_note` by content ID does give an earlier version's note.
+- Every look at a version reads its whole original to check it: 0.16 s for 300 MB. The search for a file's events passes over the whole table of events: 0.1 s at 200,000 events.
 - The pipeline's notes are outside the Lake: another device sees them only through the server. `search` finds them by words and meaning, but only what the search module has indexed: the answer's `index.complete` says whether it caught up. It finds nothing in the Lake's own texts, names or properties (MAR-99).
 - Every page of `read_note` reads the whole note from the pipeline, so a long note costs one read per page; nothing is cached.
 - No tool gives the pipeline's change feed (above).

@@ -65,6 +65,14 @@ export const appliedHead = Effect.gen(function*() {
   return state.upstreamHead.global
 })
 
+// The store's own last event, by its global sequence number, pushed to the history or not yet: a reader of the history
+// notes it once and waits until the history holds that much. Nothing when the store has no session.
+export const localHead = Effect.gen(function*() {
+  const session = yield* Effect.serviceOption(Store)
+  return Effect.sync((): number | undefined =>
+    Option.isNone(session) ? undefined : EventSequenceNumber.Client.fromString(session.value.syncStatus().localHead).global)
+})
+
 // A version decision needs the session, its leader and durable sync to agree.
 // A disk acknowledgment alone does not prove that the push has arrived.
 export const historyPosition = Effect.gen(function*() {

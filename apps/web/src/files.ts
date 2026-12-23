@@ -2,7 +2,7 @@
 // bytes to download and to show (src/fileRows.tsx), and how a file is uploaded
 // (src/uploadFile.tsx).
 import { lastName } from "@knowledge-os/lake/File"
-import { Predicate } from "effect"
+import { Predicate, Schema } from "effect"
 import { api } from "./workspace.ts"
 
 const units = ["kilobyte", "megabyte", "gigabyte", "terabyte"] as const
@@ -52,19 +52,40 @@ export const downloadName = (path: string | null, objectName: string): string =>
 
 const notSent = "The file didn't reach the server. Check that the server is running and the file is still where you picked it."
 
+// What the server answers when an upload may repeat a file it has (apps/server/src/Upload.ts): up to five files,
+// those with the same bytes first, and how many more there are.
+export const Repeat = Schema.Struct({
+  code: Schema.Literal("choice_required"),
+  expectedContentId: Schema.String,
+  more: Schema.Int,
+  candidates: Schema.Array(Schema.Struct({
+    id: Schema.String, name: Schema.String, path: Schema.NullOr(Schema.String), gone: Schema.Boolean, trashed: Schema.Boolean,
+    contentId: Schema.String, size: Schema.Int, modifiedAt: Schema.String, sameContent: Schema.Boolean, earlierMatch: Schema.Boolean
+  }))
+})
+export type Repeat = typeof Repeat.Type
+
 // Sends one file of this device to the server, which keeps its bytes and records it as a file of
 // the Lake (apps/server/src/Upload.ts). Answers with the new file's ID once the server has
 // recorded it; the file itself comes to this device by sync, as every change made on the server
-// does. The browser reads the file from the disk as it sends it, with its name and its
-// modification time. A failure is an error with its reason in words for the person.
-export const uploadFile = async (file: File): Promise<string> => {
-  const asked = new URLSearchParams({ name: file.name, modified: String(file.lastModified) })
+// does. Where the server holds the same bytes, or a file first uploaded under this name, it records
+// nothing and answers with the question instead; the person's choice goes back as `confirmed`
+// (`action`, `expectedContentId`, and for a new version `fileId` and `baseContentId`). The browser
+// reads the file from the disk as it sends it, with its name and its modification time. A failure
+// is an error with its reason in words for the person.
+export const uploadFile = async (file: File, confirmed: Readonly<Record<string, string>> = {}): Promise<{ readonly id: string } | { readonly repeat: Repeat }> => {
+  const asked = new URLSearchParams({ name: file.name, modified: String(file.lastModified), ...confirmed })
   const response = await fetch(api(`/files?${asked}`), { method: "POST", body: file }).catch(() => {
     throw new Error(notSent)
   })
   const answer: unknown = await response.json().catch(() => undefined)
-  if (response.ok && Predicate.hasProperty(answer, "id") && Predicate.isString(answer.id)) return answer.id
-  throw new Error(Predicate.hasProperty(answer, "message") && Predicate.isString(answer.message) ? answer.message : notSent)
+  if (response.ok && Predicate.hasProperty(answer, "id") && Predicate.isString(answer.id)) return { id: answer.id }
+  if (response.status === 409 && Schema.is(Repeat)(answer)) return { repeat: answer }
+  // A refusal of the server is retried by the person where the server says it is only busy (5xx).
+  throw Object.assign(
+    new Error(Predicate.hasProperty(answer, "message") && Predicate.isString(answer.message) ? answer.message : notSent),
+    { status: response.status }
+  )
 }
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })

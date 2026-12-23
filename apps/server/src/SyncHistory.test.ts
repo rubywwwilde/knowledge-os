@@ -58,6 +58,31 @@ describe("Sync history", () => {
       yield* history.append("other", events(1, 1))
     })))
 
+  it.effect("reads one object's own events in one step, and names the files that ever had a content", () =>
+    inMemory(Effect.gen(function*() {
+      const history = yield* SyncHistory
+      const a = "sha256:" + "a".repeat(64), b = "sha256:" + "b".repeat(64)
+      const make = (seqNum: number, name: string, args: object): LiveStoreEvent.Global.Encoded => ({
+        ...event(seqNum, name), args
+      })
+      yield* history.append("store", [
+        make(1, "v1.ObjectCreated", { id: "one", name: "one.txt" }),
+        make(2, "v1.FileVersionStarted", { id: "one", contentId: a }),
+        make(3, "v1.ObjectCreated", { id: "two", name: "two.txt" }),
+        make(4, "v1.FileVersionStarted", { id: "two", contentId: b }),
+        make(5, "v1.FileVersionStarted", { id: "one", contentId: b }),
+        make(6, "v1.ObjectRenamed", { id: "one", name: "renamed.txt" })
+      ])
+      yield* history.append("other", [make(1, "v1.FileVersionStarted", { id: "one", contentId: a })])
+      assert.deepStrictEqual(seqNums(yield* history.about("store", "one")), [1, 2, 5, 6])
+      assert.deepStrictEqual(seqNums(yield* history.about("store", "two")), [3, 4])
+      assert.deepStrictEqual(yield* history.about("store", "none"), [])
+      // A content a file held before and one it holds now; another store's history is not read.
+      assert.deepStrictEqual([...(yield* history.holding("store", a))], ["one"])
+      assert.deepStrictEqual([...(yield* history.holding("store", b))].sort(), ["one", "two"])
+      assert.deepStrictEqual([...(yield* history.holding("store", "sha256:" + "c".repeat(64)))], [])
+    })))
+
   it.effect("reads the events after a cursor in pages and says how many follow", () =>
     inMemory(Effect.gen(function*() {
       const history = yield* SyncHistory

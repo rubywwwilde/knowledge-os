@@ -124,6 +124,10 @@ export class SyncHistory extends Context.Service<SyncHistory, {
     after: number,
     limit: number
   ) => Effect.Effect<{ readonly events: ReadonlyArray<Received>; readonly remaining: number }>
+  // Every event whose payload names the object `id`, in order: one file's own history, read in one step.
+  readonly about: (storeId: string, id: string) => Effect.Effect<ReadonlyArray<Received>>
+  // The IDs of the files that have had the content as a version, now or before.
+  readonly holding: (storeId: string, contentId: string) => Effect.Effect<ReadonlyArray<string>>
   // The events appended to the store from now on, a batch at a time. The
   // subscription starts at once, so reading after it misses nothing.
   readonly subscribe: (storeId: string) => Effect.Effect<Stream.Stream<ReadonlyArray<Received>>, never, Scope.Scope>
@@ -211,6 +215,27 @@ export class SyncHistory extends Context.Service<SyncHistory, {
         return { events: rows.map(fromRow), remaining: (counted[0]?.count ?? 0) - rows.length }
       }, Effect.orDie)
 
+      const aboutRows = SqlSchema.findAll({
+        Request: Schema.Struct({ storeId: Schema.String, id: Schema.String }),
+        Result: EventRow,
+        execute: ({ id, storeId }) =>
+          sql`
+            SELECT seq_num, parent_seq_num, name, args, client_id, session_id, received_at FROM events
+            WHERE store_id = ${storeId} AND json_extract(args, '$.id') = ${id} ORDER BY seq_num
+          `
+      })
+      const about = Effect.fn("SyncHistory.about")(function*(storeId: string, id: string) {
+        return (yield* aboutRows({ storeId, id })).map(fromRow)
+      }, Effect.orDie)
+
+      const holding = Effect.fn("SyncHistory.holding")(function*(storeId: string, contentId: string) {
+        const rows = yield* sql<{ id: string }>`
+          SELECT DISTINCT json_extract(args, '$.id') AS id FROM events
+          WHERE store_id = ${storeId} AND name = 'v1.FileVersionStarted' AND json_extract(args, '$.contentId') = ${contentId}
+        `
+        return rows.map((row) => row.id)
+      }, Effect.orDie)
+
       const subscribe = Effect.fn("SyncHistory.subscribe")(function*(storeId: string) {
         const subscription = yield* PubSub.subscribe(appended)
         return Stream.fromSubscription(subscription).pipe(
@@ -250,6 +275,8 @@ export class SyncHistory extends Context.Service<SyncHistory, {
         rotatedFrom: (storeId) => Option.fromNullishOr(rotated.get(storeId)),
         append,
         read,
+        about,
+        holding,
         subscribe,
         pull
       })

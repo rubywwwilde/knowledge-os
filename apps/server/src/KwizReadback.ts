@@ -23,6 +23,11 @@ const VersionAnswer = Schema.Struct({
     index: Stage, graph: Stage, epoch: Schema.NullOr(Schema.Int), noteContentId: Schema.NullOr(Schema.String)
   })
 })
+// The ordinary install: per version the app does not know whether the words or the graph took it, so it says nothing.
+const { index: _index, graph: _graph, ...ordinaryFields } = VersionAnswer.fields.selected.fields
+const OrdinaryAnswer = Schema.Struct({
+  operationId: Schema.String, ...FileHistory.fields, selected: Schema.Struct(ordinaryFields)
+})
 export class MissingVersion extends Schema.TaggedError<MissingVersion>()("MissingVersion", {
   message: Schema.String, operationId: Schema.String
 }) {}
@@ -38,15 +43,15 @@ export const refusedVersion = (operationId: string, channel: string, reason: str
 
 const makeReadback = Effect.gen(function*() {
   const workspace = yield* CurrentWorkspace
-  if (!workspace.checkInput) return
+  const ordinary = !workspace.checkInput
   const store = yield* LakeStore
   const catalog = yield* makeCatalog
   const view = yield* PipelineView
   const blobs = yield* BlobStore
-  const words = !!workspace.checkInput.worker && workspace.env.KWIZ_READBACK === "words"
+  const words = !!workspace.checkInput?.worker && workspace.env.KWIZ_READBACK === "words"
   const versions = Effect.fnUntraced(function*(
     input: typeof VersionInput.Type, operationId: string, channel: "http" | "mcp"
-  ): Effect.fn.Return<typeof VersionAnswer.Type, MissingVersion> {
+  ): Effect.fn.Return<typeof VersionAnswer.Type | typeof OrdinaryAnswer.Type, MissingVersion> {
     const stale = () => refusedVersion(operationId, channel, "stale")
     const snapshot = yield* catalog(input.fileId).pipe(Effect.mapError(stale))
     const file = snapshot.files.get(input.fileId)
@@ -66,6 +71,17 @@ const makeReadback = Effect.gen(function*() {
     const description = row ? stage(row.describe) : unavailable
     const graph = { state: "off", reason: "extraction_disabled" }
     let index: typeof Stage.Type = { state: "off", reason: "words_disabled" }
+    if (ordinary) {
+      yield* snapshot.check.pipe(Effect.mapError(stale))
+      pipelineTrace("Kwiz", "KWIZ_FILE_VERSIONS", {
+        operation_id: operationId, channel, file_id: /^[a-f0-9-]{36}$/.test(file.fileId) ? file.fileId : undefined,
+        version: v.version, digest, original_operation_id: original.op, original: original.state,
+        conversion: conversion.state, description: description.state,
+        epoch: row?.epoch, note_digest: row?.note?.sha256, outcome: "read", reason: original.reason ?? "verified"
+      })
+      return { operationId, ...file, selected: { ...v, saved: true, original: stage(original),
+        conversion, description, epoch: row?.epoch ?? null, noteContentId: row?.note ? "sha256:" + row.note.sha256 : null } }
+    }
     if (words) {
       const build = yield* buildWords(catalog, view, operationId, channel)
       const member = build.entries.find(e => e.contentId === v.contentId && e.epoch === row?.epoch && e.sha256 === row.note?.sha256)
@@ -85,24 +101,37 @@ const makeReadback = Effect.gen(function*() {
       conversion, description, index, graph, epoch: row?.epoch ?? null,
       noteContentId: row?.note ? "sha256:" + row.note.sha256 : null } }
   })
-  return { versions, words, catalog, view, trashed: (id: string) => contentInTrash(store, id) }
+  // Only the protected profile refuses the bytes of a content in the trash; the ordinary install serves them as before.
+  return { ordinary, versions, words, catalog, view, trashed: (id: string) => !ordinary && contentInTrash(store, id) }
 })
 
-export const Readback = Context.Reference<Effect.Success<typeof makeReadback>>("knowledge-os/server/Readback", { defaultValue: () => undefined })
+export const Readback = Context.Reference<Effect.Success<typeof makeReadback> | undefined>("knowledge-os/server/Readback", { defaultValue: () => undefined })
 export const ReadbackLive = Layer.effect(Readback, makeReadback)
 
+const annotations = Context.make(Tool.Strict, true).pipe(
+  Context.add(Tool.OpenWorld, false), Context.add(Tool.Readonly, true),
+  Context.add(Tool.Destructive, false), Context.add(Tool.Idempotent, true)
+)
 const tools = Toolkit.make(Tool.make("file_versions", {
   description: "Read the saved versions of a file, in sync order. Select by version number (default current). Verify the original and inspect its processing stages.",
   parameters: VersionInput, success: VersionAnswer, failure: MissingVersion
-}).annotateMerge(Context.make(Tool.Strict, true).pipe(
-  Context.add(Tool.OpenWorld, false), Context.add(Tool.Readonly, true),
-  Context.add(Tool.Destructive, false), Context.add(Tool.Idempotent, true)
-)))
+}).annotateMerge(annotations))
+const ordinaryTools = Toolkit.make(Tool.make("file_versions", {
+  description: "Read the saved versions of a file, in the order they were recorded. Select by version number (default current). " +
+    "Verify the original and inspect its conversion and description. An earlier original is read with read_file and its version number.",
+  parameters: VersionInput, success: OrdinaryAnswer, failure: MissingVersion
+}).annotateMerge(annotations))
 
 export const VersionTool = Layer.unwrap(Effect.gen(function*() {
   const readback = yield* Readback
   if (!readback) return Layer.empty
+  const via = (input: typeof VersionInput.Type) => readback.versions(input, randomUUID(), "mcp")
+  if (readback.ordinary) {
+    return McpServer.toolkit(ordinaryTools).pipe(Layer.provide(ordinaryTools.toLayer(Effect.succeed(ordinaryTools.of({
+      file_versions: input => via(input) as Effect.Effect<typeof OrdinaryAnswer.Type, MissingVersion>
+    })))))
+  }
   return McpServer.toolkit(tools).pipe(Layer.provide(tools.toLayer(Effect.succeed(tools.of({
-    file_versions: input => readback.versions(input, randomUUID(), "mcp")
+    file_versions: input => via(input) as Effect.Effect<typeof VersionAnswer.Type, MissingVersion>
   })))))
 }))

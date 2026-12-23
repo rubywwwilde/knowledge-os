@@ -10,7 +10,7 @@ import { makeNamesOf } from "./FileNames.ts"
 import * as DataDir from "./DataDir.ts"
 import { classOfCause, PassCounters, PipelineHandoff, PipelineReoffer, registrationFor, type PassCountersState } from "./FolderWatch.ts"
 import { reader as uploadHistory } from "./UploadHistory.ts"
-import { protectedUploadNames, makeUploadHandoff, makeUploadNames, fileName as uploadNamesFile, UploadHandoff, uploadRegistrations } from "./UploadNames.ts"
+import { protectedUploadNames, makeUploadHandoff, makeUploadNames, fileName as uploadNamesFile, UploadedAs, UploadHandoff, uploadRegistrations } from "./UploadNames.ts"
 import type { ConfigRefusal, ExtractGraphJob, ModelsCheck } from "./ModelConfigCheck.ts"
 import { retrySettingsFrom } from "./FailureClasses.ts"
 import { recordDiagnostic, releaseCommit } from "./OperationsDiagnostics.ts"
@@ -309,7 +309,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
     ))
   return Context.make(PipelineHandoff, handoff).pipe(
     Context.add(PipelineReoffer, reofferFolder),
-    Context.add(UploadHandoff, uploadHandoff), Context.add(PassCounters, counters), Context.add(PipelineView, PipelineView.of(view.service)),
+    Context.add(UploadHandoff, uploadHandoff), Context.add(UploadedAs, names.nameFor), Context.add(PassCounters, counters), Context.add(PipelineView, PipelineView.of(view.service)),
     Context.add(GraphJobCheck, GraphJobCheck.of({ latest: Effect.sync(() => graphCheck) })),
     Context.add(ModelsPageCheck, ModelsPageCheck.of({ latest: Effect.sync(() => modelsPage), hostHealth: queue.hostHealth, hostError: queue.hostError, workerHealth: queue.workerHealth }))
   )

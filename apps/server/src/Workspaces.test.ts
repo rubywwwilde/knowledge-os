@@ -603,9 +603,9 @@ describe("addresses and the creation route", () => {
     const listed = await send(port, "GET", "/workspaces")
     assert.deepStrictEqual(listed.json, {
       workspaces: [
-        { id: "default", name: "Knowledge OS", default: true, address: "/", mcp: "/mcp" },
-        { id: "a", name: "Research", default: false, address: "/w/a/", mcp: "/w/a/mcp" },
-        { id: generated.json.id, name: "Second", default: false, address: `/w/${generated.json.id}/`, mcp: `/w/${generated.json.id}/mcp` }
+        { id: "default", name: "Knowledge OS", default: true, address: "/", fileVersions: true, mcp: "/mcp" },
+        { id: "a", name: "Research", default: false, address: "/w/a/", fileVersions: true, mcp: "/w/a/mcp" },
+        { id: generated.json.id, name: "Second", default: false, address: `/w/${generated.json.id}/`, fileVersions: true, mcp: `/w/${generated.json.id}/mcp` }
       ]
     })
     const registry = JSON.parse(readFileSync(join(root, "workspaces.json"), "utf8"))
@@ -897,7 +897,14 @@ const mcpAt = async (port: number, path: string) => {
     return answer.result.structuredContent
   }
   const names = async () => decodeListed(await call("list_objects", {})).objects.map((object) => object.name)
-  return { call, names }
+  // A call as it came, for the tools whose answer is not structured, and for a refusal.
+  const raw = async (name: string, args: object) =>
+    ((await (await post({ id: next++, method: "tools/call", params: { name, arguments: args } })).json()) as {
+      result?: { isError: boolean; structuredContent?: any; content: Array<{ text?: string }> }; error?: { message: string }
+    })
+  const tools = async () =>
+    ((await (await post({ id: next++, method: "tools/list", params: {} })).json()) as { result: { tools: Array<{ name: string; inputSchema: any }> } }).result.tools
+  return { call, names, raw, tools }
 }
 
 const until = async (condition: () => Promise<boolean>, what: string, ms = 20_000) => {
@@ -1033,5 +1040,120 @@ describe("one server with the default and two workspaces", () => {
     const outside = mkdtempSync(join(tmpdir(), "workspace-b-folder-"))
     roots.push(outside)
     assert.strictEqual((await add("/w/b", outside)).status, 200)
+  })
+})
+
+describe("the history of a file in an ordinary workspace", () => {
+  it("lists the versions over HTTP and MCP and opens an earlier original, in every workspace", async () => {
+    const root = freshRoot()
+    const graph = freshRoot()
+    const { port } = await serveOn("app", root, { GRAPH_DATA_DIR: graph })
+    assert.strictEqual((await create(port, { name: "A", id: "a" })).status, 201)
+    assert.strictEqual((await create(port, { name: "B", id: "b" })).status, 201)
+    const listed = (await send(port, "GET", "/workspaces")).json.workspaces as Array<{ fileVersions?: boolean }>
+    assert.deepStrictEqual(listed.map((w) => w.fileVersions), [true, true, true])
+
+    const folder = mkdtempSync(join(tmpdir(), "history-folder-"))
+    roots.push(folder)
+    const added = await send(port, "POST", "/w/a/folders", {
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ path: folder })
+    })
+    assert.strictEqual(added.status, 200, added.text)
+    const agent = await mcpAt(port, "/w/a/mcp")
+    const other = await mcpAt(port, "/w/b/mcp")
+    const tools = await agent.tools()
+    assert.include(tools.map((tool) => tool.name), "file_versions")
+    assert.lengthOf(tools, 41)
+    // The ordinary install offers the field; the schema of file_versions is the ordinary one.
+    assert.property(tools.find((tool) => tool.name === "read_file")!.inputSchema.properties, "version")
+    const shape = tools.find((tool) => tool.name === "file_versions")!
+    assert.notInclude(JSON.stringify(shape), '"index"')
+    assert.notInclude(JSON.stringify(shape), '"graph"')
+
+    writeFileSync(join(folder, "notes.txt"), "the first text")
+    await until(async () => (await agent.names()).includes("notes.txt"), "the file in the folder")
+    const id = decodeListed(await agent.call("list_objects", {})).objects.find((object) => object.name === "notes.txt")!.id
+    const contentOf = async () =>
+      ((await agent.call("get_object", { id })) as { object: { file: { version: { contentId: string } } } }).object.file.version.contentId
+    const first = await contentOf()
+    writeFileSync(join(folder, "notes.txt"), "the second, longer text")
+    await until(async () => (await contentOf()) !== first, "the changed bytes")
+
+    const http = await send(port, "POST", "/w/a/files/versions", {
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ fileId: id })
+    })
+    assert.strictEqual(http.status, 200, http.text)
+    assert.deepStrictEqual(http.json.history.map((v: { contentId: string }) => v.contentId), [first, await contentOf()])
+    assert.strictEqual(http.json.current.version, http.json.history[1].version)
+    assert.deepStrictEqual(Object.keys(http.json.selected).filter((key) => key === "index" || key === "graph"), [])
+    const viaMcp = (await agent.call("file_versions", { fileId: id })) as typeof http.json
+    assert.deepStrictEqual(viaMcp.history, http.json.history)
+    assert.deepStrictEqual(viaMcp.current, http.json.current)
+
+    // The earlier original, by number: by the tool and by the page's address, with the digest of the first file.
+    const number = http.json.history[0].version as number
+    const earlier = await agent.raw("read_file", { id, version: number })
+    assert.notOk(earlier.result!.isError, earlier.result!.content[0]?.text)
+    assert.strictEqual(earlier.result!.content[1]!.text, "the first text")
+    assert.strictEqual(JSON.parse(earlier.result!.content[0]!.text!).version.contentId, first)
+    const current = await agent.raw("read_file", { id })
+    assert.strictEqual(current.result!.content[1]!.text, "the second, longer text")
+    assert.strictEqual((await send(port, "GET", `/w/a/content/${encodeURIComponent(first)}`)).text, "the first text")
+    const unknown = await agent.raw("read_file", { id, version: number + 1000 })
+    assert.isTrue(unknown.result!.isError)
+    assert.include(unknown.result!.content[0]!.text, `has no version ${number + 1000}`)
+    // The other workspace has no such file, and says the same of its history.
+    const foreign = await send(port, "POST", "/w/b/files/versions", {
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ fileId: id })
+    })
+    assert.strictEqual(foreign.status, 404)
+    assert.isTrue((await other.raw("read_file", { id, version: number })).result!.isError)
+
+    // New files keep arriving: asking about a file at rest is never refused for it.
+    let arriving = true
+    const arrivals = (async () => {
+      for (let n = 0; n < 60 && arriving; n += 6) {
+        await Promise.all(Array.from({ length: 6 }, (_, k) => send(port, "POST", `/w/a/files?name=arrival-${n + k}.txt`, { body: `arrival ${n + k}` })))
+      }
+    })()
+    let asked = 0
+    while (asked < 20) {
+      const answer = await send(port, "POST", "/w/a/files/versions", {
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ fileId: id })
+      })
+      assert.strictEqual(answer.status, 200, answer.text)
+      assert.deepStrictEqual(answer.json.history, http.json.history)
+      asked++
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    arriving = false
+    await arrivals
+
+    // A file gone from its folder keeps its list; one in the trash has none until it is restored.
+    rmSync(join(folder, "notes.txt"))
+    await until(async () => ((await agent.call("get_object", { id })) as { object: { file: { gone: boolean } } }).object.file.gone, "the file gone")
+    const gone = await send(port, "POST", "/w/a/files/versions", {
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ fileId: id })
+    })
+    assert.strictEqual(gone.status, 200, gone.text)
+    assert.lengthOf(gone.json.history, 2)
+    await agent.call("trash", { id })
+    const trashed = await send(port, "POST", "/w/a/files/versions", {
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ fileId: id })
+    })
+    assert.strictEqual(trashed.status, 404)
+    await agent.call("restore", { id })
+    assert.strictEqual((await send(port, "POST", "/w/a/files/versions", {
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ fileId: id })
+    })).status, 200)
+
+    // An earlier original that the server no longer has is said to be that version's, not the current one's.
+    const lost = readdirSync(join(root, "workspaces", "a", "blobs"), { recursive: true }).find((entry) => String(entry).endsWith(first.slice(7)))
+    assert.isDefined(lost)
+    rmSync(join(root, "workspaces", "a", "blobs", String(lost)))
+    const missing = await agent.raw("read_file", { id, version: number })
+    assert.isTrue(missing.result!.isError)
+    assert.include(missing.result!.content[0]!.text, "this version of notes.txt")
+    assert.notInclude(missing.result!.content[0]!.text, "current version")
   })
 })

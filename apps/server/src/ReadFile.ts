@@ -20,12 +20,14 @@
 // every MCP tool (LocalOnly.ts).
 import { contentHash } from "@knowledge-os/lake/File"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
+import * as MediaType from "@knowledge-os/lake/MediaType"
 import { shown } from "@knowledge-os/lake/MediaType"
 import { Reads } from "@knowledge-os/lake/queries"
 import { Context, Effect, Layer, Result, Schema, Semaphore } from "effect"
 import { McpSchema, McpServer } from "effect/ai"
 import { BlobStore } from "./BlobStore.ts"
 import { fileInTrash, fileTrashed } from "./FileTrash.ts"
+import { Readback } from "./KwizReadback.ts"
 import { beginRead } from "./OriginalRead.ts"
 
 // The most read_file gives in one answer, in bytes. The bytes travel as base64 in JSON, a third
@@ -46,6 +48,14 @@ const atOnce = 2
 
 const Parameters = Schema.Struct({
   id: Schema.String.annotate({ description: "The file's ID, from list_objects or get_object." })
+})
+
+// On the ordinary install an earlier version is read by its number in file_versions.
+const WithVersion = Schema.Struct({
+  ...Parameters.fields,
+  version: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0)).annotate({
+    description: "An earlier version's number, from file_versions. Left out: the current version."
+  }))
 })
 
 const description = "Read the bytes of a file's current version: a text as text, a PNG, JPEG, GIF or WebP " +
@@ -73,8 +83,10 @@ export const ReadFileTool = Layer.effectDiscard(Effect.gen(function*() {
   const lake = yield* Effect.context<LakeStore>()
   const store = yield* LakeStore
   const reading = Semaphore.makeUnsafe(atOnce)
+  const readback = yield* Readback
+  const parameters = readback?.ordinary ? WithVersion : Parameters
 
-  const read = Effect.fnUntraced(function*(id: string) {
+  const read = Effect.fnUntraced(function*(id: string, asked?: number) {
     const op = yield* beginRead("mcp")
     const refuse = (reason: string, message: string) => {
       op.state.result = "error"
@@ -84,12 +96,22 @@ export const ReadFileTool = Layer.effectDiscard(Effect.gen(function*() {
     op.step("lookup")
     const found = yield* Reads.file(id).pipe(Effect.provideContext(lake), Effect.result)
     if (Result.isFailure(found)) return refuse(found.failure._tag, found.failure.message)
-    const { facts, object, version } = found.success
+    const { object } = found.success
+    let { facts, version } = found.success
     op.fields.file_id = object.id
     op.fields.digest = contentHash(version.contentId)
     const name = object.name === "" ? id : object.name
     if (fileInTrash(store, id)) {
       return refuse(fileTrashed, `${name} is in the trash, so its bytes are not given. Use restore to bring it back.`)
+    }
+    if (asked !== undefined && readback) {
+      const snapshot = yield* readback.catalog(id).pipe(Effect.result)
+      if (Result.isFailure(snapshot)) return refuse("HISTORY_CHANGING", "History is changing. Try again.")
+      const row = snapshot.success.files.get(id)?.history.find((v) => v.version === asked)
+      if (!row) return refuse("NO_SUCH_VERSION", `${name} has no version ${asked}. file_versions lists the numbers.`)
+      version = { contentId: row.contentId, size: row.size, modifiedAt: row.modifiedAt }
+      facts = { ...facts, path: row.path, mediaType: row.path === null ? MediaType.unknown : MediaType.of(row.path) }
+      op.fields.digest = contentHash(version.contentId)
     }
     if (version.size > largest) {
       return refuse(
@@ -101,7 +123,7 @@ export const ReadFileTool = Layer.effectDiscard(Effect.gen(function*() {
     const result = yield* reading.withPermit(Effect.scoped(blobs.open(version.contentId, op, largest))).pipe(Effect.result)
     if (Result.isFailure(result) || !result.success.bytes) {
       return refuse(Result.isFailure(result) ? result.failure.code ?? "UNAVAILABLE" : "UNAVAILABLE",
-        `The server has no bytes for ${name}'s current version, ${version.contentId}.`)
+        `The server has no bytes for ${asked === undefined ? `${name}'s current version` : `this version of ${name}`}, ${version.contentId}.`)
     }
     const bytes = result.success.bytes
     op.step("delivery")
@@ -112,7 +134,8 @@ export const ReadFileTool = Layer.effectDiscard(Effect.gen(function*() {
       path: facts.path,
       gone: facts.gone,
       mediaType: facts.mediaType,
-      version
+      version,
+      ...(asked === undefined ? {} : { versionNumber: asked })
     }
     const text = shown(facts.mediaType) === "text" ? utf8(bytes) : undefined
     const content: McpSchema.CallToolResult["content"][number] = text !== undefined
@@ -124,23 +147,25 @@ export const ReadFileTool = Layer.effectDiscard(Effect.gen(function*() {
         resource: { uri: `knowledge-os://content/${version.contentId}`, mimeType: facts.mediaType, blob: bytes }
       }
     op.state.result = "success"
-    op.log("MCP_FILE_VERIFIED", { size: bytes.length })
+    op.log("MCP_FILE_VERIFIED", asked === undefined ? { size: bytes.length } : { size: bytes.length, version: asked })
     return new McpSchema.CallToolResult({ content: [{ type: "text", text: JSON.stringify(file) }, content] })
   }, Effect.scoped)
 
   yield* server.addTool({
     tool: new McpSchema.Tool({
       name: "read_file",
-      description,
-      inputSchema: Schema.toJsonSchemaDocument(Parameters, { onExcessProperty: "error" }).schema as McpSchema.ToolJson,
+      description: readback?.ordinary
+        ? description + " Give `version`, a number from file_versions, to read an earlier version of the file instead."
+        : description,
+      inputSchema: Schema.toJsonSchemaDocument(parameters, { onExcessProperty: "error" }).schema as McpSchema.ToolJson,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     }),
     annotations: Context.empty(),
     // Strict as the other tools are: an unknown field is a malformed call, not a setting ignored.
     handle: (payload) =>
-      Schema.decodeUnknownEffect(Parameters)(payload ?? {}, { onExcessProperty: "error", errors: "all" }).pipe(
+      Schema.decodeUnknownEffect(parameters)(payload ?? {}, { onExcessProperty: "error", errors: "all" }).pipe(
         Effect.mapError((error) => new McpSchema.InvalidParams({ message: error.message })),
-        Effect.flatMap(({ id }) => read(id))
+        Effect.flatMap((input) => read(input.id, (input as { readonly version?: number }).version))
       )
   })
 })).pipe(Layer.provide(McpServer.McpServer.layer))

@@ -1,5 +1,9 @@
 # Local file history and word search
 
+Every workspace has History, also on the ordinary install; there the answer leaves out `index` and `graph`
+and the history of a file is read from that file's own events, so work on other files does not refuse it. In
+`read_file` the optional `version` opens an earlier original (ordinary install only).
+
 Open a file and expand **History**. The version number is a sync event
 sequence in this workspace. It may skip numbers. Current means the version
 chosen by the Lake clock. An older and newer version can share bytes.
@@ -11,7 +15,7 @@ On a bound profile, POST JSON to `/files/versions` or discover
 version or include the positive integer `version` from `history`.
 Read `current` for today's name and placement. Download the selected
 original with `GET /content/<selected.contentId>` when verified. The
-`read_file` tool keeps reading only the current version. If refused, check
+`read_file` tool of this profile keeps reading only the current version. If refused, check
 the file identity, trash and sync then try again. Look up the operation
 ID in `KWIZ_FILE_VERSIONS` and the original operation in `BLOB_VERIFIED`.
 
