@@ -314,7 +314,7 @@ export const isBusy = (reason: string): boolean => reason === "graph_busy" || re
 
 /** Why the inbox can't be read, in words; the graph's own reasons are the Update graph panel's. */
 const unavailable: Readonly<Record<string, string>> = {
-  graph_not_set_up: "The graph isn't set up for this server yet. Update the graph once from the Library, and the inbox will show what it proposes.",
+  graph_not_set_up: "The graph isn't set up for this workspace. Set it up with the four commands of the install guide, \"First start\", step 2; the files already here stay as they are, and the inbox will show what the graph proposes.",
   module_missing: "The graph module isn't installed with this server.",
   graph_data_dir_not_absolute: "The graph folder's setting must be a full path.",
   graph_timeout: graphDidNotAnswer,

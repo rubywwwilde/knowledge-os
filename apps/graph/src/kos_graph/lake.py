@@ -20,7 +20,7 @@ from kos_graph.errors import (LakeAddressRefused, LakeError, LakeProtocolError, 
 
 PROTOCOL = "2025-06-18"
 DEADLINE = 30.0
-READ_TOOLS = ("get_object", "list_objects", "list_types", "get_properties", "processing", "read_note")
+READ_TOOLS = ("get_object", "list_objects", "list_types", "get_properties", "processing", "read_note", "inbox_list")
 _GUARD_TOKEN = object()
 
 
@@ -165,6 +165,10 @@ class LakeClient:
 
     def list_types(self) -> list[dict]:
         return self._read("list_types")["types"]
+
+    def inbox_list(self) -> dict:
+        """The app's answer to the owner's inbox listing: here only to learn whether the server's own graph folder is set up."""
+        return self._read("inbox_list")
 
     def get_properties(self, type_id: str) -> list[dict]:
         return self._read("get_properties", typeId=type_id)["properties"]

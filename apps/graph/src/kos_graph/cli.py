@@ -15,7 +15,7 @@ from kos_graph.claims import read_batches
 from kos_graph.dates import parse_iso
 from kos_graph.errors import (GraphError, InboxRefused, InputRefused, LakeAddressRefused, LakeError, StoreRefused, TestLakeRefused,
                               UsageError)
-from kos_graph.guard import connect_test_lake, mark_test_lake, open_test_lake
+from kos_graph.guard import check_workspace, connect_test_lake, mark_test_lake, mark_with_files, open_test_lake
 from kos_graph.lake import LakeClient
 from kos_graph.store import Store
 
@@ -53,6 +53,7 @@ def _parser() -> argparse.ArgumentParser:
     mark = lsub.add_parser("mark-test")
     common(mark, test_lake=False)
     mark.add_argument("--new-empty-lake", action="store_true")
+    mark.add_argument("--with-files", action="store_true")
     check = lsub.add_parser("check")
     common(check)
     schema = top.add_parser("schema")
@@ -175,8 +176,10 @@ class Run:
             return inbox_commands.execute(self, cmd)
         if cmd == "lake check":
             return self.lake_check()
-        if cmd == "lake mark-test" and not a.new_empty_lake:
-            raise UsageError("new_empty_lake_missing")  # before anything, the store included, is created
+        if cmd == "lake mark-test" and a.new_empty_lake == a.with_files:
+            raise UsageError("mark_option_twice" if a.with_files else "new_empty_lake_missing")  # before anything, the store included, is created
+        if cmd == "lake mark-test" and a.with_files:
+            check_workspace(a.url, a.data)
         self.store = Store.open(a.data)
         if cmd == "lake mark-test":
             self.store.start_run(self.run_id, cmd)
@@ -185,8 +188,11 @@ class Run:
             except LakeAddressRefused:
                 log.event(9, "guard", "TEST_LAKE_REFUSED", reason="not_loopback")
                 raise TestLakeRefused("not_loopback") from None
-            marker = mark_test_lake(self.client, self.store)
-            self.result = {"marker": marker}
+            if a.with_files:
+                marker, how = mark_with_files(self.client, self.store)
+                self.result = {"marker": marker, "mark": how}
+            else:
+                self.result = {"marker": mark_test_lake(self.client, self.store)}
             return 0
         composed = registry_mod.compose_for_store(self.store, a.registry, a.registry_none, writing=True)
         reg = composed.registry
@@ -353,6 +359,7 @@ def main(argv=None, transport=None) -> int:
             outcome, code, reason = "refused", 6, e.reason
         except (TestLakeRefused, StoreRefused) as e:
             outcome, code, reason = "refused", e.exit_code, e.reason
+            refused_fields = {k: v for k, v in e.fields.items() if k in ("message", "mark_type", "mark_object")}
         except GraphError as e:
             code, reason = e.exit_code, e.reason
             if isinstance(e, InboxRefused):          # the refusal's line names the entry, and the one that uses it (SPEC-074)

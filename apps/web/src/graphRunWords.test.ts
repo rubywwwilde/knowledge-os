@@ -27,6 +27,16 @@ describe("the words of the graph run", () => {
     assert.strictEqual(outcomeWords("another_outcome"), "another_outcome")
   })
 
+  it("sends the set-up states to the same step of the guide, with no word of a test Lake", () => {
+    for (const code of ["graph_not_set_up", "no_marker", "store_not_bound", "marker_mismatch"]) {
+      const words = code === "graph_not_set_up" ? unavailableWords(code) : endedWords(code)
+      assert.include(words, "\"First start\", step 2", code)
+      assert.notInclude(words, "test Lake", code)
+    }
+    assert.include(unavailableWords("graph_not_set_up"), "files already here stay as they are")
+    assert.include(endedWords("store_not_bound"), "again")
+  })
+
   it("says why a run ended, the module's reasons included", () => {
     assert.strictEqual(lastLine(finished({ outcome: "refused", reason: "owner_missing" })), "Refused: no owner is recorded for this graph yet")
     assert.strictEqual(lastLine(finished({ outcome: "refused", reason: "store_in_use", exitCode: 3 })), "Refused: another graph run is using the store")

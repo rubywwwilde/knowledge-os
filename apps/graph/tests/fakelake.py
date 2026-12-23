@@ -134,6 +134,12 @@ class FakeLake:
                 out.append(self._view(o["id"]))
         return {"objects": out}
 
+    def t_inbox_list(self, status=None):
+        """The app's inbox listing: it answers `graph_not_set_up` while the server's own graph folder has no store (`graph_set_up` False)."""
+        if not getattr(self, "graph_set_up", True):
+            raise LakeRefused('{"_tag":"InboxRefused","reason":"graph_not_set_up"}', tool="inbox_list")
+        return {"entries": []}
+
     def t_processing(self, fileIds=None, contentIds=None):
         return {"versions": []}                      # no file holds any content here: a fill or backfill finds no file name (SPEC-103 C)
 

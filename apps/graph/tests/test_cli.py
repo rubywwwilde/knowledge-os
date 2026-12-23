@@ -183,3 +183,48 @@ def test_a_relayed_operation_id_is_on_every_event(marked, capsys):
     lake, data = marked
     code, out, err = run(["store", "info", "--data", data, "--operation-id", "op-123"], lake, capsys)
     assert code == 0 and all(" operation_id=op-123" in l for l in err.splitlines() if l)
+
+
+def test_with_files_marks_a_lake_in_use_and_a_repeat_says_already(tmp_path, capsys):
+    lake = FakeLake()
+    lake.t_create_object("report")
+    lake.t_create_type("books")
+    data = str(tmp_path / "s")
+    code, out, err = run(["lake", "mark-test", "--url", URL, "--data", data, "--with-files"], lake, capsys)
+    assert code == 4 and json.loads(out)["reason"] == "own_types" and "2 types" not in json.loads(out)["message"] and "1 types" in json.loads(out)["message"]
+    assert "reason=own_types own_types=1" in err and lake.events == 2 and "message" not in err
+    other = FakeLake()
+    other.t_create_object("report")
+    code, out, err = run(["lake", "mark-test", "--url", URL, "--data", data, "--with-files"], other, capsys)
+    line = json.loads(out)
+    assert code == 0 and line["mark"] == "new" and line["outcome"] == "done" and "how=new" in err and other.events == 3
+    code, out, err = run(["lake", "mark-test", "--url", URL, "--data", data, "--with-files"], other, capsys)
+    assert code == 0 and json.loads(out)["mark"] == "already" and "how=already" in err and other.events == 3
+    assert run(["lake", "check", "--url", URL, "--data", data, "--test-lake"], other, capsys)[0] == 0
+
+
+def test_both_options_or_neither_is_misuse_and_creates_nothing(tmp_path, capsys):
+    lake = FakeLake()
+    data = tmp_path / "never"
+    for extra in (["--new-empty-lake", "--with-files"], []):
+        code, out, err = run(["lake", "mark-test", "--url", URL, "--data", str(data)] + extra, lake, capsys)
+        assert code == 2 and lake.events == 0 and lake.calls == [] and not data.exists() and json.loads(out)["outcome"] == "refused"
+
+
+def test_a_folder_of_another_workspace_is_refused_before_the_store_and_the_lake(tmp_path, capsys):
+    lake = FakeLake()
+    data = tmp_path / "d" / "graph"
+    code, out, err = run(["lake", "mark-test", "--url", "http://127.0.0.1:1/w/a/mcp", "--data", str(data), "--with-files"], lake, capsys)
+    assert code == 4 and json.loads(out)["reason"] == "other_workspace" and "same one" in json.loads(out)["message"]
+    assert lake.calls == [] and not data.exists() and "LAKE_CONNECTED" not in err and "reason=other_workspace" in err
+
+
+def test_the_old_form_refusals_carry_words_and_the_names_of_the_mark(marked, tmp_path, capsys):
+    lake, data = marked
+    code, out, err = run(["lake", "mark-test", "--url", URL, "--data", data, "--new-empty-lake"], lake, capsys)
+    line = json.loads(out)
+    assert code == 4 and line["reason"] == "store_already_bound" and line["mark_type"] == "kos-graph test lake"
+    assert line["mark_object"].startswith("test-lake:") and line["message"] and lake.events == 2
+    code, out, err = run(["lake", "mark-test", "--url", URL, "--data", data + "2", "--new-empty-lake"], lake, capsys)
+    assert json.loads(out)["reason"] == "lake_not_empty" and "--with-files" in json.loads(out)["message"]
+    assert "mark_type" not in json.loads(out)

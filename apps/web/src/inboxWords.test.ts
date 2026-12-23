@@ -193,7 +193,8 @@ describe("the Inbox words", () => {
       "The examples don't say yet what this link connects. Decide later, or accept the types it connects first.")
     // A code the decision table lacks goes to the graph run's words, then to one general sentence; the raw code never shows.
     assert.strictEqual(refusalWords("pipeline_not_ready"), "The pipeline isn't ready yet, and the graph reads every note through it.")
-    assert.include(refusalWords("no_marker"), "the Lake isn't marked as a test Lake")
+    assert.include(refusalWords("no_marker"), "the graph's mark was not found here")
+    assert.notInclude(refusalWords("no_marker"), "test Lake")
     assert.strictEqual(refusalWords("something_new"), "The graph did not accept this. Nothing was changed.")
     assert.notInclude(refusalWords("person_declined"), "person_declined")
   })

@@ -317,7 +317,9 @@ const codeKeys = new Set([
   // SPEC-104 C12.5: what became of a reply cut at the output cap (`-`, `retry`, `stop`, `denied_provider`) and whether the worker's socket took the reply (`ok`, `closed`, `-`).
   "withheld", "delivered",
   // T-389: a refused Docker connection (`HARNESS_DOCKER_REFUSED`): `retry` or `stop`, and why a step stopped (`try` is an unsigned integer).
-  "next", "why"
+  "next", "why",
+  // How a Lake was marked (`TEST_LAKE_MARKED how=`): `new`, `resumed`, `adopted` or `already`.
+  "how"
 ])
 
 // New observations have a closed vocabulary. Apply it before the

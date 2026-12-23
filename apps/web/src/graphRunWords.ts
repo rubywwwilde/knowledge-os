@@ -120,7 +120,7 @@ const unavailable: Readonly<Record<string, string>> = {
   key_by_variable: "The graph's key is set by a variable; it must be named in a file or the Keychain.",
   key_missing: "The graph's key isn't found.",
   egress_none: "No rule lets notes go to the graph's model.",
-  graph_not_set_up: "The graph isn't set up for this server yet.",
+  graph_not_set_up: "The graph isn't set up for this workspace. Set it up with the four commands of the install guide, \"First start\", step 2; the files already here stay as they are.",
   already_running: "A graph run is in progress.",
   host_shutdown: "The server is stopping."
 }
@@ -135,9 +135,9 @@ const ended: Readonly<Record<string, string>> = {
   totals_inconsistent: "the graph reported conflicting note counts",
   owner_missing: "no owner is recorded for this graph yet",
   store_in_use: "another graph run is using the store",
-  no_marker: "the Lake isn't marked as a test Lake",
-  store_not_bound: "the graph's store isn't bound to this Lake",
-  marker_mismatch: "the graph's store belongs to another Lake",
+  no_marker: "the graph's mark was not found here: it was renamed or moved to the trash, or this graph store belongs to other data; see the install guide, \"First start\", step 2",
+  store_not_bound: "the set-up was begun and not finished; run the third command of the install guide's \"First start\", step 2, again",
+  marker_mismatch: "the graph's mark was not found here: it was renamed or moved to the trash, or this graph store belongs to other data; see the install guide, \"First start\", step 2",
   flag_missing: "the run wasn't allowed to write",
   quota_exhausted: "the model's account has no credit",
   allowance_exhausted: "the subscription's allowance for this period is used up; it resets later",

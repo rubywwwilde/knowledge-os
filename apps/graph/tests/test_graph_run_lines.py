@@ -197,6 +197,7 @@ FORMS = {
     "original_claim": ["0", "1"], "quotes_repeated": ["0", "2"], "stage_attempt": ["1", "2"], "reserved_usd": ["0.00000000", "0.00231000"], "http_status": ["200", "429"],
     "dispatch_count": ["0", "2"],
     "action": ["opened", "created", "added", "replaced", "offered", "withheld", "kept_marked"],
+    "how": ["new", "resumed", "adopted", "already"],      # `TEST_LAKE_MARKED how=`
     "try": ["1", "3"], "next": ["retry", "stop"], "why": ["-", "tries_spent", "daemon_down", "deadline", "cancelled"],     # T-389: HARNESS_DOCKER_REFUSED
     "as_of": [DAY],
     "class": ["works_at", "has_part"],
@@ -283,6 +284,7 @@ FORMS = {
 }
 # The names whose values are counts, flags, `-`, digests, UUIDs, durations or codes of the relay's general forms.
 GENERAL = {
+    "own_types",        # `TEST_LAKE_REFUSED own_types=N`, written through `**fields`, which `event_names` cannot see: a count, any integer
     "pending", "settled", "unresolved", "elapsed_ms",  # SPEC-096 (o), idle settlement
     # SPEC-069 amendments 37 and 38 and SPEC-074 Amendment 6: counts (the server's classifier keeps any integer)
     "by_marks", "marks_ambiguous",          # SPEC-069 amendment 39

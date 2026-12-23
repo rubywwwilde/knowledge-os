@@ -4,7 +4,7 @@ The graph module of Knowledge OS, beside the app: every changing link and value 
 
 [SPEC-074](../mdfy-pipeline/docs/specs/SPEC-074-new-types-through-the-owners-inbox-and-extraction-in-stages.md) adds, in the same package, the registry as the base file plus the store's recorded files plus its applied releases (two levels, one rising version), extraction in stages (roots, subtypes, links) and the tables of the owner's inbox. Slices 1 to 6 of it are built: the registry composition, the staged passes, proposals reaching the inbox, the inbox commands with the module's own MCP server, the preview and the apply with the fill from the draft, and the targeted backfill with the types a file adds; the real stands are the last slice. The spec's Amendments 1 and 2 (2026-12-03) are built too: the proposal stem key and store step 4, the unread rule of a backfill, the pass roots, the drops and references by name, the retry that carries the reason, the owner's guard, and the extractor versions `2.2` (single) and `3.2` (staged); the lines below say what each does. SPEC-069's amendments 25 and 26 (2026-12-03) are built too: the cross-script alias guard and the order of `--all` by day (extractor versions then `2.3` single and `3.3` staged; `2.4` and `3.4` since amendment 28, below), `index check`, and models through OpenRouter beside OpenAI with the cost of every call. Amendment 27 (egress rule per note) and amendment 28 with its revision 2 (the merge guard and the second look; extractor versions `2.4` single, `3.4` staged, fill and backfill; `2.5` and `3.5` since its revision 4, a form the second look stored is a hint) are built too: see "SPEC-069 amendment 28" below.
 
-It writes only into a **test Lake**: a Lake that the module marked itself when that Lake was new and empty, bound to one store folder. Writing to any other Lake is not offered.
+It writes only into a **test Lake**: a Lake that the module marked itself (a new one, or one in use that held no types but the app's own, or only the mark besides them), bound to one store folder. Writing to any other Lake is not offered.
 
 ## Commands
 
@@ -17,7 +17,8 @@ PYTHONPATH=apps/graph/src apps/mdfy-pipeline/.venv/bin/python -B -m pytest apps/
 
 | Command | Writes | What it does |
 |---|---|---|
-| `lake mark-test --url --data --new-empty-lake` | marker | marks a new, empty Lake, once, right after the server's first start and before a folder is added |
+| `lake mark-test --url --data --with-files` | marker | marks a Lake in use, folders and files included: the first case that fits decides. The address and the folder must be of one workspace (`other_workspace`) and the server's own graph folder must have its store (`other_folder`). No own type: the mark is made (`mark: new`); only the mark's type: its object is made (`resumed`) or the one there is taken (`adopted`); a bound store whose mark is there: `already`, nothing written. Types of the app or the mark only; any other own type is refused (`own_types`, `other_graph`), two marks or objects `marker_ambiguous`. Every refusal's line has `message`; `store_already_bound` also `mark_type` and `mark_object`. The log has `how` |
+| `lake mark-test --url --data --new-empty-lake` | marker | marks a new, empty Lake, as before; its refusals (`lake_not_empty`, `store_already_bound`) carry `message` too. Either option, never both or neither |
 | `lake check --url --data --test-lake` | nothing | runs the guard only |
 | `schema ensure --url --data --test-lake [--registry FILE]... \| [--registry-none]` | schema | maps the registry onto the Lake |
 | `enter --url --data --test-lake --claims FILE [--registry FILE]... \| [--registry-none] [--today YYYY-MM-DD]` | identity, assertions, statuses, projection | enters batches (JSON Lines of `kos-graph.claims/1`) |
@@ -95,7 +96,7 @@ A value not in the table refuses the start (exit 2). A value armed logs `FAULT_A
 |---|---|---|
 | 0 | done | shared |
 | 1 | done, with refused claims | SPEC-070 |
-| 2 | misuse: an unknown option, a missing value, `mark-test` without `--new-empty-lake`, an unknown `KOS_GRAPH_FAULT` | shared |
+| 2 | misuse: an unknown option, a missing value, `mark-test` with both of its options or with neither, an unknown `KOS_GRAPH_FAULT` | shared |
 | 3 | the store is in use | shared |
 | 4 | the guard refused | shared |
 | 5 | failed: the Lake unreachable, its server faulting (`server_fault`, SPEC-100) or refusing a write that should pass, the store refused (`too_new`, `unreadable`) or unwritable, an error nobody foresaw | shared |
@@ -109,7 +110,7 @@ A value not in the table refuses the start (exit 2). A value armed logs `FAULT_A
 
 | Event | Reasons |
 |---|---|
-| `TEST_LAKE_REFUSED` | `flag_missing`, `not_loopback`, `store_not_bound`, `no_marker`, `marker_mismatch`, `marker_ambiguous`, `store_already_bound`, `lake_not_empty` |
+| `TEST_LAKE_REFUSED` | `flag_missing`, `not_loopback`, `store_not_bound`, `no_marker`, `marker_mismatch`, `marker_ambiguous`, `store_already_bound`, `lake_not_empty`, `other_workspace`, `other_folder`, `other_graph`, `own_types` (with `own_types=N`); `TEST_LAKE_MARKED` has `how` (`new`, `resumed`, `adopted`, `already`) |
 | `STORE_REFUSED` | `too_new`, `in_use`, `unreadable` |
 | `REGISTRY_REFUSED` | `unknown_field`, `bad_format`, `bad_key`, `duplicate_key`, `unknown_parent`, `cycle`, `unknown_type`, `object_types_not_objects`, `since_after_version`, `reserved_key`, `name_collision`, `registry_older_than_lake`, `ambiguous_type`, `registry_id_missing`; SPEC-074's `too_deep`, `widen_unknown`, `widen_adds_nothing`, `alias_taken`, `release_conflict`, `registry_file_missing`, `registry_file_changed`, `registry_files_differ` (the last three with `file`, the file ID); a key born in a release is named by `release` and `entry` (the decided entry's ID; for a widening code made, the new root's entry and `by_code=1`) and never by its key |
 | `process` misuse (exit 2) | `checking_off`, `live_pass_without_answers`, `live_pass_and_answer` (SPEC-069 amendment 28), then `answer_files_need_one_content`, `answer_file_stage_in_single`, `answer_file_stage_missing`, `answer_file_stage_unknown`, `answer_file_unreadable`, `owner_missing` |

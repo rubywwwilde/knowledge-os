@@ -531,25 +531,25 @@ Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) ca
    - `CONFIG_CHECKED`, then `MODEL_JOB_CONFIGURED` for each job of the models file;
    - `DOCLING_RUNTIME_CHECKED outcome=available`;
    - `READY_VALIDATED`.
-2. **Set up the graph before any folder is added.** The graph writes only into a Lake it marked itself while the Lake was new and empty; a folder added first makes the mark impossible until the data is reset ([deployment.md](deployment.md), the reset after "Check it before the other devices use it"). From the clone, with the server running:
+2. **Set up the graph, best before the first folder.** The graph writes only into a Lake it marked itself. Do it first if you can: the first descriptions then have typed mentions, and the graph's cost comes file by file. Folders and files that are there already stay as they are, and the same commands set the graph up after them. After a refusal or a stop at any point, run the same four commands again, the last one too, since it writes the list of types. From the clone, with the server running:
 
    ```sh
    G="<GRAPH_DATA_DIR>"
    run() { PYTHONPATH=apps/graph/src apps/mdfy-pipeline/.venv/bin/python -B -m kos_graph "$@"; }
    run prepare --data "$G"
    run owner --data "$G" --name "<the owner's full name>" --alias "<another form of it>"
-   run lake mark-test --url http://127.0.0.1:<PORT>/mcp --data "$G" --new-empty-lake
+   run lake mark-test --url http://127.0.0.1:<PORT>/mcp --data "$G" --with-files
    run registry show --data "$G" --json > "$G/mention-types.json"
    ```
 
    The last line writes the list of types that format-2 descriptions sort mentions into. Write it again after each release of new types applied from the inbox; each description reads it anew.
-   For another workspace, make it first (the sidebar's head, "New workspace…", or `curl -X POST -H 'content-type: application/json' -d '{"name": "<name>"}' http://127.0.0.1:<PORT>/workspaces`, which answers its `id`), then set up its own graph store the same way, right after creation and before any folder or upload is added to it, with its own address and store:
+   For another workspace, make it first (the sidebar's head, "New workspace…", or `curl -X POST -H 'content-type: application/json' -d '{"name": "<name>"}' http://127.0.0.1:<PORT>/workspaces`, which answers its `id`), then set up its own graph store the same way, with its own address and store, before or after its folders:
 
    ```sh
    G="<data directory>/workspaces/<id>/graph"
    run prepare --data "$G"
    run owner --data "$G" --name "<the owner's full name>" --alias "<another form of it>"
-   run lake mark-test --url http://127.0.0.1:<PORT>/w/<id>/mcp --data "$G" --new-empty-lake
+   run lake mark-test --url http://127.0.0.1:<PORT>/w/<id>/mcp --data "$G" --with-files
    run registry show --data "$G" --json > "$G/mention-types.json"
    ```
 
@@ -563,7 +563,7 @@ Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) ca
    ```
 
    It writes `knowledge-os-store.json` into each of the three folders and the backup folder, and a pointer to the current folders. It leaves a small folder (`<state folder>/commands`) with **Update**, **Status** and the command `store`, and in it the folder `package`, where the files of a new version go ([operations.md](operations.md), "Updating"). To name another backup folder later, run `setup` again: it changes only that and never the store in use. A backup folder that holds the copies of another install is refused. From now on the launcher looks for the three store files before each start: if a disk is away it starts no server, creates nothing, looks every 10 seconds and starts by itself when the disk is back; **Status** names the missing path.
-4. **Make a first copy and a restore, on a folder with invented files.** Add a folder with a few invented files (step 5), then `store backup`: it closes the app, copies, checks and starts the app again; exit 0 is a whole copy, 3 a copy with originals missing (named), 1 no copy. Then `store restore` lists the copies, `store restore <ID>` restores into new folders `knowledge-os-g<N>` beside the old ones, `store back` returns to the former folders ([operations.md](operations.md), "Backing up and restoring"). To leave the test behind, run `store new-store`: it starts an empty store beside the old one with only `models.toml`, switches to it and deletes nothing; delete by hand the folders it prints, the test copies, the test folder and the logs. The reset by hand in [deployment.md](deployment.md) is not for an install that was set up. Then run the graph set-up of step 2 again, all of it, before the person's own folders: the new store has no list of mention types until its last line writes one, and descriptions made earlier leave mentions untyped. `G` is now the new store's graph folder, not the one in the plist: `store new-store` prints the new folders (a graph folder inside the data folder is `graph` in `knowledge-os-g<N>`), and `roots` in `<state folder>/generation.json` names it at any time. Other workspaces are made anew too.
+4. **Make a first copy and a restore, on a folder with invented files.** Add a folder with a few invented files (step 5), then `store backup`: it closes the app, copies, checks and starts the app again; exit 0 is a whole copy, 3 a copy with originals missing (named), 1 no copy. Then `store restore` lists the copies, `store restore <ID>` restores into new folders `knowledge-os-g<N>` beside the old ones, `store back` returns to the former folders ([operations.md](operations.md), "Backing up and restoring"). To leave the test behind, run `store new-store`: it starts an empty store beside the old one with only `models.toml`, switches to it and deletes nothing; delete by hand the folders it prints, the test copies, the test folder and the logs. The reset by hand in [deployment.md](deployment.md) is not for an install that was set up. Then run the graph set-up of step 2 again, all of it, before or after the person's own folders (before is better: the new store has no list of mention types until its last line writes one, and descriptions made earlier leave mentions untyped; the graph reads the whole note and types what it finds itself, so nothing has to be described again). `G` is now the new store's graph folder, not the one in the plist: `store new-store` prints the new folders (a graph folder inside the data folder is `graph` in `knowledge-os-g<N>`), and `roots` in `<state folder>/generation.json` names it at any time. Other workspaces are made anew too.
 5. **Add the watched folders**, in the web app: [deployment.md](deployment.md), "The watched folders". Give the `node` binary Full Disk Access first if a folder is in Documents, Desktop, Downloads or iCloud Drive.
 
 ## Check each stage
@@ -577,7 +577,7 @@ Add a folder that holds one small PDF, one scanned page, one DOCX and one short 
 | Description | The row reaches "Ready", and the file's page shows the summary and sections. The log has `HARNESS_SANDBOX_CHECKED` without a refusal and `HARNESS_PASSES_DECIDED`; "Not enriched" shows its reason on hover (see below) |
 | Recording | A transcript, then a description, when a `transcripts` rule allows its model |
 | Search | `pnpm --silent run search "<a word from the PDF>"` in the clone finds the file ([development.md](development.md), "Search by hand"); the search page finds it by a phrase it does not contain word for word |
-| Graph | In the Library, "Update graph" is offered; after a run the owner and the people named in the files are objects with links |
+| Graph | In the Library, "Update graph" is offered; after a run the owner and the people named in the files are objects with links. The first press reads every described file's note: with a cloud model it costs what the notes would have cost one by one, in one go. On the Harness route the line under the button shows the cap of one run, and a run that reaches it stops; on the direct route the page shows neither the number of notes nor a cost before the first press, and a run stops after two hours. The next press goes on and does not read the finished notes again |
 
 ## Update
 
@@ -637,7 +637,15 @@ The parts that changed:
 | `model_not_configured`, `sandbox_unverified` | Docker is not running, its folder is not on `PATH`, its context is not a `unix://` socket, or the pinned image is missing |
 | `egress_not_allowed`, `route_refused` | The Harness jobs differ from the models file above (model, address or provider order), or no `[[egress]]` rule matches their model |
 | `egress_not_allowed`, `source_refused` | No `[[egress]]` rule lets this material go to that model |
-| Update graph not offered: `graph_not_set_up`, `key_by_variable`, `key_missing`, `pipeline_not_ready` | "First start", step 2; a key from a file or the Keychain; wait for `READY_VALIDATED` |
+| Update graph not offered: `graph_not_set_up`, `key_by_variable`, `key_missing`, `pipeline_not_ready` | "First start", step 2 (the files already here stay as they are); a key from a file or the Keychain; wait for `READY_VALIDATED` |
+| Run refused `store_not_bound` | The set-up was begun and not finished: run the third command again |
+| Run refused `no_marker` or `marker_mismatch`, or the third command's `store_already_bound` | The graph's mark was not found here. Check the address and the folder (`other_folder`); if both are right, the mark was renamed or is in the trash: give the type and its object back the names in `mark_type` and `mark_object` of the command's line (in the web app, click the name on its page; an agent uses the MCP tool `rename` with `id` and `name`); what is in the trash an agent restores with the MCP tool `restore` (`id`; the web app has no control for it), or make it again under the same name, not both. Leave the folder's files where they are. A graph that has never written (the line says so) can instead have its `graph.sqlite*` files moved away, and the four commands run again. After a reset by hand, [deployment.md](deployment.md) says what to do |
+| `mark-test` refused `other_workspace` | The address and the folder belong to different workspaces. Take both from the same one |
+| `mark-test` refused `other_folder` | The server at this address uses another graph folder, or cannot read this one. Check the port. The folder is `GRAPH_DATA_DIR` of the plist, or `<DATA_DIR>/graph` when it is not set; once `setup` has run, `roots` in `<state folder>/generation.json`; for another workspace `workspaces/<id>/graph` |
+| `mark-test` refused `other_graph` | The graph's mark is here together with other types. If the other graph's folder exists, use it (after `store restore` or `store new-store` it is `roots` in `generation.json` of the state folder, not the one in the plist): nothing needs setting up. If it is lost, restore the last copy, or make a new workspace, set up its graph and add the folders there; the files are converted and described again, at the models' price |
+| `mark-test` refused `own_types` | There are types here that are not the app's own. If a graph has worked here before, check its folder and its mark first (the mark may be renamed or in the trash). Otherwise they were made by hand, and the graph would take one of the same name as its own. Nothing was changed. Make a new workspace, set up its graph and add the folders there; the files are converted and described again, at the models' price, and this one stays as it is |
+| `mark-test` refused `marker_ambiguous` | The graph's mark is there more than once. Nothing was changed; send the command's line to whoever installed the app |
+| `mark-test` refused `lake_not_empty` (the older option `--new-empty-lake`) | Run the command with `--with-files`; nothing has to be deleted |
 
 ## Operating and updating the installed copy
 
