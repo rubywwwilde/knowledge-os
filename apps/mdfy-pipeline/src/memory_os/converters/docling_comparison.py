@@ -1155,6 +1155,8 @@ def prepare_office(
         trace(8, "DOCLING_TABLE_TEXT_RECOVERED", kind="pdf", pages=len({entry["page"] for entry in table_text}),
               tables=len(table_text), lines=sum(entry.get("lines", 0) for entry in table_text),
               dropped=sum(entry.get("dropped", 0) for entry in table_text))
+    if admission.read_once:
+        trace(8, "PDF_TABLE_READ_ONCE", **admission.read_once)
     proposals = [[aliases.get(ref, ref) for ref in chunk] for chunk in reply["chunks"]]
     if replaced or local:
         # A proposal that named a left-out OCR item names its page's scan instead, once (SPEC-090 amendment 2); on a

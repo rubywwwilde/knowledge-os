@@ -1,7 +1,7 @@
 """Bounded PDFium page-object inspection and rectangle coverage."""
 
 from ctypes import c_float, c_int, c_uint, c_void_p, cast
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 
 from pypdfium2 import raw
@@ -123,6 +123,8 @@ class PageObjects:
     vectors: list[Box]
     evidence: bool = False
     sparse_visual: bool = False
+    # Every visible painted object that is not text or an image, clipped, of any size.
+    shapes: list[Box] = field(default_factory=list)
 
 
 def page_objects(page) -> PageObjects:
@@ -180,12 +182,14 @@ def page_objects(page) -> PageObjects:
                 if not visible_paint(obj, fill=bool(fill.value), stroke=bool(stroke.value)):
                     continue
                 result.evidence = True
+                result.shapes.append(bounds)
                 if height > 3 and width < 10 * height and min(width, height) >= 12:
                     result.sparse_visual = True
                     if share >= .001:
                         result.vectors.append(bounds)
             else:
                 result.evidence = True
+                result.shapes.append(bounds)
 
     visit(page, _IDENTITY, crop, True, 0)
     return result

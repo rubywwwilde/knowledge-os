@@ -1,8 +1,9 @@
 """Source-bound admission and ownership for the isolated PDF and Office trial."""
 
 import base64
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from contextlib import closing
+from ctypes import c_double
 from dataclasses import dataclass, field
 import hashlib
 import io
@@ -102,6 +103,8 @@ class Admission:
     # SPEC-117: the pages of a PDF the reading copy scaled, `{page, factor, width, height, copy_width, copy_height}`
     # (the original's and the copy's sizes in points). `wire` is then the copy, and `facts` are the copy's.
     scaled: list = field(default_factory=list)
+    # What `_read_tables_once` left out of a PDF's items, in counts: `pages`, `lines`, `pictures` and `kept`.
+    read_once: dict = field(default_factory=dict)
 
 
 def pdf_geometry(source):
@@ -1355,6 +1358,189 @@ def _unchecked_reconcile(admission, kind, source, items):
     return items, {}
 
 
+def _pdf_box(location, height):
+    """The box of a location in PDFium's coordinates, from the page's bottom left."""
+    box = location["bbox"]
+    low, high = sorted((box["t"], box["b"]))
+    if box["coord_origin"] == "TOPLEFT":
+        low, high = height - high, height - low
+    return box["l"], low, box["r"], high
+
+
+def _centre_in(box, outer):
+    x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return outer[0] <= x <= outer[2] and outer[1] <= y <= outer[3]
+
+
+def _annotation_boxes(page):
+    """The boxes of a page's annotations, but for links, pop-ups and those hidden from view. They are no page content, so
+    `page_objects` does not list them. Their appearance is not asked: PDFium makes some of it only when it renders."""
+    from pypdfium2 import raw
+    from .pdf_geometry import MAX_OBJECTS, InspectionLimit
+
+    count = raw.FPDFPage_GetAnnotCount(page)
+    if count > MAX_OBJECTS:
+        raise InspectionLimit("annotation_limit")
+    boxes = []
+    for index in range(count):
+        annotation = raw.FPDFPage_GetAnnot(page, index)
+        if not annotation:
+            raise InspectionLimit("annotation_missing")
+        try:
+            if (raw.FPDFAnnot_GetSubtype(annotation) in (raw.FPDF_ANNOT_LINK, raw.FPDF_ANNOT_POPUP)
+                    or raw.FPDFAnnot_GetFlags(annotation) & (raw.FPDF_ANNOT_FLAG_HIDDEN | raw.FPDF_ANNOT_FLAG_NOVIEW)):
+                continue
+            rect = raw.FS_RECTF()
+            if not raw.FPDFAnnot_GetRect(annotation, rect):
+                raise InspectionLimit("annotation_bounds")
+            (left, right), (bottom, top) = sorted((rect.left, rect.right)), sorted((rect.bottom, rect.top))
+            boxes.append((left, bottom, right, top))
+        finally:
+            raw.FPDFPage_CloseAnnot(annotation)
+    return boxes
+
+
+def _painted_beside_text(page, regions):
+    """Yield each region of a page where an image, an annotation, or a painted shape that no text of the region vouches
+    for, stands.
+
+    A shape is more than 3 pt both wide and high; a thinner one is a rule or a border. The text vouches for a shape that
+    holds one of its characters, and for a shape in the same row as such a one (an empty shaded cell)."""
+    from pypdfium2 import raw
+    from .pdf_geometry import InspectionLimit, area, overlap, page_objects
+    from .pdf_text import MAX_VISIBILITY_CHECKS
+
+    objects = page_objects(page)
+    shapes = [box for box in objects.shapes if min(box[2] - box[0], box[3] - box[1]) > 3]
+    characters = []
+    left, right, bottom, top = (c_double() for _ in range(4))
+    with closing(page.get_textpage()) as text:
+        for index in range(text.count_chars()):
+            unit = raw.FPDFText_GetUnicode(text, index)
+            if unit and not chr(unit).isspace() and raw.FPDFText_GetCharBox(text, index, left, right, bottom, top):
+                characters.append((left.value, bottom.value, right.value, top.value))
+    marks = [box for _, box in objects.images] + _annotation_boxes(page)
+    checks = 0
+    for region in regions:
+        if any(area(overlap(region, box)) > 0 for box in marks):
+            yield region
+            continue
+        inside = [box for box in characters if _centre_in(box, region)]
+        holding, empty = [], []
+        for shape in shapes:
+            if area(overlap(region, shape)) <= 0:
+                continue
+            for box in inside:
+                checks += 1
+                if checks > MAX_VISIBILITY_CHECKS:
+                    raise InspectionLimit("visibility_limit")
+                if _centre_in(box, shape):
+                    holding.append(shape)
+                    break
+            else:
+                empty.append(shape)
+        if any(not any(abs(shape[1] - row[1]) <= 0.5 and abs(shape[3] - row[3]) <= 0.5 for row in holding)
+               for shape in empty):
+            yield region
+
+
+def _read_tables_once(items, admission):
+    """The layout model can give one place of a page as a table and as a picture. Such a table's text is written once,
+    and a picture that is only that table is left out. Returns the items left and `{left-out id: table id}`."""
+    import pypdfium2
+    from .pdf_geometry import InspectionLimit, contains
+    from .pdf_text import _pdfium_lock
+
+    pages = admission.facts["pages"]
+    tables, pictures, texts = defaultdict(list), defaultdict(list), defaultdict(list)
+    for item in items:
+        number = item["location"]["page"]
+        if item["kind"] == "table":
+            tables[number].append(item)
+        elif item["kind"] != "picture":
+            texts[number].append(item)
+        elif not item["id"].startswith("full-page-scan:"):
+            pictures[number].append(item)
+    gone, kept = {}, 0
+    for number in sorted(tables.keys() & pictures.keys()):
+        page = pages[number - 1]
+        # A text item stands where its own box does and, for a list or a run, where each member or region does.
+        places = {}
+        for item in texts[number]:
+            place = item["location"]
+            parts = [place, *place.get("regions", ()), *place.get("members", ())]
+            parts += [region for member in place.get("members", ()) for region in member.get("regions", ())]
+            places[item["id"]] = [
+                _pdf_box(part, page["height"]) if part.get("page") == number and part.get("bbox") else None
+                for part in parts
+            ]
+
+        def stands(item, box):
+            return all(part is not None and _centre_in(part, box) for part in places[item["id"]])
+
+        def reaches(item, box):
+            return any(part is not None and _centre_in(part, box) for part in places[item["id"]])
+
+        table_boxes = [_pdf_box(table["location"], page["height"]) for table in tables[number]]
+        picture_boxes = [_pdf_box(picture["location"], page["height"]) for picture in pictures[number]]
+        for table, box in zip(tables[number], table_boxes):
+            # Words are counted in the whole table, so its lines are too: a picture on part of it does not count.
+            covering = [picture for picture in picture_boxes if contains(picture, box, 0.5)]
+            lines = [
+                item for item in texts[number]
+                if not item["location"].get("caption_for") and not item["location"].get("table_text_for")
+                and stands(item, box) and any(stands(item, picture) for picture in covering)
+            ]
+            held = Counter(word for row in table["rows"] for cell in row if cell for word in cell["text"].split())
+            loose = Counter(word for item in lines for word in item["text"].split())
+            for item in lines:
+                # Where a word's counts differ, nobody can tell which line the table lost: every line with it stays.
+                if all(held[word] == loose[word] for word in item["text"].split()):
+                    gone.setdefault(item["id"], table["id"])
+        candidates = {}
+        for picture, box in zip(pictures[number], picture_boxes):
+            owner = next((gone[item["id"]] for item in texts[number] if item["id"] in gone and stands(item, box)), None)
+            if owner is None:
+                continue
+            kept += 1
+            if all(any(stands(item, table) for table in table_boxes) for item in texts[number] if reaches(item, box)):
+                candidates[picture["id"]] = (box, owner)
+        if not candidates or page["rotation"] or page["box"][:2] != [0, 0]:
+            continue
+        try:
+            with (
+                _pdfium_lock,
+                pypdfium2.PdfDocument(admission.wire) as pdf,
+                closing(pdf[number - 1]) as original,
+            ):
+                painted = set(_painted_beside_text(original, [box for box, _ in candidates.values()]))
+        except InspectionLimit, pypdfium2.PdfiumError:
+            continue
+        only_tables = {key: owner for key, (box, owner) in candidates.items() if box not in painted}
+        gone |= only_tables
+        kept -= len(only_tables)
+    if not gone:
+        return items, {}
+    left_out = [item for item in items if item["id"] in gone]
+    lost_pictures = sum(item["kind"] == "picture" for item in left_out)
+    admission.read_once = dict(
+        pages=len({item["location"]["page"] for item in left_out}),
+        lines=len(left_out) - lost_pictures,
+        pictures=lost_pictures,
+        kept=kept,
+    )
+    items = [item for item in items if item["id"] not in gone]
+    by_id = {item["id"]: item for item in items}
+    for item in items:
+        place = item["location"]
+        if place.get("caption_for") in gone:
+            place["caption_for"] = gone[place["caption_for"]]
+            by_id[place["caption_for"]]["location"].setdefault("caption_ids", []).append(item["id"])
+        if place.get("picture") in gone:
+            del place["picture"]
+    return items, gone
+
+
 def reconcile(admission, kind, source, reply):
     from .docling_comparison import _slide_notes
 
@@ -1392,10 +1578,14 @@ def reconcile(admission, kind, source, reply):
         ):
             hold("pdf_region_ownership")
         loc.update(page_width=page["width"], page_height=page["height"])
+    items, aliases = _read_tables_once(items, admission)
+    for item in items:
         if item["kind"] == "picture":
+            loc = item["location"]
+            number = loc["page"]
             slot = dict(
                 page=number,
-                bbox=dict(box),
+                bbox=dict(loc["bbox"]),
                 occurrence=len(admission.pictures) + 1,
                 picture=len(admission.pictures) + 1,
             )
@@ -1404,7 +1594,7 @@ def reconcile(admission, kind, source, reply):
             slot["route"] = admission.native.native_pages[number - 1].route
             admission.pictures.append(slot)
             loc.update(slot)
-    return items, {}
+    return items, aliases
 
 
 def _source_pdf_crop(admission, slot):
