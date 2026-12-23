@@ -385,7 +385,93 @@ def under_group(item, doc, groups):
     return False
 
 
-def render_items(doc, kind, captions, resources, metrics, image_total=0, table_text=None):
+def scanned_pages(pages):
+    """The numbers of the converted pages most of whose lines of text (more than half) come from the OCR: a stamp or a
+    number in a text layer does not change what the page is."""
+    read = {page.page_no: [cell.from_ocr for cell in page.cells if cell.text.strip()] for page in pages}
+    return frozenset(number for number, lines in read.items() if sum(lines) * 2 > len(lines))
+
+
+def keep_scans_apart():
+    """Docling joins a text that ends in a small Latin letter with the next page's first text, and then with every
+    such text of that page, into one item of the first page. A scanned page keeps its own text: Docling looks for
+    texts to join in each run of pages that no scan touches, and inside each scanned page."""
+    from docling.models.stages.reading_order.readingorder_model import ReadingOrderModel
+
+    order = ReadingOrderModel.__call__
+
+    def ordered(model, conv_res):
+        scanned = scanned_pages(conv_res.pages)
+        merges = type(model.ro_model).predict_merges
+
+        def predict_merges(sorted_elements):
+            found, run = {}, []
+            for element in sorted_elements:
+                if run and element.page_no != run[-1].page_no and {element.page_no, run[-1].page_no} & scanned:
+                    found |= merges(model.ro_model, run)
+                    run = []
+                run.append(element)
+            return found | merges(model.ro_model, run)
+
+        model.ro_model.predict_merges = predict_merges
+        return order(model, conv_res)
+
+    ReadingOrderModel.__call__ = ordered
+
+
+def note_turned_pages(tally):
+    """Which way up the text of a page stands. The OCR reads the longest place on the page the other way up too. When
+    that gives more letters and digits, it reads every place so; else only those it could not read. `tally` gets, for
+    each page, the letters and digits of the places that read better as they stand, and of those that read better the
+    other way up. Letters, not places: a few stray signs are "read" on a turned line too."""
+    import numpy
+    from docling.models.stages.ocr.rapid_ocr_model import RapidOcrModel
+    from rapidocr import RapidOCR
+
+    rects, read, on = RapidOcrModel.get_ocr_rects, RapidOCR.recognize_txt, [None]
+
+    def get_ocr_rects(model, page):
+        on[0] = page.page_no
+        return rects(model, page)
+
+    def recognize_txt(reader, places):
+        def letters(result):
+            return [sum(map(str.isalnum, text)) if score >= reader.text_score else 0
+                    for text, score in zip(result.txts, result.scores)]
+
+        def turned(numbers):
+            return dict(zip(numbers, letters(read(reader, [numpy.ascontiguousarray(numpy.rot90(places[n], 2))
+                                                           for n in numbers])))) if numbers else {}
+
+        found = read(reader, places)
+        stands = letters(found)
+        longest = max(range(len(places)), key=lambda n: places[n].shape[1])
+        other = turned([longest])
+        whole = other[longest] > stands[longest]
+        other |= turned([n for n in range(len(places)) if n != longest and (whole or not stands[n])])
+        better = {n for n, count in other.items() if count > stands[n]}
+        before = tally.get(on[0], (0, 0))
+        tally[on[0]] = (before[0] + sum(count for n, count in enumerate(stands) if n not in better),
+                        before[1] + sum(other[n] for n in better))
+        return found
+
+    RapidOcrModel.get_ocr_rects, RapidOCR.recognize_txt = get_ocr_rects, recognize_txt
+
+
+def keep_only_text(doc, scanned):
+    """Docling leaves running heads and page numbers out of the note. On a scanned page that holds nothing else they
+    are its text."""
+    from docling_core.types.doc import ContentLayer
+
+    texts = [item for item in doc.texts if item.prov and item.text.strip()]
+    held = {item.prov[0].page_no for item in [*texts, *doc.tables]
+            if item.prov and item.content_layer != ContentLayer.FURNITURE}
+    for item in texts:
+        if item.prov[0].page_no in scanned - held:
+            item.content_layer = ContentLayer.BODY
+
+
+def render_items(doc, kind, captions, resources, metrics, image_total=0, table_text=None, scanned=frozenset()):
     from docling_core.types.doc import CodeItem, DocItemLabel, ListItem, PictureItem, TableItem, TextItem
 
     ordered_doc_items = list(doc.iterate_items(traverse_pictures=(kind == "pdf")))
@@ -433,7 +519,9 @@ def render_items(doc, kind, captions, resources, metrics, image_total=0, table_t
         location = location_of(item, kind)
         if isinstance(item, ListItem) and item.text.strip():
             root, depth = list_structure(item, doc)
-            identity = (root, location.get("slide"), location.get("sheet"))
+            page = location.get("page")
+            # A list that goes on over a scanned page is one block on each page: a block has one place in the note.
+            identity = (root, location.get("slide"), location.get("sheet"), page if page in scanned else None)
             if list_group is None or identity != list_identity:
                 list_group = {"id": item_id, "kind": "list", "text": "", "location": location}
                 list_group["location"]["members"] = []
@@ -1099,10 +1187,12 @@ def convert_pdf_windows(converter, source, metrics, tokenizer_file):
         doc = result.document
         part = {"ocr_pages": [], "ocr_regions": [], "losses": []}
         repair_pdf_header_spans(doc, source, part)
+        scanned = scanned_pages(result.pages)
+        keep_only_text(doc, scanned)
         recovery = recover_table_text(doc, result.pages)
         if entries := table_text_metrics(recovery):
             part["table_text"] = entries
-        found, aliases, image_total = render_items(doc, "pdf", {}, {}, part, image_total, recovery["lines"])
+        found, aliases, image_total = render_items(doc, "pdf", {}, {}, part, image_total, recovery["lines"], scanned)
         add_table_text_labels(found, recovery["lines"])
         assets, image_total = scan_pass(result, image_total, part, source)
         for number, record in doc.pages.items():
@@ -1393,11 +1483,16 @@ def extract(kind, source):
         options = {}
         if kind == "pdf":
             options[format_] = pdf_options(Path(path), versions)
+            keep_scans_apart()
+            note_turned_pages(tally := {})
         elif kind == "html":
             options[format_] = html_options(captions, resources)
         converter = DocumentConverter(allowed_formats=[format_], format_options=options)
         if kind == "pdf":
             items, chunks = convert_pdf_windows(converter, source, metrics, tokenizer_file)
+            scans = {item["location"]["page"] for item in items if item["id"].startswith("full-page-scan:")}
+            if turned := sorted(page for page in scans if (seen := tally.get(page)) and seen[1] > seen[0]):
+                metrics["turned_pages"] = turned
         else:
             result = convert_document(converter, kind, source)
             doc = result.document

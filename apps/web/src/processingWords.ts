@@ -209,6 +209,11 @@ const pageWords: Readonly<Record<string, string>> = {
   region_geometry_unsupported: "its place on the page could not be read"
 }
 
+// The words of a reason that read in the singular ("its image is") say it in the plural for more than one.
+const pageWordsMany: Readonly<Record<string, string>> = {
+  image_not_kept: "their images are not kept in the note and no model read them"
+}
+
 type NotRead = NonNullable<Processing["notRead"]>[number]
 
 // A loss is text or a picture that was left out of the note.
@@ -247,7 +252,8 @@ const sentenceOf = (entry: NotRead): string => {
       : `${n} pictures were not read: they are separate files beside the page.`
   }
   if (entry.job === "read_pages") {
-    const words = Object.hasOwn(pageWords, entry.reason) ? pageWords[entry.reason] : entry.reason
+    const table = n !== 1 && Object.hasOwn(pageWordsMany, entry.reason) ? pageWordsMany : pageWords
+    const words = Object.hasOwn(table, entry.reason) ? table[entry.reason] : Object.hasOwn(pageWords, entry.reason) ? pageWords[entry.reason] : entry.reason
     return n === 1 ? `1 picture or page was not read (${words}).` : `${n} pictures or pages were not read (${words}).`
   }
   return `${entry.job}: ${n} not run (${entry.reason}).`

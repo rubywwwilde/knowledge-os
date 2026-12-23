@@ -208,7 +208,9 @@ describe("what was not read, and a refused key", () => {
   it("says a picture whose image is not kept and that no model read is a loss", () => {
     const got = row("ready", undefined, [{ job: "read_pages", reason: "image_not_kept", units: 2 }])
     assert.strictEqual(got.label, "Partly read")
-    assert.strictEqual(got.notRead, "2 pictures or pages were not read (its image is not kept in the note and no model read it).")
+    assert.strictEqual(got.notRead, "2 pictures or pages were not read (their images are not kept in the note and no model read them).")
+    const one = row("ready", undefined, [{ job: "read_pages", reason: "image_not_kept", units: 1 }])
+    assert.strictEqual(one.notRead, "1 picture or page was not read (its image is not kept in the note and no model read it).")
   })
 
   it("says that no text was recognised for a picture with no text (SPEC-118 AC-5)", () => {

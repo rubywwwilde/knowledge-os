@@ -251,6 +251,21 @@ def _picture(item, text, assets, directory_name):
     return f"![{label}]({directory_name}/{name})"
 
 
+# The bullets that say something: Docling knows these four, and the note keeps them. Any other bullet is written `- `.
+SIGN_BULLETS = frozenset("✓✔✗✘")
+
+
+def _list_numbers(place, count):
+    """The numbers and signs printed before the lines of a PDF's list, as the reader took them off. A Word file's
+    numbers are Docling's own count, which is not always what Word shows, so they are not written."""
+    members = place.get("members") or []
+    if "page" not in place or len(members) != count:
+        return [""] * count
+    marks = [(member.get("marker") or "").strip() for member in members]
+    return [f"{mark} " if mark and (member.get("ordered") or mark in SIGN_BULLETS) else ""
+            for member, mark in zip(members, marks)]
+
+
 def _block(item, text, assets, directory_name):
     kind = item["kind"]
     if kind == "table":
@@ -261,8 +276,9 @@ def _block(item, text, assets, directory_name):
         return _fenced(text)
     if kind == "list":
         lines = [line for line in text.splitlines() if line.strip()]
-        return "\n".join(f"{' ' * (len(line) - len(line.lstrip()))}- {escape_inline(line.strip())}"
-                         for line in lines)
+        numbers = _list_numbers(item["location"], len(lines)) if "location" in item else [""] * len(lines)
+        return "\n".join(f"{' ' * (len(line) - len(line.lstrip()))}- {escape_inline(number + line.strip())}"
+                         for line, number in zip(lines, numbers))
     return escape_block(text).strip()
 
 
@@ -907,7 +923,8 @@ NO_LOSS_WITH_IMAGE = frozenset({"model_not_configured", "egress_not_allowed", "s
                                 "page_not_authorized", "visual_unit_not_authorized", "no_ocr"})
 
 
-def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset(), left_out=frozenset(), scans=frozenset()):
+def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset(), left_out=frozenset(), scans=frozenset(),
+                      missing=frozenset()):
     """Count the PDF crops that the page job did not read (SPEC-090: the ledger of the page job).
 
     The Office readers of the other kinds note a picture they did not read themselves; the PDF crops are read in
@@ -921,7 +938,10 @@ def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset(
 
     `left_out` holds the numbers of the pictures whose image the worker left out of the note, `scans` those of the
     full-page scans. A picture with neither its image nor a reading is a loss: it is counted `image_not_kept` in place of a
-    reason that is none with the image kept. A scan whose page has text in the note is no loss, and keeps its reason."""
+    reason that is none with the image kept. A scan whose page has text in the note is no loss, and keeps its reason.
+
+    `missing` holds the numbers of the scans whose text is known to be missing from the note: each is counted once, as
+    `text_incomplete`."""
     def counted(picture, reason):
         if picture in left_out and reason in NO_LOSS_WITH_IMAGE and (picture not in scans or picture in no_text):
             return "image_not_kept"
@@ -931,9 +951,11 @@ def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset(
         for picture, reason in unread.items():
             if picture in local and reason in OUTAGE:
                 continue
-            note_not_run(counted(picture, "no_ocr" if picture in no_text and reason not in OUTAGE else reason))
-        for picture in sorted(set(no_text) - set(unread)):
-            note_not_run(counted(picture, "no_ocr"))
+            if reason not in OUTAGE:
+                reason = "text_incomplete" if picture in missing else "no_ocr" if picture in no_text else reason
+            note_not_run(counted(picture, reason))
+        for picture in sorted((set(no_text) | set(missing)) - set(unread)):
+            note_not_run(counted(picture, "text_incomplete" if picture in missing else "no_ocr"))
 
 
 def prepare_office(
@@ -1049,6 +1071,12 @@ def prepare_office(
             reply, admission.pictures = retained
             admission.unchecked = True
             items, aliases = office.reconcile(admission, kind, source, reply)
+        turned = reply["metrics"].get("turned_pages", [])
+        if not isinstance(turned, list) or not all(type(page) is int for page in turned):
+            raise ComparisonError("worker", "comparison_reply_invalid")
+        admission.recognised = frozenset(
+            region["page"] for region in reply["metrics"].get("ocr_regions", ()) if region["text"].strip())
+        admission.turned = frozenset(turned)
         # Validate all locations, assets and table byte ownership before the page role is reachable.
         directory = digest + ".assets"
         office.render_office(items, kind, admission, {}, directory)
@@ -1104,12 +1132,15 @@ def prepare_office(
                     scan_merge.trace_single(trace, [i for i in items if i["location"].get("page") == page],
                                             "page", page, page in (local or {}))
         office.to_original_points(admission, records, reply["metrics"])
+        scans = office.scans_by_number(items) if kind == "pdf" else {}
+        no_text = office.scans_without_text(items, admission) if kind == "pdf" else frozenset()
         note_unread_crops(
-            trial, kind, unread, office.scans_without_text(items, admission) if kind == "pdf" else frozenset(),
-            {number for number, scan in office.scans_by_number(items).items() if scan["location"]["page"] in (local or {})}
-            if kind == "pdf" else frozenset(),
+            trial, kind, unread, no_text,
+            {number for number, scan in scans.items() if scan["location"]["page"] in (local or {})},
             {item["location"]["picture"] for item in items if item.get("left_out") and "picture" in item["location"]},
-            set(office.scans_by_number(items)) if kind == "pdf" else frozenset(),
+            set(scans),
+            {number for number in no_text if scans[number]["location"]["page"] in admission.recognised}
+            | office.turned_scans(scans, admission, local),
         )
         if left_out_count := sum(1 for item in items if item.get("left_out")):
             trace(8, "DOCLING_PICTURES_LEFT_OUT", kind=kind, count=left_out_count)

@@ -107,6 +107,10 @@ class Admission:
     scaled: list = field(default_factory=list)
     # What `_read_tables_once` left out of a PDF's items, in counts: `pages`, `lines`, `pictures` and `kept`.
     read_once: dict = field(default_factory=dict)
+    # The pages of a PDF on which the OCR read some text.
+    recognised: frozenset = frozenset()
+    # The scanned pages whose text the OCR reads only the other way up.
+    turned: frozenset = frozenset()
 
 
 def pdf_geometry(source):
@@ -1879,7 +1883,7 @@ def keep_one_reading(items, kind, admission, granite=None, *, readings=None, dec
     # SPEC-117 part 4: a full-page scan that no reader gave any text says so. The label is made from the page alone, so
     # a second call (after a Granite failure) sets the same words.
     by_number = scans_by_number(kept)
-    for number in scans_without_text(kept, admission):
+    for number in scans_without_text(kept, admission) | turned_scans(by_number, admission, local):
         scan = by_number[number]
         scan["text"] = unread_scan_label(scan["location"]["page"], admission)
         if scan.get("left_out"):
@@ -1915,10 +1919,19 @@ def scans_without_text(items, admission):
     }
 
 
+def turned_scans(scans, admission, local=None):
+    """The picture numbers of the scans that stand turned and that no other reader has read."""
+    outcomes = {slot["picture"]: slot.get("outcome") for slot in admission.pictures}
+    return {number for number, scan in scans.items() if scan["location"]["page"] in getattr(admission, "turned", ())
+            and scan["location"]["page"] not in (local or {}) and outcomes.get(number) != "read"}
+
+
 def unread_scan_label(page, admission):
     """The picture's label for a scan from which no text could be read, with the size it was read at when the page was
     scaled (the factor as a whole percent, half up)."""
-    label = f"No text could be read from the scan on page {page}."
+    label = (f"Most of the text on the scan on page {page} stands turned, and was not read." if page in getattr(admission, "turned", ())
+             else f"Text was recognised on the scan on page {page}, but it could not be placed in this note."
+             if page in getattr(admission, "recognised", ()) else f"No text could be read from the scan on page {page}.")
     for entry in getattr(admission, "scaled", ()):
         if entry["page"] == page:
             percent = min(99, (round(entry["factor"] * 1000) + 5) // 10)
