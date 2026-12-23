@@ -38,6 +38,7 @@ MEDIA_TYPES = {
 }
 ITEM_KINDS = frozenset({"heading", "paragraph", "list", "code", "table", "picture"})
 SOURCE_LIMIT = 16 * 1024 * 1024
+PDF_ITEM_LIMIT = 16384
 REPLY_LIMIT = 48 * 1024 * 1024
 HTML_IMAGE_LIMIT = 24 * 1024 * 1024
 MARKER = re.compile(r"(?m)^\s*<!--mdfy-v\d+-\d+-(?:open-f\d+|close-f\d+|guide|contents)")
@@ -133,7 +134,7 @@ def listed(kind, digest):
     return Trial(root, python, tokenizer, mode)
 
 
-def read_worker(trial, kind, source, *, deadline=None, eligible=None, raster_guard=None):
+def read_worker(trial, kind, source, *, deadline=None, eligible=None, raster_guard=None, pages=None):
     if not Path(SANDBOX).is_file():
         raise ComparisonError("worker", "comparison_network_sandbox_unavailable")
     if not trial.python.is_file() or not os.access(trial.python, os.X_OK):
@@ -156,7 +157,7 @@ def read_worker(trial, kind, source, *, deadline=None, eligible=None, raster_gua
             env["T327_RASTER_GUARD"] = json.dumps(raster_guard, separators=(",",":"))
     if kind == "text":
         command.extend((trial.mode, str(eligible)))
-    limit = docling_route.timeout_seconds()
+    limit = docling_route.worker_seconds(pages)
     timeout = min(limit, deadline - monotonic()) if deadline is not None else limit
     try:
         with tempfile.TemporaryFile(dir=trial.directory) as output:
@@ -186,7 +187,7 @@ def read_worker(trial, kind, source, *, deadline=None, eligible=None, raster_gua
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         raise ComparisonError("worker", "comparison_reply_invalid") from None
     if (not isinstance(reply, dict) or not isinstance(reply.get("items"), list)
-            or len(reply["items"]) > 8192 or (kind not in {"text", "web", "image"} and not reply["items"])
+            or len(reply["items"]) > (PDF_ITEM_LIMIT if kind == "pdf" else 8192) or (kind not in {"text", "web", "image"} and not reply["items"])
             or not isinstance(reply.get("chunks"), list)
             or not isinstance(reply.get("versions"), dict) or not isinstance(reply.get("metrics"), dict)):
         raise ComparisonError("worker", "comparison_reply_invalid")
@@ -901,7 +902,12 @@ def code_facts(code):
     return {"reason": "-", "docling_reason": code}
 
 
-def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset()):
+# The reasons that are no loss when the picture's image is in the note; with the image left out they are one.
+NO_LOSS_WITH_IMAGE = frozenset({"model_not_configured", "egress_not_allowed", "source_not_authorized",
+                                "page_not_authorized", "visual_unit_not_authorized", "no_ocr"})
+
+
+def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset(), left_out=frozenset(), scans=frozenset()):
     """Count the PDF crops that the page job did not read (SPEC-090: the ledger of the page job).
 
     The Office readers of the other kinds note a picture they did not read themselves; the PDF crops are read in
@@ -911,14 +917,23 @@ def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset(
     full-page scans whose page ended with no text from any reader; each is counted once, as `no_ocr`, in place of the
     page job's reason (or with none, when the page job gave none). An outage of the page model keeps its reason
     (SPEC-327 B2): nobody has looked at that scan, and it is read when the model is back; not so for the scans of `local`, which the
-    second local reader has read."""
+    second local reader has read.
+
+    `left_out` holds the numbers of the pictures whose image the worker left out of the note, `scans` those of the
+    full-page scans. A picture with neither its image nor a reading is a loss: it is counted `image_not_kept` in place of a
+    reason that is none with the image kept. A scan whose page has text in the note is no loss, and keeps its reason."""
+    def counted(picture, reason):
+        if picture in left_out and reason in NO_LOSS_WITH_IMAGE and (picture not in scans or picture in no_text):
+            return "image_not_kept"
+        return reason
+
     if trial.default and kind == "pdf":
         for picture, reason in unread.items():
             if picture in local and reason in OUTAGE:
                 continue
-            note_not_run("no_ocr" if picture in no_text and reason not in OUTAGE else reason)
-        for _ in sorted(set(no_text) - set(unread)):
-            note_not_run("no_ocr")
+            note_not_run(counted(picture, "no_ocr" if picture in no_text and reason not in OUTAGE else reason))
+        for picture in sorted(set(no_text) - set(unread)):
+            note_not_run(counted(picture, "no_ocr"))
 
 
 def prepare_office(
@@ -967,7 +982,7 @@ def prepare_office(
             )
 
     try:
-        if len(source) > SOURCE_LIMIT:
+        if len(source) > (MAX_SOURCE_BYTES if kind == "pdf" else SOURCE_LIMIT):
             office.hold("source_limit")
         try:
             admission = office.admit(source, kind, trace, profile=profile)
@@ -996,7 +1011,9 @@ def prepare_office(
                 largest_side_pt=math.floor(max(max(entry["width"], entry["height"]) for entry in admission.scaled) + 0.5),
             )
         starts = 1
-        trace(8, "DOCLING_OFFICE_WORKER_START", kind=kind)
+        pages = len(admission.facts["pages"]) if kind == "pdf" else None
+        limit = docling_route.worker_seconds(pages)
+        trace(8, "DOCLING_OFFICE_WORKER_START", kind=kind, **({"pages": pages, "limit": limit} if pages else {}))
         started = monotonic()
         reply = read_worker(
             trial,
@@ -1004,6 +1021,7 @@ def prepare_office(
             admission.wire,
             deadline=deadline,
             raster_guard=admission.facts if kind == "pdf" else None,
+            pages=pages,
         )
         duration = int((monotonic() - started) * 1000)
         versions = reply["versions"]
@@ -1090,7 +1108,11 @@ def prepare_office(
             trial, kind, unread, office.scans_without_text(items, admission) if kind == "pdf" else frozenset(),
             {number for number, scan in office.scans_by_number(items).items() if scan["location"]["page"] in (local or {})}
             if kind == "pdf" else frozenset(),
+            {item["location"]["picture"] for item in items if item.get("left_out") and "picture" in item["location"]},
+            set(office.scans_by_number(items)) if kind == "pdf" else frozenset(),
         )
+        if left_out_count := sum(1 for item in items if item.get("left_out")):
+            trace(8, "DOCLING_PICTURES_LEFT_OUT", kind=kind, count=left_out_count)
     except (
         office.Held,
         docx.DocxRefusal,
@@ -1146,7 +1168,7 @@ def prepare_office(
     trace(8, "DOCLING_COMPARISON_EXTRACTED", items=len(items), duration_ms=duration)
     if table_text := reply["metrics"].get("table_text"):
         # SPEC-121 part 1.8: the lines the worker recovered from a table and the words it could not, counted
-        if (not isinstance(table_text, list) or len(table_text) > 8192 or not all(
+        if (not isinstance(table_text, list) or len(table_text) > (PDF_ITEM_LIMIT if kind == "pdf" else 8192) or not all(
                 isinstance(entry, dict) and type(entry.get("page")) is int
                 and (entry.get("table") is None or (isinstance(entry["table"], str) and re.fullmatch(r"#/tables/[0-9]+", entry["table"])))
                 and all(type(entry.get(key, 0)) is int and entry.get(key, 0) >= 0 for key in ("lines", "dropped"))

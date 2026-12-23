@@ -342,8 +342,8 @@ def test_windowed_text_gives_the_body_of_one_pass(tmp_path, monkeypatch):
     assert windowed == one
 
 
-def test_a_pdf_of_129_pages_is_still_held_and_an_a3_pdf_is_read_at_a_reduced_size(tmp_path, monkeypatch):
-    assert held(tmp_path / "long", "pdf", measure.build_pdf(129), monkeypatch) == "comparison_office_pdf_page_limit"
+def test_a_pdf_of_601_pages_is_still_held_and_an_a3_pdf_is_read_at_a_reduced_size(tmp_path, monkeypatch):
+    assert held(tmp_path / "long", "pdf", measure.build_pdf(601), monkeypatch) == "comparison_office_pdf_page_limit"
     # SPEC-117 (AC-1): the page over the raster limit is no longer a hold; the worker reads a copy scaled to fit.
     monkeypatch.setattr(measure, "A4", (842, 1191))
     markdown, receipt, events = convert_pdf(tmp_path / "a3", measure.build_pdf(2), monkeypatch)

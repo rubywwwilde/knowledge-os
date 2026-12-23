@@ -17,11 +17,16 @@ from importlib.resources import files
 from pathlib import Path
 from threading import Lock
 
-INPUT_LIMIT = 32 * 1024**2
+INPUT_LIMIT = 50 * 1024**2
 OUTPUT_LIMIT = 48 * 1024**2
 IMAGE_LIMIT = 24 * 1024**2
 ITEM_LIMIT = 8192
-PAGE_LIMIT = 128
+# A PDF's own limits: its pages are read in windows, so its length and size are bounded by time and by the reply.
+PDF_ITEM_LIMIT = 16384
+PAGE_LIMIT = 600
+OTHER_PAGE_LIMIT = 128
+# Without the host's raster guard a PDF is read in windows of this many pages, as it always was.
+DEFAULT_WINDOW = 128
 PAGE_BATCH = 2
 CELL_LIMIT = 100_000
 MAX_TOKENS = 512
@@ -453,11 +458,16 @@ def render_items(doc, kind, captions, resources, metrics, image_total=0, table_t
                 recorded.add(item_id)
         elif isinstance(item, PictureItem):
             image = picture_bytes(item.get_image(doc))
+            # A PDF's picture that would take the total past the limit is read on without its image: its place, page and
+            # caption stay, and the loss is recorded. Other kinds hold the file as before.
+            left_out = kind == "pdf" and image_total + len(image) > IMAGE_LIMIT
+            if left_out:
+                image = b""
             image_total += len(image)
             if image_total > IMAGE_LIMIT:
                 raise WorkerError("image-byte-limit")
             resource = resources.get(item_id)
-            if image or resource:
+            if image or resource or left_out:
                 block = {"id": item_id, "kind": "picture", "location": location}
                 if image:
                     block["image"] = base64.b64encode(image).decode("ascii")
@@ -466,7 +476,8 @@ def render_items(doc, kind, captions, resources, metrics, image_total=0, table_t
                 result.append(block)
                 recorded.add(item_id)
             if not image:
-                metrics["losses"].append({"item": item_id, "reason": "image-unavailable", **location})
+                reason = "image-byte-limit" if left_out else "image-unavailable"
+                metrics["losses"].append({"item": item_id, "reason": reason, **location})
             if resource and "html_caption" in resource:
                 metrics["losses"].append({"item": item_id, "reason": "caption-unavailable", **location})
         elif isinstance(item, TextItem):
@@ -958,10 +969,12 @@ def scan_pass(result, image_total, metrics, source):
         if scans is None:
             scans = pypdfium2.PdfDocument(source)
         data = scan_png(scans, ordinal)
+        left_out = image_total + len(data) > IMAGE_LIMIT
+        if left_out:
+            data = b""
+            metrics["losses"].append({"page": ordinal, "reason": "image-byte-limit"})
         image_total += len(data)
-        if image_total > IMAGE_LIMIT:
-            raise WorkerError("image-byte-limit")
-        if not data:
+        if not data and not left_out:
             metrics["losses"].append({"page": ordinal, "reason": "scan-image-unavailable"})
             continue
         if not ocr_cells:
@@ -969,7 +982,7 @@ def scan_pass(result, image_total, metrics, source):
         scan_assets[ordinal] = {
             "id": f"full-page-scan:{ordinal}", "kind": "picture",
             "text": f"Full-page scan · page {ordinal}",
-            "image": base64.b64encode(data).decode("ascii"),
+            **({"image": base64.b64encode(data).decode("ascii")} if data else {}),
             "location": {
                 "page": ordinal,
                 "bbox": {
@@ -1068,7 +1081,7 @@ def convert_pdf_windows(converter, source, metrics, tokenizer_file):
     import pypdfium2
 
     guard = json.loads(os.environ["T327_RASTER_GUARD"]) if os.environ.get("T327_RASTER_GUARD") else {}
-    window = guard.get("window_pages", PAGE_LIMIT)
+    window = guard.get("window_pages", DEFAULT_WINDOW)
     with closing(pypdfium2.PdfDocument(source)) as probe:
         pages = len(probe)
     if pages > PAGE_LIMIT:
@@ -1117,9 +1130,9 @@ def convert_pdf_windows(converter, source, metrics, tokenizer_file):
             metrics.setdefault("table_text", []).extend(part["table_text"])
         for name in COLLECTIONS:
             offsets[name] += counts[name]
-        if len(items) > ITEM_LIMIT:
+        if len(items) > PDF_ITEM_LIMIT:
             raise WorkerError("item-limit")
-        if len(chunks) > ITEM_LIMIT:
+        if len(chunks) > PDF_ITEM_LIMIT:
             raise WorkerError("chunk-limit")
         del result, doc, found, assets, aliases, proposals
         gc.collect()
@@ -1232,7 +1245,7 @@ def convert_document(converter, kind, source, page_range=None):
     extra = {"page_range": tuple(page_range)} if page_range else {}
     result = converter.convert(
         DocumentStream(name=f"source.{kind}", stream=io.BytesIO(source)),
-        max_num_pages=PAGE_LIMIT,
+        max_num_pages=PAGE_LIMIT if kind == "pdf" else OTHER_PAGE_LIMIT,
         max_file_size=INPUT_LIMIT,
         raises_on_error=False,
         **extra,
@@ -1391,7 +1404,8 @@ def extract(kind, source):
             items, aliases, image_total = render_items(doc, kind, captions, resources, metrics)
             if kind in {"pptx", "xlsx"}:
                 items = position_sections(items, doc, kind, source)
-        if len(items) > ITEM_LIMIT or len(metrics["ocr_regions"]) > ITEM_LIMIT:
+        limit = PDF_ITEM_LIMIT if kind == "pdf" else ITEM_LIMIT
+        if len(items) > limit or len(metrics["ocr_regions"]) > limit:
             raise WorkerError("item-limit")
         if kind != "pdf":
             chunks = chunk_document(doc, items, aliases, tokenizer_file)

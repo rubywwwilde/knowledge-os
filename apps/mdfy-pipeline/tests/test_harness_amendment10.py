@@ -224,10 +224,13 @@ def test_under_the_profile_each_failure_ends_the_unit_failed_with_no_earlier_rea
     stub_office(monkeypatch, fails_with(error))
     earlier_must_not_run(monkeypatch)
     result, trace = converts(path, digest)
-    assert (result.outcome, result.reason) == ("failed", "docling_" + fallback) and result.note is None
+    # A size limit ends with the reason a person reads for it (SPEC-333); every other failure keeps `docling_<fallback>`.
+    expected = {"source_limit": "source_limit", "comparison_markdown_limit": "character_limit"}.get(
+        getattr(error, "reason", None) or str(error), "docling_" + fallback)
+    assert (result.outcome, result.reason) == ("failed", expected) and result.note is None
     failed = trace.one("UNIT_FAILED")
     assert failed["route"] == "docling-comparison"
-    assert failed["reason"] == "docling_" + fallback and failed["docling_reason"]
+    assert failed["reason"] == expected and failed["docling_reason"]
     assert "DOCLING_FALLBACK" not in trace.blocks()
     finished = trace.one("CONVERT_ROUTE_FINISHED")
     assert (finished["route"], finished["outcome"]) == ("docling", "failed")

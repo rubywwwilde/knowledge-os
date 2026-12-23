@@ -47,7 +47,7 @@ NOTHING_UNREAD = frozenset({"text_incomplete", "native_text_repeated", "no_ocr"}
 NOT_LOST = frozenset({"model_not_configured", "egress_not_allowed", "source_not_authorized", "page_not_authorized",
                       "visual_unit_not_authorized", "native_text_repeated", "no_ocr"})
 # Another conversion of the same bytes is not expected to change these: "Partly read" on the file, and no group in Operations.
-SAME_AGAIN = frozenset({"picture_beside", "frame_limit", "frame_bytes_limit", "text_incomplete"})
+SAME_AGAIN = frozenset({"picture_beside", "frame_limit", "frame_bytes_limit", "text_incomplete", "image_not_kept"})
 
 
 @dataclass(frozen=True)

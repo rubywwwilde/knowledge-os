@@ -213,7 +213,7 @@ def test_a_frame_the_normalizer_refuses_in_a_file_of_several_is_one_frame_not_re
 
 
 def test_part_7_holds_on_the_picture_route_only(stand):
-    """A source over the limit on another route keeps `docling_held` under the profile."""
+    """A source over the limit on another route ends `source_limit` under the profile (SPEC-333; it was `docling_held`)."""
     big = stand.tmp / "big.docx"
     with big.open("wb") as stream:
         stream.truncate(50 * 1024**2 + 1)
@@ -223,7 +223,7 @@ def test_part_7_holds_on_the_picture_route_only(stand):
     result = door_steps.convert({"kind": "docx", "source": str(big), "sha256": digest, "epoch": 1}, ModelRoles(), trace,
                                 conversion_unit=UNIT, deadline=monotonic() + 600, confirm_attempt=lambda: None,
                                 cancelled=lambda: False)
-    assert (result.outcome, result.reason) == ("failed", "docling_held")
+    assert (result.outcome, result.reason) == ("failed", "source_limit")
 
 
 def test_the_other_routes_keep_docling_held_for_a_source_over_the_limit():

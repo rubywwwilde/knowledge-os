@@ -53,6 +53,15 @@ def positions(haystack, needle):
 # A line the converter generated or that only structures the note is not content: a heading, a picture, a comment, an alignment
 # label and a picture label (the converter's own markers), an empty emphasis line.
 STRUCTURE = re.compile(r"^\s*(?:#{1,6}\s|!\[|<!--|Uncertain alignment|Visual (?:transcription|description)|_\s*$)")
+# A picture whose image was left out of the note is a line of words, not a link: the module that writes the words says what it is.
+# This file runs alone, so it loads that module by its path.
+NOT_KEPT_LINE = __import__("runpy").run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "picture_labels.py"))["NOT_KEPT_LINE"]
+
+
+def is_structure(line):
+    return bool(STRUCTURE.match(line) or NOT_KEPT_LINE.match(line))
+
+
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[^\W\d_])")
 SHORT_WORDS = 3
 
@@ -72,7 +81,7 @@ def content_lines(source):
         length = len(line.encode())
         if SECOND_READING.match(line):
             after = True
-        elif line.strip() and not STRUCTURE.match(line):
+        elif line.strip() and not is_structure(line):
             pos = 0
             for piece in SENTENCE_END.split(line):
                 offset = line.find(piece, pos)

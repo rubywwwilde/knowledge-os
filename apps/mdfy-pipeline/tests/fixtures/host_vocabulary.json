@@ -1129,6 +1129,7 @@
   "frame_limit",
   "frame_bytes_limit",
   "frame_time_limit",
+  "image_not_kept",
   "comparison_chunks_missing",
   "granite_metal_unavailable",
   "granite_weights_unavailable",

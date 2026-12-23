@@ -1582,3 +1582,76 @@ def test_a_picture_file_without_a_quote_is_a_problem_with_a_clear_message(tmp_pa
     driver.check_file(entry, Stand(), [], None, problems)
     assert any("needs a quote in the manifest" in problem for problem in problems)
     assert any(entry["name"] == e["name"] and "quote" in e for e in driver.CORPUS)   # the manifest carries the slot
+
+
+# --- a file that is still too large says why, and a worker the system killed is tried again ------------------------
+
+LIMIT_ENDS = [
+    ("scope", "comparison_office_pdf_page_limit", "page_limit"),
+    ("scope", "character_limit", "character_limit"),
+    ("normalize", "comparison_markdown_limit", "character_limit"),
+    ("worker", "docling_item_limit", "character_limit"),
+    ("worker", "docling_chunk_limit", "character_limit"),
+    ("worker", "docling_response_size_limit", "character_limit"),
+    ("worker", "comparison_reply_too_large", "character_limit"),
+    ("scope", "comparison_office_receipt_limit", "character_limit"),
+    ("render", "comparison_office_markdown_limit", "character_limit"),
+    ("scope", "comparison_office_source_limit", "source_limit"),
+    ("scope", "comparison_office_projection_limit", "source_limit"),
+    ("scope", "comparison_office_picture_input_limit", "source_limit"),
+    ("worker", "docling_image_byte_limit", "source_limit"),
+    ("worker", "docling_source_size_limit", "source_limit"),
+    ("worker", "comparison_worker_signal_9", "unexpected"),
+    ("worker", "docling_response_invalid", "docling_failed"),
+    ("worker", "comparison_worker_timeout", "docling_timeout"),
+    ("scope", "comparison_office_word_table_ownership", "docling_held"),
+]
+
+
+@pytest.mark.parametrize("stage,code,reason", LIMIT_ENDS)
+def test_under_the_profile_each_inner_code_of_a_limit_ends_the_file_with_its_reason(runtime, tmp_path, monkeypatch, stage, code, reason):
+    monkeypatch.setenv("MEMORY_OS_DSH_PROFILE", "synthetic")
+    path, digest = make_docx(tmp_path)
+    earlier_must_not_run(monkeypatch)
+
+    def refuse(*_args):
+        raise docling_comparison.ComparisonError(stage, code)
+
+    stub_office(monkeypatch, refuse)
+    result, trace = converts(path, digest)
+    assert (result.outcome, result.reason) == ("failed", reason)
+    assert trace.one("UNIT_FAILED")["reason"] == reason and trace.one("UNIT_FAILED")["docling_reason"] == code
+
+
+def test_a_file_over_its_source_limit_ends_source_limit_whatever_its_kind(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("MEMORY_OS_DSH_PROFILE", "synthetic")
+    path, digest = make_docx(tmp_path)
+    earlier_must_not_run(monkeypatch)
+
+    def refuse(*_args):
+        raise SourceError("source_limit")
+
+    stub_office(monkeypatch, refuse)
+    result, _ = converts(path, digest)
+    assert (result.outcome, result.reason) == ("failed", "source_limit")
+
+
+def test_without_the_profile_a_limit_still_falls_back_to_the_earlier_reader(runtime, tmp_path, monkeypatch):
+    path, digest = make_docx(tmp_path)
+    ran = []
+
+    def earlier(*_args):
+        ran.append(True)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(door_steps, "_earlier_convert", earlier)
+
+    def refuse(*_args):
+        raise docling_comparison.ComparisonError("scope", "comparison_office_pdf_page_limit")
+
+    stub_office(monkeypatch, refuse)
+    try:
+        converts(path, digest)
+    except RuntimeError:
+        pass
+    assert ran == [True]

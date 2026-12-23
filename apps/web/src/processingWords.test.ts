@@ -205,6 +205,12 @@ describe("what was not read, and a refused key", () => {
     assert.strictEqual(row("ready", undefined, [{ job: "other", reason: "model_unreachable", units: 1 }]).label, "Ready")
   })
 
+  it("says a picture whose image is not kept and that no model read is a loss", () => {
+    const got = row("ready", undefined, [{ job: "read_pages", reason: "image_not_kept", units: 2 }])
+    assert.strictEqual(got.label, "Partly read")
+    assert.strictEqual(got.notRead, "2 pictures or pages were not read (its image is not kept in the note and no model read it).")
+  })
+
   it("says that no text was recognised for a picture with no text (SPEC-118 AC-5)", () => {
     const got = row("ready", undefined, [{ job: "read_pages", reason: "no_ocr", units: 1 }])
     assert.strictEqual(got.label, "Ready")
@@ -217,7 +223,9 @@ describe("what was not read, and a refused key", () => {
       ["picture_limit", "the picture is too large to decode"],
       ["picture_unsupported", "the picture's format is not one Knowledge OS decodes"],
       ["empty_source", "the file is empty"],
-      ["source_limit", "the file is too large"]
+      ["source_limit", "the file or the pictures in it are too large. Add a smaller copy, or split it into parts"],
+      ["page_limit", "it has too many pages. Split it into parts of up to 600 pages and add them"],
+      ["character_limit", "it has too much text for one note. Split it into parts and add them"]
     ]
     for (const [why, sentence] of words) {
       const got = describeProcessing({ ...base, state: "not_read", final: true, why })

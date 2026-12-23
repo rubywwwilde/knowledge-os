@@ -304,8 +304,8 @@ def held(data):
     return error.value
 
 
-def test_a_pdf_over_128_pages_a_userunit_page_and_an_invalid_box_hold_as_before_with_no_copy_fact(monkeypatch):
-    long = held(blank_pdf(*([A3] * 129)))
+def test_a_pdf_over_600_pages_a_userunit_page_and_an_invalid_box_hold_as_before_with_no_copy_fact(monkeypatch):
+    long = held(blank_pdf(*([A3] * 601)))
     assert long.args[0] == "comparison_office_pdf_page_limit" and "copy" not in long.facts
     unit = held(raw_pdf(A3, page_extra=b"/UserUnit 2"))
     assert unit.args[0] == "comparison_office_pdf_geometry_unsupported" and "copy" not in unit.facts
@@ -317,7 +317,7 @@ def test_a_pdf_over_128_pages_a_userunit_page_and_an_invalid_box_hold_as_before_
 
 
 def test_the_first_pass_holds_where_pdf_geometry_holds():
-    for data, reason in ((blank_pdf(*([A4] * 129)), "pdf_page_limit"),
+    for data, reason in ((blank_pdf(*([A4] * 601)), "pdf_page_limit"),
                          (raw_pdf(A3, page_extra=b"/User#55nit 2"), "pdf_geometry_unsupported")):
         with pytest.raises(office.Held, match=reason):
             office.pdf_oversized(data)

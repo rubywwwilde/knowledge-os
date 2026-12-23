@@ -39,7 +39,7 @@ const permanent = [
   "section_map_unavailable", "source_missing", "source_unreadable", "source_changed", "source_bytes", "source_limit",
   "source_range", "source_start_byte", "source_end_byte", "source_format", "source_frontmatter_unclosed",
   "media_timeout", "media_kind", "media_type", "media_limit", "conversion_failed", "description_failed",
-  "docling_failed", "docling_held", "pages_unread",
+  "docling_failed", "docling_held", "pages_unread", "page_limit", "character_limit",
   "note_too_long", "harness_input_limit"
 ] as const
 

@@ -140,7 +140,9 @@ def source_spans(source, report):
         add(cursor, a, False)
         if item["kind"] == "picture":
             link = PICTURE_LINK.match(source, a, b)
-            end = link.end() if link else b
+            # A picture with no link (its image is not kept) is a line of words: only that line is masked, and the reading
+            # that follows the blank line stays eligible.
+            end = link.end() if link else (source.find(b"\n\n", a, b) if source.find(b"\n\n", a, b) >= 0 else b)
             add(a, end, False)
             add(end, b, True)
         elif item["id"] in duplicates:

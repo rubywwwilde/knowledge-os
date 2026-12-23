@@ -436,6 +436,21 @@ _PICTURE_REFUSALS = {"picture_malformed": "failed", "picture_limit": "failed", "
                      "empty_source": "unsupported"}
 
 
+# What a file is told when a limit stops it (SPEC-333): the reason a person reads for each inner code of a Docling attempt that ends
+# a file for its size. Every other code keeps `docling_<fallback>`. A worker the system killed (signal 9) is a passing failure.
+_LIMIT_ENDS = {
+    "comparison_office_pdf_page_limit": "page_limit", "page_limit": "page_limit",
+    "character_limit": "character_limit", "docling_item_limit": "character_limit", "docling_chunk_limit": "character_limit",
+    "docling_response_size_limit": "character_limit", "comparison_reply_too_large": "character_limit",
+    "comparison_office_receipt_limit": "character_limit", "comparison_office_markdown_limit": "character_limit",
+    "comparison_markdown_limit": "character_limit",
+    "source_limit": "source_limit", "comparison_office_source_limit": "source_limit",
+    "comparison_office_projection_limit": "source_limit", "comparison_office_picture_input_limit": "source_limit",
+    "docling_image_byte_limit": "source_limit", "docling_source_size_limit": "source_limit",
+    "comparison_worker_signal_9": "unexpected",
+}
+
+
 def _picture_refusal(kind, failure, stage, code):
     """SPEC-118 part 7: the outcome a picture refused as a whole ends with under the profile, else None. Only the
     picture route: `docling_route.classify` serves every route and keeps `docling_held` for a source over the limit."""
@@ -494,10 +509,11 @@ def _default_docling(item, roles, trace, deadline, unit, cancelled, confirm_atte
             # SPEC-118 part 7: a picture refused as a whole keeps the reason and outcome the earlier image reader stores.
             trace(10, "UNIT_FAILED", stage=stage, route=route, reason=code, docling_reason=code)
             return StepResult(refusal, code, route=route)
-        trace(10, "UNIT_FAILED", stage=stage, route=route, reason="docling_" + fallback, docling_reason=code)
+        reason = _LIMIT_ENDS.get(code, "docling_" + fallback)
+        trace(10, "UNIT_FAILED", stage=stage, route=route, reason=reason, docling_reason=code)
         if fallback == "unavailable" and docling_route.mark_unavailable():
             trace(9, "DOCLING_RUNTIME_CHECKED", outcome="unavailable", reason="runtime_unavailable")
-        return StepResult("failed", "docling_" + fallback, route=route)
+        return StepResult("failed", reason, route=route)
     trace(8, "DOCLING_FALLBACK", stage=stage, reason="docling_" + fallback, docling_reason=code,
           duration_ms=int((monotonic() - started) * 1000))
     if fallback == "unavailable" and docling_route.mark_unavailable():

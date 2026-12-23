@@ -18,6 +18,9 @@ RETIRED_SETTING = "MEMORY_OS_DOCLING_ALLOWED_SHA256"
 SANDBOX = "/usr/bin/sandbox-exec"
 DEFAULT_TIMEOUT = 240
 MAX_TIMEOUT = 1_200
+# A PDF's worker may take 10 seconds a page, up to 900 s (the conversion unit's 1,200 s leaves Granite its own 240 s).
+PAGE_SECONDS = 10
+PAGES_TIMEOUT = 900
 FOLDER = "docling"
 # The probe imports only the top-level packages (about 0.03 s measured), not the converter's own ~7 s import.
 PROBE_TIMEOUT = 10
@@ -121,6 +124,11 @@ def timeout_setting():
 
 def timeout_seconds():
     return timeout_setting()[0]
+
+
+def worker_seconds(pages=None):
+    """The time a PDF's worker may take: the larger of the setting and 10 s a page, the latter at most 900 s."""
+    return max(timeout_seconds(), min(PAGES_TIMEOUT, PAGE_SECONDS * pages)) if pages else timeout_seconds()
 
 
 def runtime():

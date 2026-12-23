@@ -270,7 +270,7 @@ def test_a_hold_for_a_copy_that_cannot_be_admitted_carries_why_in_the_log_and_in
 def test_a_hold_of_today_has_no_copy_fact(tmp_path, monkeypatch):
     from test_spec117_copy import blank_pdf
 
-    markdown, receipt, events, ledger, error = convert(tmp_path, blank_pdf(*([A4] * 129)), monkeypatch)
+    markdown, receipt, events, ledger, error = convert(tmp_path, blank_pdf(*([A4] * 601)), monkeypatch)
     assert error.reason == "comparison_office_pdf_page_limit"
     [held] = events.of("DOCLING_OFFICE_HELD")
     assert "copy" not in held

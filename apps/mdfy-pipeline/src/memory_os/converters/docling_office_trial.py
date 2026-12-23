@@ -31,7 +31,9 @@ MAX_WINDOW = 8
 EDGE = 4096
 AREA = 12_000_000
 # The worker's input limit (`INPUT_LIMIT` of `docling_structured_child.py`): a reading copy may not pass it.
-WORKER_INPUT_LIMIT = 32 * 1024**2
+WORKER_INPUT_LIMIT = 50 * 1024**2
+# The pages of a PDF (`PAGE_LIMIT` of `docling_structured_child.py`, which imports nothing of this module).
+PDF_PAGE_LIMIT = 600
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = pptx.A
 R = pptx.R
@@ -125,7 +127,7 @@ def pdf_geometry(source):
     kept_pixels, kept_bytes, scan_slot = [], [], [0, 0]
     peak = peak_bytes = 0
     with _pdfium_lock, pypdfium2.PdfDocument(source) as document:
-        if not 1 <= len(document) <= 128:
+        if not 1 <= len(document) <= PDF_PAGE_LIMIT:
             hold("pdf_page_limit")
         for number in range(len(document)):
             with closing(document[number]) as page:
@@ -290,7 +292,7 @@ def pdf_oversized(source):
     _refuse_user_unit(source)
     found = []
     with _pdfium_lock, pypdfium2.PdfDocument(source) as document:
-        if not 1 <= len(document) <= 128:
+        if not 1 <= len(document) <= PDF_PAGE_LIMIT:
             hold("pdf_page_limit")
         for number in range(len(document)):
             with closing(document[number]) as page:
@@ -1541,6 +1543,18 @@ def _read_tables_once(items, admission):
     return items, gone
 
 
+from ..picture_labels import not_kept_words  # noqa: E402  (the words are shared with the readers of the note)
+
+
+def _left_out(reply):
+    """The ids of the pictures and scans whose images the worker left out, from its losses."""
+    left = set()
+    for loss in reply.get("metrics", {}).get("losses", ()):
+        if isinstance(loss, dict) and loss.get("reason") == "image-byte-limit":
+            left.add(loss["item"] if isinstance(loss.get("item"), str) else f"full-page-scan:{loss.get('page')}")
+    return left
+
+
 def reconcile(admission, kind, source, reply):
     from .docling_comparison import _slide_notes
 
@@ -1579,10 +1593,16 @@ def reconcile(admission, kind, source, reply):
             hold("pdf_region_ownership")
         loc.update(page_width=page["width"], page_height=page["height"])
     items, aliases = _read_tables_once(items, admission)
+    left_out = _left_out(reply)
     for item in items:
         if item["kind"] == "picture":
             loc = item["location"]
             number = loc["page"]
+            if item["id"] in left_out and "image" not in item:
+                # The worker left this picture's image out (the total of a PDF's images is over its limit): its place, page and
+                # caption stay, and the place says so.
+                item["left_out"] = True
+                item["text"] = f"{item.get('text') or 'Picture ' + str(len(admission.pictures) + 1)} ({not_kept_words(number)})"
             slot = dict(
                 page=number,
                 bbox=dict(loc["bbox"]),
@@ -1860,7 +1880,10 @@ def keep_one_reading(items, kind, admission, granite=None, *, readings=None, dec
     # a second call (after a Granite failure) sets the same words.
     by_number = scans_by_number(kept)
     for number in scans_without_text(kept, admission):
-        by_number[number]["text"] = unread_scan_label(by_number[number]["location"]["page"], admission)
+        scan = by_number[number]
+        scan["text"] = unread_scan_label(scan["location"]["page"], admission)
+        if scan.get("left_out"):
+            scan["text"] += f" ({not_kept_words(scan['location']['page'])})"
     facts = {"pages": len(read), "items": len(replaced), "unread": len(scans) - len(read) - len(local)}
     if granite is not None:
         facts["local"] = len(local)
