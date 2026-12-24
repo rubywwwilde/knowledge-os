@@ -883,8 +883,14 @@ CLIENTS_UNKNOWN_WAIT_S = 120.0   # an ordinary install: how long a server may ta
 
 
 def wait_for_clients(config: Config, platform: Platform, update_id: str, waits=None) -> None:
-    """Waits until no browser tab is open. `waits` (a `store_copy.Waits`) says what the wait waits for, and again every 30 seconds."""
+    """Waits until no browser tab is open. `waits` (a `store_copy.Waits`) says what the wait waits for, and again every 30 seconds.
+    The notice on the screen comes at once, when the number of tabs changes, and every 30 seconds, not at every look."""
+    try:
+        from store_copy import WAIT_NOTE_EVERY_S as note_every_s
+    except ImportError:          # not every install has that file beside this one (see `plain`)
+        note_every_s = 30.0
     waited, unknown_since = 0.0, None
+    noted: tuple | None = None   # the last notice: `(tabs, when)`
     current = None   # the wait that is being said now: `(Wait, what)`
 
     def watch(what: str | None = None, limit: float = 0.0) -> None:
@@ -915,7 +921,9 @@ def wait_for_clients(config: Config, platform: Platform, update_id: str, waits=N
             if count == 0:
                 event(9, "wait_for_clients", "CLIENTS_CLOSED", update_id, waited_s=int(waited))
                 return
-            platform.notify("Update", f"Close every Knowledge OS tab to go on. Open now: {count}")
+            if noted is None or noted[0] != count or time.monotonic() - noted[1] >= note_every_s:
+                noted = (count, time.monotonic())
+                platform.notify("Update", f"Close every Knowledge OS tab to go on. Open now: {count}")
             if waited >= config.client_wait_seconds:
                 if current is not None:
                     current.outcome = "timeout"

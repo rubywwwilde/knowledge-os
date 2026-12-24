@@ -593,6 +593,8 @@ Add a folder that holds one small PDF, one scanned page, one DOCX and one short 
 
 [deployment.md](deployment.md), "Update", then the parts below that changed.
 
+With the **Update** command ([operations.md](operations.md)), an open browser tab of the app holds the update: it waits for up to an hour, and goes on by itself when every tab is closed.
+
 A Mac installed from a bundle takes the git step from a bundle of the commits since the last one it got. Whoever gives it, with `main` at the commit to install (with nothing new since the last bundle, git refuses to make an empty one):
 
 ```sh

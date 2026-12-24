@@ -179,6 +179,24 @@ class Waiting(unittest.TestCase):
         self.assertIn("say how many browser tabs are open on port 8911", lines[0])
         self.assertIn("every browser tab of the app to be closed on port 8911", lines[1])
 
+    def test_an_open_tab_is_notified_at_once_when_the_number_changes_and_every_thirty_seconds(self):
+        config = updater.Config(clone=Path("."), state=Path("."))                  # the real poll, once a second
+        for name, modules in (("the store's file beside it", {}), ("without that file", {"store_copy": None})):
+            now, notes = [0.0], []
+
+            class Platform:
+                def client_count(self):
+                    return 1 if now[0] < 65 else 2 if now[0] < 70 else 0
+
+                def notify(self, _title, text):
+                    notes.append((now[0], text.rsplit(" ", 1)[1]))
+
+            with self.subTest(name), mock.patch.dict(sys.modules, modules), mock.patch.object(updater.time, "monotonic", lambda: now[0]), \
+                    mock.patch.object(updater.time, "sleep", lambda s: now.__setitem__(0, now[0] + s)):
+                updater.wait_for_clients(config, Platform(), "-")
+                self.assertEqual(notes, [(0, "1"), (30, "1"), (60, "1"), (65, "2")])
+                self.assertEqual(now[0], 70)                                       # the wait itself still looks every second
+
 
 class Corrections(unittest.TestCase):
     """The review's corrections to part 1."""

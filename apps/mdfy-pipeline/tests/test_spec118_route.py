@@ -174,7 +174,7 @@ def test_a_kazakh_scan_over_the_old_limit_keeps_the_ocr_text_and_granite_reads_n
 
 @pytest.mark.parametrize("granite", [False, pytest.param(True, marks=needs_granite)])
 @pytest.mark.parametrize("name,data", [("blank-photo.jpg", None), ("blank-small.png", "small")])
-def test_a_picture_with_no_text_says_so_and_is_counted_no_ocr_once(stand, name, data, granite):
+def test_a_picture_with_no_text_says_so_and_is_counted_once(stand, name, data, granite):
     if data is None:
         data = pictures.blank_photo()
     else:
@@ -182,9 +182,10 @@ def test_a_picture_with_no_text_says_so_and_is_counted_no_ocr_once(stand, name, 
     got = convert(stand, data, name=name, granite=granite)
     assert got.result.outcome == "done"
     assert "No text could be read from picture 1." in got.body and "not read: model" not in got.body
-    assert got.not_run == {"no_ocr": 1}
+    # SPEC-339: no page model was set up, so nobody has looked at the picture. With Granite too: it gets no picture in which the OCR found nothing.
+    assert got.not_run == {"model_not_configured": 1}
     [line] = got.trace.of("MODEL_JOB_NOT_RUN")
-    assert line["reason"] == "no_ocr" and line["units"] == 1
+    assert line["reason"] == "model_not_configured" and line["units"] == 1
 
 
 # ---- AC-6: a picture of several frames is read frame by frame ----
