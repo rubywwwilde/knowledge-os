@@ -7,12 +7,12 @@ import pytest
 
 from memory_os.converters import docling_comparison, docling_image_trial
 from memory_os.not_run import collecting
-from memory_os.page_gate import OUTAGE
+from memory_os.page_gate import OUTAGE, SETTINGS
 
 
 @pytest.mark.parametrize("reason", sorted(OUTAGE) + ["model_refused", "model_abstained", "egress_not_allowed"])
 def test_an_outage_is_kept_as_the_reason_of_a_scan_or_a_frame_with_no_text(reason):
-    counted = reason if reason in OUTAGE else "no_ocr"
+    counted = reason if reason in OUTAGE | SETTINGS else "no_ocr"      # a setting too: nobody has looked at it (SPEC-339)
     with collecting() as noted:
         docling_comparison.note_unread_crops(SimpleNamespace(default=True), "pdf", {1: reason}, {1, 2})
     assert dict(noted) == ({counted: 1, "no_ocr": 1} if counted != "no_ocr" else {"no_ocr": 2})

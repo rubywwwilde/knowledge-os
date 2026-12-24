@@ -1181,10 +1181,10 @@ def test_a_picture_that_nothing_read_reaches_the_ledger_of_the_image_route():
     with not_run.collecting() as noted:
         docling_image_trial.note_unread_pictures(frames, readings, ledger)
     assert dict(noted) == {"egress_not_allowed": 1}
-    # SPEC-118 part 4: a frame with no text is counted `no_ocr`, whatever the page job said of it.
+    # A frame with no text too keeps the reason of a setting (SPEC-339); of any other answer it is counted `no_ocr` (SPEC-118 part 4).
     with not_run.collecting() as noted:
         docling_image_trial.note_unread_pictures(frames, readings, ledger, no_text={1})
-    assert dict(noted) == {"no_ocr": 1}
+    assert dict(noted) == {"egress_not_allowed": 1}
 
 
 # --- the scenario driver ------------------------------------------------------------------------------------------

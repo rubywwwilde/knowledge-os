@@ -369,13 +369,14 @@ def note_unread_pictures(frames, readings, ledger, no_text=(), local=()):
     """Count a picture that nothing read, as the earlier reader does (SPEC-090): by the reason of its scan, or, for a
     frame with no text (SPEC-118 part 4), `no_ocr`, whatever the page job said. An outage of the page model comes before both (SPEC-327,
     B2): nobody has looked at that frame, or its words were read and its visual description was not, and it is read when the model is
-    back. `local` holds the frames whose words the second local reader read. One count per frame, one call, after the last render."""
+    back. So does a setting that kept the frame from the model (SPEC-339). `local` holds the frames whose words the second local reader
+    read. One count per frame, one call, after the last render."""
     from ..not_run import note_not_run
-    from ..page_gate import OUTAGE
+    from ..page_gate import OUTAGE, SETTINGS
     refused = {(entry["picture"], entry["mode"]): entry["outcome"] for entry in ledger}
     for ordinal in frames:
         scan, describe = refused.get((ordinal, "scan")), refused.get((ordinal, "describe"))
-        if scan in OUTAGE and ordinal not in local:
+        if scan in OUTAGE | SETTINGS and ordinal not in local:
             note_not_run(scan)
         elif describe in OUTAGE:
             note_not_run(describe)

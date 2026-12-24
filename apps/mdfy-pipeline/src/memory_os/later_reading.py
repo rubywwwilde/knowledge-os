@@ -46,8 +46,10 @@ NOTHING_UNREAD = frozenset({"text_incomplete", "native_text_repeated", "no_ocr"}
 # Not lost: nothing was there, or the owner chose it. The same list decides "Partly read" in the web app (`processingWords.ts`).
 NOT_LOST = frozenset({"model_not_configured", "egress_not_allowed", "source_not_authorized", "page_not_authorized",
                       "visual_unit_not_authorized", "native_text_repeated", "no_ocr"})
+# The word for a picture that the settings of its conversion kept from the page model, while those of today let the whole file go to it.
+SET_UP_SINCE = "page_model_set_up_since"
 # Another conversion of the same bytes is not expected to change these: "Partly read" on the file, and no group in Operations.
-SAME_AGAIN = frozenset({"picture_beside", "frame_limit", "frame_bytes_limit", "text_incomplete", "image_not_kept"})
+SAME_AGAIN = frozenset({"picture_beside", "frame_limit", "frame_bytes_limit", "text_incomplete", "image_not_kept", "region_geometry_unsupported"})
 
 
 @dataclass(frozen=True)
@@ -105,14 +107,24 @@ def unread_units(entries) -> int:
 
 # ---- the store ---------------------------------------------------------------------------------------------------------------
 
-def load(db, item_id: str | None = None) -> dict[str, Unread]:
-    """The files with unread pictures; every file, or one."""
+def today(entries: list, digest: str, reads_whole) -> list:
+    """The entries of a file in the words of today's settings. The store keeps the reason of the conversion, so a model that is removed
+    again, or a rule, brings the earlier word back. `reads_whole(digest)`: whether every page of the file may go to a page model now."""
+    of_settings = [entry["job"] == "read_pages" and entry["reason"] in page_gate.SETTINGS for entry in entries]
+    if not any(of_settings) or not reads_whole(digest):
+        return entries
+    return [{**entry, "reason": SET_UP_SINCE} if changed else entry for entry, changed in zip(entries, of_settings)]
+
+
+def load(db, item_id: str | None = None, reads_whole=lambda digest: False) -> dict[str, Unread]:
+    """The files with unread pictures, by today's settings; every file, or one."""
     mark, params = ("", ()) if item_id is None else (" AND item_id = ?", (item_id,))
     found = {}
     for row in db.execute("SELECT item_id, sha256, epoch, receipt, describe, stage_at, convert_jobs_not_run FROM items "
                           "WHERE convert_jobs_not_run IS NOT NULL AND convert = 'done'" + mark, params).fetchall():
         try:
-            entries = [entry for entry in json.loads(row["convert_jobs_not_run"]) if entry["job"] == "read_pages"]
+            entries = [entry for entry in today(json.loads(row["convert_jobs_not_run"]), row["sha256"], reads_whole)
+                       if entry["job"] == "read_pages"]
         except (ValueError, TypeError, KeyError):
             continue      # one row that cannot be understood never stops the others, nor the start of the service
         lost = {entry["reason"] for entry in entries} - NOT_LOST

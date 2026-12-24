@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { readFileSync } from "node:fs"
-import { couldNotBeRead, operationsShapeOk, pressAnswer, readOperationsAnswer, toChange, unavailableForThisRead, unreadLines, unreadWords, updateWords } from "./operationsWords.ts"
+import { beforePress, couldNotBeRead, operationsShapeOk, pressAnswer, readOperationsAnswer, toChange, unavailableForThisRead, unreadLines, unreadWords, updateWords } from "./operationsWords.ts"
 
 // The owner's class is a list in the server's table; every code in it must tell the person what to change.
 const ownerCodes = (): ReadonlyArray<string> => {
@@ -29,6 +29,16 @@ describe("what to change", () => {
       }
       if (/in Models|open Models/u.test(words)) assert.include(models, "<h1 class=\"kos-title\">Models</h1>", code)
     }
+  })
+
+  // SPEC-339, AC-3
+  it("says the price of a press for the group of unread pictures and for no other", () => {
+    assert.deepEqual(Object.keys(beforePress), ["pages_unread"])
+    for (const part of ["at most 500 files", "up to 16 pictures of each", "describes the file again", "A cloud model bills for both; no figure is known before", "A file with more pictures, or with one the model could not read, stays here"]) {
+      assert.include(beforePress["pages_unread"], part)
+    }
+    const page = readFileSync(new URL("./workspaceHealth.tsx", import.meta.url), "utf8")
+    assert.include(page, "beforePress[group.reason]")
   })
 
   it("reads the operations answer tolerantly: a changed shape is not drawn", () => {

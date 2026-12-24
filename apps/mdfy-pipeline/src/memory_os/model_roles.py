@@ -293,6 +293,15 @@ class ModelRoles:
             return "page_not_authorized" if unit == "page" else "visual_unit_not_authorized"
         return None
 
+    def reads_whole(self, digest):
+        """Whether a page model is set up and every page and picture of the file may go to it."""
+        if self.page_role is None:
+            return False
+        if self.policy is None:
+            return self.allowed_digest is None
+        decision = self.policy.decide(self.page_role.provider, "pages", self.page_role.name, digest)
+        return decision.allowed and decision.pages is None
+
     def page_reader(self, digest, *, unit="page"):
         """Create a fresh per-unit call budget. Each invocation handles one visual subunit.
 

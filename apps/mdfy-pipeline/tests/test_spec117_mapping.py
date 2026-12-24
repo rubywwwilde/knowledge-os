@@ -245,17 +245,17 @@ def counted(items, slots, unread, kind="pdf", trial=Counted):
     return dict(ledger)
 
 
-def test_a_page_with_no_text_is_counted_once_as_no_ocr_in_place_of_the_slots_reason():
+def test_a_page_with_no_text_is_counted_once_and_keeps_the_reason_of_a_setting():
     items = [scan(1, 1), scan(2, 2), paragraph(2)]
     slots = outcomes((1, "model_not_configured"), (2, "model_not_configured"))
-    assert counted(items, slots, {1: "model_not_configured", 2: "model_not_configured"}) == \
-        {"no_ocr": 1, "model_not_configured": 1}
+    # a setting's reason stays: no model has looked at the page (SPEC-339)
+    assert counted(items, slots, {1: "model_not_configured", 2: "model_not_configured"}) == {"model_not_configured": 2}
 
 
-def test_a_refusal_of_the_page_model_gives_way_to_no_ocr_and_an_abstention_is_counted_when_nothing_read_the_page():
+def test_a_rule_that_refused_a_page_keeps_its_reason_and_an_abstention_is_counted_when_nothing_read_the_page():
     items = [scan(1, 1), scan(2, 2)]
     slots = outcomes((1, "egress_not_allowed"), (2, "model_abstained"))
-    assert counted(items, slots, {1: "egress_not_allowed", 2: "model_abstained"}) == {"no_ocr": 2}
+    assert counted(items, slots, {1: "egress_not_allowed", 2: "model_abstained"}) == {"egress_not_allowed": 1, "no_ocr": 1}
 
 
 def test_a_scan_with_text_keeps_its_reason_and_a_picture_that_is_not_a_scan_keeps_its_own():

@@ -255,6 +255,10 @@ weights = "/Users/USER/.local/share/knowledge-os/models/ggml-large-v3-turbo.bin"
 gpu = true
 
 # Pictures: scans, photos and drawings in documents.
+# Set this up before you add folders. Files that came in before it keep their text; their pictures are read after one press of Retry now
+# on 'pages unread' in the Operations view.
+# Reading pages has no cost figure, in the log or on the page, and `spend_cap_per_day` does not count it: that limit is for answers. Only the
+# limit of 16 pictures a file holds it. With a cloud model set a limit with the provider.
 [jobs.read_pages]
 use = ["openrouter:deepseek/deepseek-v4.1-flash"]
 
@@ -455,6 +459,8 @@ weights = "/Users/USER/.local/share/knowledge-os/models/ggml-large-v3-turbo.bin"
 gpu = true
 
 # Pictures: scans, photos and drawings in documents. The model must read images.
+# Set this up before you add folders. Files that came in before it keep their text; their pictures are read after one press of Retry now
+# on 'pages unread' in the Operations view.
 [jobs.read_pages]
 use = ["mac_llm:your-local-model-id"]
 

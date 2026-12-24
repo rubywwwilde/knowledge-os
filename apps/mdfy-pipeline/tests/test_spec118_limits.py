@@ -314,18 +314,18 @@ def no_items(n, png):
     return reply | {"items": [], "chunks": []}
 
 
-def test_a_frame_with_no_text_says_so_and_is_counted_no_ocr_once(tmp_path, monkeypatch):
+def test_a_frame_with_no_text_says_so_and_is_counted_once(tmp_path, monkeypatch):
     stub_workers(monkeypatch, behaviour={1: no_items})
     text, receipt, ledger = counted(base.source_image(), monkeypatch, tmp_path)
     assert "No text could be read from picture 1." in text and "not read: model" not in text
-    assert ledger == {"no_ocr": 1}
+    assert ledger == {"model_not_configured": 1}      # no model has looked at it (SPEC-339)
 
 
 def test_a_frame_whose_only_item_is_a_layout_region_has_no_text_either(tmp_path, monkeypatch):
     stub_workers(monkeypatch, region_only=True)
     text, receipt, ledger = counted(base.source_image(), monkeypatch, tmp_path)
     assert "Figure in picture 1" in text and "No text could be read from picture 1." in text
-    assert ledger == {"no_ocr": 1}
+    assert ledger == {"model_not_configured": 1}      # no model has looked at it (SPEC-339)
 
 
 def test_a_frame_with_text_keeps_its_line_count_and_reason(tmp_path, monkeypatch):
@@ -342,12 +342,12 @@ def refused_reading(reason):
     return read_visual
 
 
-def test_a_page_job_that_abstained_or_refused_on_a_frame_with_no_text_is_counted_no_ocr_not_its_own_reason(tmp_path, monkeypatch):
+def test_a_frame_with_no_text_is_counted_no_ocr_when_the_page_job_abstained_and_by_its_reason_when_a_rule_refused_it(tmp_path, monkeypatch):
     for reason in ("model_abstained", "egress_not_allowed"):
         stub_workers(monkeypatch, behaviour={1: no_items})
         monkeypatch.setattr(visual_input, "read_visual", refused_reading(reason))
         text, receipt, ledger = counted(base.source_image(), monkeypatch, tmp_path / reason, roles=base.recorded_roles())
-        assert ledger == {"no_ocr": 1}, reason
+        assert ledger == {"no_ocr" if reason == "model_abstained" else reason: 1}, reason
         assert "No text could be read from picture 1." in text
         # the page job's refusal stays in the receipt's ledger of readings
         assert {e["outcome"] for e in receipt["image"]["visual"]} == {reason}
@@ -431,7 +431,7 @@ def test_a_frame_whose_granite_reply_was_refused_at_rendering_is_judged_on_what_
     monkeypatch.setattr(trial, "note_unread_pictures", lambda *a, **k: spy.append(1) or original(*a, **k))
     text, receipt, ledger = counted(base.source_image(), monkeypatch, tmp_path)
     assert "Granite reading" not in text and "No text could be read from picture 1." in text
-    assert ledger == {"no_ocr": 1} and spy == [1]       # the count is made once, after the last compose
+    assert ledger == {"model_not_configured": 1} and spy == [1]       # the count is made once, after the last compose
 
 
 # ---- AC-7: the host relays the new lines ----

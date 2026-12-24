@@ -43,7 +43,8 @@ def timestamp() -> str:
 class DoorStore:
     """Keep receipts and unit history with the current result in one database."""
 
-    def __init__(self, instance: Path, operation: str = "-"):
+    def __init__(self, instance: Path, operation: str = "-", *, reads_whole=lambda digest: False):
+        self.reads_whole = reads_whole      # whether the settings of today let every page of a file go to a page model (SPEC-339)
         self.db = sqlite3.connect(instance / DATABASE_NAME, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         # Whether this open brought the store to `SCHEMA_VERSION` (`memory-os migrate` says so when it did not).
@@ -166,7 +167,7 @@ class DoorStore:
             self.publisher_id = self.db.execute("SELECT publisher_id FROM publication_stream WHERE id = 1").fetchone()[0]
             self._status_indexes()
             self.skipped = self._skipped()
-            self.unread = later_reading.load(self.db)   # SPEC-327 B2: the files with unread pictures, kept in the same way
+            self.unread = later_reading.load(self.db, None, reads_whole)   # SPEC-327 B2: the files with unread pictures, kept in the same way
             if migrating:
                 self.migrated = True
                 _trace(9, "migrate", "MIGRATION_FINISHED", operation, to_version=SCHEMA_VERSION, items=items,
@@ -316,7 +317,7 @@ class DoorStore:
             del self.skipped[key]
         self.skipped.update(self._skipped(item_id))
         self.unread.pop(item_id, None)
-        self.unread.update(later_reading.load(self.db, item_id))
+        self.unread.update(later_reading.load(self.db, item_id, self.reads_whole))
 
     def recoverable_descriptions(self) -> list[str]:
         """C5: the items whose description ended `skipped / model_not_configured` in the current epoch with the check `image_missing`

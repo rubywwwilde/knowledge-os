@@ -214,12 +214,12 @@ def test_the_largest_side_is_rounded_half_up(tmp_path, monkeypatch):
     (A4, "No text could be read from the scan on page 1."),
     (A3, "No text could be read from the scan on page 1. The page was read at 76 % of its size."),
 ])
-def test_a_blank_scan_keeps_its_picture_says_no_text_was_read_and_is_counted_once_as_no_ocr(tmp_path, monkeypatch, size, label):
+def test_a_blank_scan_keeps_its_picture_says_no_text_was_read_and_is_counted_once(tmp_path, monkeypatch, size, label):
     markdown, receipt, events, ledger, error = convert(tmp_path, scan_pdf(size, blank=True), monkeypatch)
     # a page with a picture and no text has no chunk to hand over, and nothing needs one: `ready` with no chunk (SPEC-121)
     assert error is None and (receipt["status"], receipt["reason"], receipt["chunks"]) == ("ready", None, [])
     assert f"![{label}](" in markdown
-    assert ledger == {"no_ocr": 1}
+    assert ledger == {"model_not_configured": 1}        # SPEC-339: no page model was set up, so nobody has looked at the scan
     scan = next(item for item in receipt["items"] if item["id"] == "full-page-scan:1")
     assert scan["location"]["supplement"] == "full-page-scan" and not any(
         item["kind"] != "picture" for item in receipt["items"])
@@ -241,7 +241,7 @@ def test_a_second_call_after_a_granite_failure_leaves_the_label_and_the_count_as
     markdown, receipt, events, ledger, error = convert(tmp_path, scan_pdf(size, blank=True), monkeypatch)
     assert error is None and seen[-2:] == [True, False]
     assert "![No text could be read from the scan on page 1." in markdown
-    assert ledger == {"no_ocr": 1}
+    assert ledger == {"model_not_configured": 1}        # SPEC-339: no page model was set up, so nobody has looked at the scan
     [finished] = events.of("GRANITE_READ_FINISHED")
     assert finished["outcome"] == "failed" and finished["count"] == 0
 

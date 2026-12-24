@@ -101,7 +101,14 @@ export const OperationsToolHandlers = OperationsTools.toLayer(Effect.gen(functio
       const request = yield* McpSchema.McpRequestContext
       const operationId = randomUUID()
       yield* operations.checkRetry(input.stage, input.reason, operationId)
-      const answer = yield* ask(request, `An agent asks to retry the ${input.stage} work of this workspace that failed with ${input.reason}. Retry it?`)
+      // What this press does and costs is said before it, as beside the button of the page (SPEC-339, AC-3).
+      const unread = input.stage === "convert" && input.reason === "pages_unread"
+      const files = unread ? (yield* operations.status(operationId)).groups.find((group) => group.stage === "convert" && group.reason === input.reason)?.count : null
+      const answer = yield* ask(request, unread
+        ? `An agent asks to read the pictures that were left unread in ${files ?? "an unknown number of"} file(s) of this workspace. One retry takes at most 500 files, reads up to 16 pictures of each ` +
+          "and describes the file again. A cloud model bills for both; no figure is known before. A file with more pictures, or with one the model could not read, stays here, " +
+          "and every retry reads and bills its first 16 again. Retry it?"
+        : `An agent asks to retry the ${input.stage} work of this workspace that failed with ${input.reason}. Retry it?`)
       if (answer !== "accepted") {
         yield* Effect.sync(() => pipelineTrace("McpOperations", "OPERATIONS_ACTION", {
           workspace: operations.workspace, operation_id: operationId, channel: "mcp", action: "retry_group", confirmation: answer

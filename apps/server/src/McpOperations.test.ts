@@ -10,6 +10,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { GraphRun } from "./GraphRun.ts"
+import { ModelsPageCheck } from "./Pipeline.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import { recordDiagnostic } from "./OperationsDiagnostics.ts"
 import { OperationsToolHandlers, OperationsTools } from "./McpOperations.ts"
@@ -35,7 +36,7 @@ const rows = (reason: string, count: number) => Array.from({ length: count }, (_
   state: "failed", stage: "describe", reason, convert: { state: "done" }, describe: { state: "failed", reason }, contentId: "sha256:" + String(index).padStart(64, "0")
 }))
 
-const setup = async (capabilities: Record<string, unknown>, updater?: string) => {
+const setup = async (capabilities: Record<string, unknown>, updater?: string, groups: ReadonlyArray<object> = []) => {
   const reprocessed: Array<[string, string]> = []
   const graphStarts: Array<string> = []
   const failed = [...rows("model_timeout", 3), ...rows("attempts_exhausted", 2)]
@@ -60,7 +61,10 @@ const setup = async (capabilities: Record<string, unknown>, updater?: string) =>
       McpServer.toolkit(OperationsTools),
       McpServer.layerHttp({ name: "test", version: "0", path: "/mcp", protocols: [McpProtocol.v2025_06_18], allowedOrigins: [], allowSessionTermination: true })
     ).pipe(Layer.provide([
-      OperationsToolHandlers.pipe(Layer.provide([view, graph, Layer.succeed(CurrentWorkspace, { id: "ws-test", env: {}, dataDir: directory } as any),
+      OperationsToolHandlers.pipe(Layer.provide([view, graph, ...(groups.length === 0 ? [] : [Layer.succeed(ModelsPageCheck, ModelsPageCheck.of({
+        latest: Effect.succeed({ kind: "not_checked" }),
+        workerHealth: async () => ({ operation: "019063d0-b3a3-74de-a863-52dd960ea9fe", activity: "idle", attemptLimit: 3, latestError: null, groups }) as any
+      }))]), Layer.succeed(CurrentWorkspace, { id: "ws-test", env: {}, dataDir: directory } as any),
         ...(updater === undefined ? [] : [ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: directory, KWIZ_UPDATER_STATE: updater }))])])),
       LocalOnly.layer, HttpServer.layerServices, NodeServices.layer
     ])),
@@ -164,6 +168,23 @@ describe("the operations tools", () => {
     const none = await world.asking("retry_group", { stage: "describe", reason: "model_unreachable" }, yes)
     expect(none.reply.result.structuredContent).toMatchObject({ outcome: "nothing_to_retry", units: 0 })
     expect(world.reprocessed).toHaveLength(3)
+  })
+
+  // SPEC-339, AC-3
+  it("says how many files a retry of the unread pictures reads and what it costs, before the yes, and says it of no other group", async () => {
+    const group = { stage: "convert", state: "failed", reason: "pages_unread", check: null, count: 3, oldestWaitMs: 0, retryInMs: null, attempts: 0 }
+    const world = await setup({ elicitation: { form: {} } }, undefined, [group])
+    const question = async (reason: string) => {
+      const { reply, questions } = await world.asking("retry_group", { stage: "convert", reason }, no)
+      expect(text(reply)).toContain("person_declined")
+      return questions[0].message as string
+    }
+    const asked = await question("pages_unread")
+    for (const part of ["in 3 file(s)", "at most 500 files", "up to 16 pictures of each", "describes the file again", "A cloud model bills for both; no figure is known before", "A file with more pictures, or with one the model could not read, stays here", "its first 16 again"]) {
+      expect(asked).toContain(part)
+    }
+    expect(await question("model_timeout")).toBe("An agent asks to retry the convert work of this workspace that failed with model_timeout. Retry it?")
+    expect(world.reprocessed).toEqual([])
   })
 
   it("starts one graph run through the graph's own admission, and refuses a group that is not a failure", async () => {

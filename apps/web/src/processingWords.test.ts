@@ -138,7 +138,7 @@ describe("what was not read, and a refused key", () => {
     assert.strictEqual(got.label, "Partly read")
     assert.strictEqual(
       got.title,
-      "Converted and enriched. Text is missing from the note in 2 places. 3 pictures or pages were not read (no page model is set up)."
+      "Converted and enriched. Text is missing from the note in 2 places. 3 pictures or pages were not read (no page model was set up when the file was converted)."
     )
   })
 
@@ -205,6 +205,15 @@ describe("what was not read, and a refused key", () => {
     assert.strictEqual(row("ready", undefined, [{ job: "other", reason: "model_unreachable", units: 1 }]).label, "Ready")
   })
 
+  // SPEC-339: the picture a setting kept from the page model is a loss from the day the settings would let the file go there.
+  it("reads Partly read and names the button for a picture the settings of today would send to the page model", () => {
+    const got = row("ready", undefined, [{ job: "read_pages", reason: "page_model_set_up_since", units: 1 }])
+    assert.strictEqual(got.label, "Partly read")
+    assert.strictEqual(got.notRead, "1 picture or page was not read (the settings did not let the page model read it when the file was converted; " +
+      "now they do: press Retry now on 'pages unread' in Operations).")
+    assert.include(row("ready", undefined, [{ job: "read_pages", reason: "page_model_set_up_since", units: 3 }]).notRead, "read them when")
+  })
+
   it("says a picture whose image is not kept and that no model read is a loss", () => {
     const got = row("ready", undefined, [{ job: "read_pages", reason: "image_not_kept", units: 2 }])
     assert.strictEqual(got.label, "Partly read")
@@ -240,7 +249,7 @@ describe("what was not read, and a refused key", () => {
     const got = row("ready", undefined, [{ job: "read_pages", reason: "model_not_configured", units: 1 }])
     assert.strictEqual(got.label, "Ready")
     assert.strictEqual(got.tone, "done")
-    assert.strictEqual(got.title, "Converted and enriched. 1 picture or page was not read (no page model is set up).")
+    assert.strictEqual(got.title, "Converted and enriched. 1 picture or page was not read (no page model was set up when the file was converted).")
   })
 
   it("keeps the capped sentence before the loss", () => {

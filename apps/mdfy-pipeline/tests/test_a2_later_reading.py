@@ -1105,12 +1105,13 @@ def test_7_a_file_stored_by_the_earlier_release(stand, reason, by_itself):
 
 @pytest.mark.parametrize("reasons, counted", [
     (["picture_beside"], 0), (["frame_limit"], 0), (["frame_bytes_limit"], 0), (["text_incomplete"], 0), (["no_ocr"], 0),
-    (["model_not_configured"], 0), (["egress_not_allowed"], 0), (["picture_beside", "model_refused"], 1), (["model_budget"], 1)])
+    (["region_geometry_unsupported"], 0), (["model_not_configured"], 1), (["egress_not_allowed"], 1), (["picture_beside", "model_refused"], 1), (["model_budget"], 1)])
 def test_the_group_leaves_out_what_another_conversion_cannot_change(stand, reasons, counted):
     with stand.door() as service:
-        partly_read(stand, service)
+        digest = partly_read(stand, service)
     stand.write("UPDATE items SET convert_jobs_not_run = ?", (json.dumps([{"job": "read_pages", "reason": reason, "units": 1} for reason in reasons]),))
     with stand.door() as service:
+        wait_for(lambda: stand.row(digest)["describe"] != "waiting")       # until then the file is in no group
         assert sum(group["count"] for group in groups(service)) == counted
 
 

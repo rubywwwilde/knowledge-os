@@ -352,7 +352,7 @@ def test_a_photograph_without_text_a_signature_and_a_blank_page_are_no_loss(tmp_
     blank = Image.new("L", (620, 877), 250)
     markdown, receipt, events, ledger = converted(tmp_path, pdf([(photo, ()), (signature, ()), (blank, ())]), monkeypatch)
     assert receipt["status"] == "ready" and "turned_pages" not in receipt["metrics"]
-    assert ledger.get("no_ocr") == 3 and "text_incomplete" not in ledger and "stands turned" not in markdown
+    assert ledger == {"model_not_configured": 4} and "stands turned" not in markdown    # the three scans and the photograph's crop: no model looked (SPEC-339)
     assert markdown.count("No text could be read from the scan on page") == 3
 
 

@@ -22,7 +22,7 @@ from .. import visual_input
 from ..markdown_escape import escape_block, escape_inline
 from ..not_run import note_not_run
 from ..notes import MAX_MARKDOWN_BYTES, render_note, split_note
-from ..page_gate import OUTAGE
+from ..page_gate import OUTAGE, SETTINGS
 from ..reader import MAX_SOURCE_BYTES, check_source_identity
 
 
@@ -932,9 +932,9 @@ def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset(
 
     SPEC-117 part 4: this runs once, after the last `keep_one_reading`. `no_text` holds the picture numbers of the
     full-page scans whose page ended with no text from any reader; each is counted once, as `no_ocr`, in place of the
-    page job's reason (or with none, when the page job gave none). An outage of the page model keeps its reason
-    (SPEC-327 B2): nobody has looked at that scan, and it is read when the model is back; not so for the scans of `local`, which the
-    second local reader has read.
+    page job's reason (or with none, when the page job gave none). An outage of the page model (SPEC-327 B2) and a setting (SPEC-339) keep
+    their reason: nobody has looked at that scan, and it is read when the model is back or set up; not so for the scans of `local`, which
+    the second local reader has read.
 
     `left_out` holds the numbers of the pictures whose image the worker left out of the note, `scans` those of the
     full-page scans. A picture with neither its image nor a reading is a loss: it is counted `image_not_kept` in place of a
@@ -949,10 +949,11 @@ def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset(
 
     if trial.default and kind == "pdf":
         for picture, reason in unread.items():
-            if picture in local and reason in OUTAGE:
+            if picture in local and reason in OUTAGE | SETTINGS:
                 continue
             if reason not in OUTAGE:
-                reason = "text_incomplete" if picture in missing else "no_ocr" if picture in no_text else reason
+                nothing_there = picture in no_text and reason not in SETTINGS
+                reason = "text_incomplete" if picture in missing else "no_ocr" if nothing_there else reason
             note_not_run(counted(picture, reason))
         for picture in sorted((set(no_text) | set(missing)) - set(unread)):
             note_not_run(counted(picture, "text_incomplete" if picture in missing else "no_ocr"))

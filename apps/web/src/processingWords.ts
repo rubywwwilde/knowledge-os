@@ -189,7 +189,7 @@ const notEnrichedTitle = (why: string | undefined): string => {
 
 // Why a picture or page was not read: a table of its own, not the enrichment's reason words (SPEC-111 W3).
 const pageWords: Readonly<Record<string, string>> = {
-  model_not_configured: "no page model is set up",
+  model_not_configured: "no page model was set up when the file was converted",
   egress_not_allowed: "the models file does not allow sending it",
   page_not_authorized: "the source is not approved for the page model",
   native_text_repeated: "the model only repeated the page's own text",
@@ -206,12 +206,17 @@ const pageWords: Readonly<Record<string, string>> = {
   frame_limit: "the file has more than 16 pages",
   frame_bytes_limit: "the file's pages are too large to read together",
   frame_time_limit: "the time for reading the file ran out",
-  region_geometry_unsupported: "its place on the page could not be read"
+  region_geometry_unsupported: "its place on the page could not be read",
+  // SPEC-339: a setting kept it from the page model at the conversion, and the settings of today would not.
+  page_model_set_up_since:
+    "the settings did not let the page model read it when the file was converted; now they do: press Retry now on 'pages unread' in Operations"
 }
 
 // The words of a reason that read in the singular ("its image is") say it in the plural for more than one.
 const pageWordsMany: Readonly<Record<string, string>> = {
-  image_not_kept: "their images are not kept in the note and no model read them"
+  image_not_kept: "their images are not kept in the note and no model read them",
+  page_model_set_up_since:
+    "the settings did not let the page model read them when the file was converted; now they do: press Retry now on 'pages unread' in Operations"
 }
 
 type NotRead = NonNullable<Processing["notRead"]>[number]

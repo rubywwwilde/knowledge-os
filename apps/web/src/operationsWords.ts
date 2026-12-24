@@ -71,6 +71,12 @@ export const toChange: Readonly<Record<string, string>> = {
   worker_binding: "The installed worker, matching policy and store do not match: restore them, then press Resume service."
 }
 
+/** What a press does and costs, said beside the button of the group with this reason (SPEC-339). The MCP tool `retry_group` asks the same. */
+export const beforePress: Readonly<Record<string, string>> = {
+  pages_unread: "Retry now takes at most 500 files a press, reads up to 16 pictures of each and describes the file again. A cloud model bills for both; " +
+    "no figure is known before. A file with more pictures, or with one the model could not read, stays here, and every press reads and bills its first 16 again."
+}
+
 /** What could not be read, one sentence for each part (SPEC-324, C3). One table: a part with no sentence is a defect, and the shape check
  * below refuses an answer that names one. */
 export const unreadWords: Readonly<Record<string, string>> = {

@@ -41,8 +41,15 @@ nothing will read by itself, such as those the model refused.
 - Press **Retry now** on that group when the page model is up. The files are converted and described anew, and each new description replaces the old one.
 - After the update, files an earlier version left unread because the model could not be reached, and that have no description yet, are read by themselves.
   For the described ones, and those it recorded as refused by the model, which cannot be told from real refusals, press **Retry now** once.
-- A picture beside a web page, a file with more pictures than the limits, and a picture whose text was too long to keep say "Partly read" too, but
-  another try is not expected to change them: a file with only such a loss is not in the group, and the app has no button that converts that one file again.
+- **Files that came in before the page model was set up**, or before a rule let them go to it, are in this group from the next start: they turn from "Ready" to
+  "Partly read", and nothing is read until you press. Files whose text the OCR read well are there too, because the count does not tell them apart. If they have
+  no description either, press here first: one press reads the pictures and describes the file, so the skipped descriptions need no press of their own.
+- With a cloud page model a press costs money for every file in the group, for the pictures and for the description, and no figure is known before. One press
+  takes at most 500 files. A file with more than 16 pictures, or with one the model could not read, stays in the group: another press begins with its first picture again
+  and is paid again.
+- A picture beside a web page, a TIFF or another image of more than 16 frames, a picture whose text was too long to keep and one whose place on the page could not
+  be read say "Partly read" too, but another try is not expected to change them: a file with only such a loss is not in the group, and the app has no button that
+  converts that one file again.
 
 ## The Operations view
 

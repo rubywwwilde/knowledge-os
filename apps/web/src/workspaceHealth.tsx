@@ -1,7 +1,7 @@
 import { createSignal, For, onMount, Show } from "solid-js"
 import type { Health } from "./models.ts"
 import { api } from "./workspace.ts"
-import { pressAnswer, readOperationsAnswer, toChange, unreadLines, updateWords, vectorWords } from "./operationsWords.ts"
+import { beforePress, pressAnswer, readOperationsAnswer, toChange, unreadLines, updateWords, vectorWords } from "./operationsWords.ts"
 import { Button } from "./ui/button.tsx"
 import "./workspaceHealth.css"
 
@@ -122,8 +122,9 @@ const retryable = (group: Operations["groups"][number]) =>
   || group.stage === "index" && group.state === "held"
 
 // What to change for a failure that is the owner's: one table of words, by the check when the group has one, else by the reason.
+// For any other group, what a press does and costs, when there is something to say.
 const changeWords = (group: Operations["groups"][number]) =>
-  group.class === "owner" || group.state === "skipped" ? toChange[group.check ?? ""] ?? toChange[group.reason] ?? null : null
+  group.class === "owner" || group.state === "skipped" ? toChange[group.check ?? ""] ?? toChange[group.reason] ?? null : beforePress[group.reason] ?? null
 
 /** `changed` is called after each press has been answered, so that the page's health card is read again and does not stay as it was. */
 export function OperationsPanel(props: { readonly changed?: () => void | Promise<void> } = {}) {

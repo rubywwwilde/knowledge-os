@@ -224,7 +224,7 @@ class Door:
         _trace(importance, "worker", block, self.service_operation, **facts)
 
     def start(self) -> None:
-        self.store = DoorStore(self.instance, self.service_operation)
+        self.store = DoorStore(self.instance, self.service_operation, reads_whole=self.roles.reads_whole)
         self.started_at = timestamp()
         self._restore_retries()
         rows = dependencies.register(self.roles)
@@ -759,8 +759,7 @@ class Door:
                      stages={"convert": convert, "describe": describe}, **self._runtime())
         return reply
 
-    @staticmethod
-    def _stages(item: Row) -> tuple:
+    def _stages(self, item: Row) -> tuple:
         """The item's top-level state, stage and reason, and its two stage views."""
         convert = {"state": item["convert"]}
         convert["since" if item["convert"] == "waiting" else "at"] = item["stage_at"]
@@ -773,7 +772,7 @@ class Door:
         if item["convert_model"] is not None:
             convert["model"] = item["convert_model"]
         if item["convert_jobs_not_run"] is not None:
-            convert["jobs_not_run"] = json.loads(item["convert_jobs_not_run"])
+            convert["jobs_not_run"] = later_reading.today(json.loads(item["convert_jobs_not_run"]), item["sha256"], self.store.reads_whole)
 
         describe = {"state": "skipped", "reason": "not_converted"}
         review = []

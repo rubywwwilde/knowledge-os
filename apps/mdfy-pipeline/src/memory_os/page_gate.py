@@ -10,6 +10,8 @@ from contextvars import ContextVar
 
 # What an outage of the page model leaves: not reached, no answer in time, HTTP 429 or 500 and above.
 OUTAGE = frozenset({"model_unreachable", "model_timeout", "model_unavailable"})
+# What a setting leaves: no page model was set up, or no rule let the material go to it. Nobody has looked at that picture.
+SETTINGS = frozenset({"model_not_configured", "egress_not_allowed"})
 
 _GATE = ContextVar("page_gate", default=None)
 
