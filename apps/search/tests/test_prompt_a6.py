@@ -45,7 +45,7 @@ def test_a_cyrillic_question_over_cyrillic_passages_gets_the_short_shape_twice(r
     assert all(answer_module.QUOTE_RULE not in m["content"] and "double" not in m["content"] for m in messages_of(stub))
     assert "Script:" not in messages_of(stub)[1]["content"]
     line = written(capfd.readouterr().err)
-    assert line["other_script"] == "false" and line["prompt_version"] == "a11"
+    assert line["other_script"] == "false" and line["prompt_version"] == "a14"
 
 
 def test_an_english_question_over_cyrillic_passages_gets_the_long_shape_and_the_quoting_rule(rig, capfd):
@@ -107,7 +107,7 @@ def test_answerable_false_with_a_surviving_statement_is_overruled_and_every_stat
     err = capfd.readouterr().err
     line = written(err)
     assert line["answerable_overruled"] == "true" and line["state"] == "answered"
-    assert "set `answerable` to true" in messages_of(stub)[0]["content"] and "check_version=c3" in err
+    assert "set `answerable` to true" in messages_of(stub)[0]["content"] and "check_version=c6" in err
 
 
 def test_answerable_false_with_no_statement_is_not_found(rig, capfd):
@@ -144,10 +144,10 @@ def test_without_a_meaning_check_answerable_false_stays_not_found():
     assert got["state"] == "not_found" and got["kept"] == [] and got["overruled"] is False
 
 
-def test_the_meaning_check_prompt_is_c3_and_judges_absence_against_all_passages(rig, capfd):
-    assert answer_module.CHECK_VERSION == "c3"
+def test_the_meaning_check_prompt_version_is_pinned_and_judges_absence_against_all_passages(rig, capfd):
+    assert answer_module.CHECK_VERSION == "c6"
     assert "absence" in CHECK_PROMPT and "all passages" in CHECK_PROMPT
     made, stub = rig(lambda body: {**HALF, "answerable": False}, result=POOL)
     made.ask(query=TWO)
-    assert "check_version=c3" in capfd.readouterr().err
+    assert "check_version=c6" in capfd.readouterr().err
     assert CHECK_PROMPT == check_calls(stub)[0]["body"]["messages"][0]["content"]

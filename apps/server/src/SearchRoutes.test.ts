@@ -49,7 +49,7 @@ const hit = (over: Record<string, unknown> = {}) => ({
 const emptyChecks = {
   removedMeaning: 0,
   meaningCheck: {
-    state: "not_run", version: "c3", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0,
+    state: "not_run", version: "c6", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0,
     missingVerdict: null, recited: 0, citesDropped: 0
   },
   missingOutcome: "none", missingScope: false,

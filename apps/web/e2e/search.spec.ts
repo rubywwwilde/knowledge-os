@@ -530,7 +530,7 @@ test("the meaning check's removals are named when it ran, and only its failure w
   await fakeRejected(page, rejectedBody({ reason: "all_statements_removed", removed: 2, removedMeaning: 2, meaningCheck: { state: "done" } }))
   await open("/search?q=who%20decided%3F")
   await expect(page.getByText(noneShown)).toBeVisible()
-  await expect(page.getByText("2 statements removed: the check did not confirm them in the sources. The passages found are below.")).toBeVisible()
+  await expect(page.getByText("The answer may be incomplete: 2 statements were removed, because the check did not confirm them in the sources. The passages found are below.")).toBeVisible()
   await expect(page.getByText("could not be checked this time")).toHaveCount(0)
 })
 

@@ -132,8 +132,8 @@ PASSAGES = [{"n": 1, "topic": "Раунд", "context": "Условия", "text":
 LINKS = ['[G1] task "x" — about → person "y" | passage 1', '[G2] task "z" — about → person "y" | passage 2 (no longer current)']
 
 
-def test_the_constants_name_the_prompt_a11_and_the_check_c3_and_the_router_is_gone():
-    assert answer_module.PROMPT_VERSION == "a11" and answer_module.CHECK_VERSION == "c3"
+def test_the_constants_name_the_prompt_and_the_check_versions_and_the_router_is_gone():
+    assert answer_module.PROMPT_VERSION == "a14" and answer_module.CHECK_VERSION == "c6"
     assert not hasattr(answer_module, "ROUTE_VERSION") and not hasattr(answer_module, "ROUTE_PROMPT")          # SPEC-326 B6: the router is gone
     assert answer_module.REMINDER == REMINDER and answer_module.PROMPT_HEAD.count(LINE_2_TO_5) == 1 and "1 to 5" not in answer_module.PROMPT_HEAD
     assert "double" not in answer_module.PROMPT_TAIL
@@ -182,7 +182,7 @@ def only_the_messages_differ(body):
     ("What is the option pool?", [unit(1, CYR, "Условия раунда")], "Раунд", "Latin", True),
     ("Q3?", [unit(1, CYR, "Условия раунда")], "Раунд", None, True),
 ])
-def test_the_three_shapes_send_the_lines_in_both_messages_and_the_log_says_a11(rig, capfd, query, passages, topic, script, other):
+def test_the_three_shapes_send_the_lines_in_both_messages_and_the_log_says_the_versions(rig, capfd, query, passages, topic, script, other):
     reply = ANSWER if script != "Latin" else {**ANSWER, "statements": [{"text": "The pool is ten percent.", "cites": [1]}]}
     made, stub = rig(lambda body: reply, result=fake_search(passages, topic=topic))
     made.ask(query=query)
@@ -196,10 +196,10 @@ def test_the_three_shapes_send_the_lines_in_both_messages_and_the_log_says_a11(r
     if script == "Cyrillic":
         assert answer_module.QUOTE_RULE not in system and "half" not in system                  # the quoting rule goes, the exact-words rule stays
     err = capfd.readouterr().err
-    assert written(err)["prompt_version"] == "a11" and checked(err)["check_version"] == "c3"
+    assert written(err)["prompt_version"] == "a14" and checked(err)["check_version"] == "c6"
 
 
-def test_a_half_answer_keeps_the_lines_and_its_check_is_c3(rig, capfd):
+def test_a_half_answer_keeps_the_lines_and_its_check_version_is_pinned(rig, capfd):
     half = {"answerable": False, "missing_parts": ["Какая ликвидационная привилегия"], "missing": "Не найдена ликвидационная привилегия.",
             "statements": [{"text": CYR, "cites": [1], "facts": [], "kinds": []}]}
     made, stub = rig(lambda body: half, result=fake_search([unit(1, "Опционный пул: десять процентов.", "Условия")], topic="Раунд"))
@@ -207,7 +207,7 @@ def test_a_half_answer_keeps_the_lines_and_its_check_is_c3(rig, capfd):
     system, user = (m["content"] for m in messages_of(stub))
     holds_the_edits(system, user, last=SHORT.format("Cyrillic"))
     err = capfd.readouterr().err
-    assert written(err)["prompt_version"] == "a11" and written(err)["answerable_overruled"] == "true" and checked(err)["check_version"] == "c3"
+    assert written(err)["prompt_version"] == "a14" and written(err)["answerable_overruled"] == "true" and checked(err)["check_version"] == "c6"
 
 
 def test_a_graph_answer_puts_the_reminder_after_the_links_block(make, capfd):
@@ -224,10 +224,10 @@ def test_a_graph_answer_puts_the_reminder_after_the_links_block(make, capfd):
     assert after == "\n\n" + SHORT.format("Latin")                                  # the script instruction alone, the last line
     assert system.endswith("\n" + SHORT.format("Latin"))
     assert all(line in system for line in NEW_LINES) and "Links from the graph are given after the passages" in system
-    assert written(err)["prompt_version"] == "a11" and checked(err)["check_version"] == "c3"
+    assert written(err)["prompt_version"] == "a14" and checked(err)["check_version"] == "c6"
 
 
-def test_the_retry_resends_the_first_messages_with_the_a11_lines_and_the_check_body_is_unchanged(make, capfd):
+def test_the_retry_resends_the_first_messages_with_the_current_lines_and_the_check_body_is_unchanged(make, capfd):
     rig = make(answer="cloud", session=True, timing=RETRY_TIMING)
     scripted(rig, WRONG, RIGHT)
     assert rig.ask(query=ASK)["answer"]["state"] == "answered"
@@ -241,12 +241,12 @@ def test_the_retry_resends_the_first_messages_with_the_a11_lines_and_the_check_b
     (check,) = (call["body"] for call in chats(rig, "check"))
     assert check["messages"][0] == {"role": "system", "content": answer_module.CHECK_PROMPT} and check["response_format"] == CHECK_FORMAT
     assert REMINDER not in json.dumps(check) and not any(line in json.dumps(check) for line in NEW_LINES)
-    assert written(err)["prompt_version"] == "a11" and written(err)["retried"] == "1" and checked(err)["check_version"] == "c3"
+    assert written(err)["prompt_version"] == "a14" and written(err)["retried"] == "1" and checked(err)["check_version"] == "c6"
 
 
-def test_the_documentation_of_the_search_app_names_a11_and_no_longer_a7():
+def test_the_documentation_of_the_search_app_names_the_prompt_version_and_no_longer_a7():
     text = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text(encoding="utf-8")
-    assert "its prompt `a11` (2 to 5 statements" in text and not re.search(r"\ba[67]\b", text) and "1 to 5" not in text
+    assert "its prompt `a14` (2 to 5 statements" in text and not re.search(r"\ba[67]\b", text) and "1 to 5" not in text
 
 
 @pytest.mark.parametrize("links,script,other", [(False, None, True), (False, "cyrillic", False), (False, "latin", True), (True, "cyrillic", False),

@@ -231,7 +231,7 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Sc
 
 const emptyChecks = (state: "off" | "not_read") => ({
   removedMeaning: 0,
-  meaningCheck: { state: "not_run" as const, version: "c3", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0, missingVerdict: null, recited: 0, citesDropped: 0 },
+  meaningCheck: { state: "not_run" as const, version: "c6", checkable: 0, supported: 0, overstated: 0, contradicted: 0, unsupported: 0, unchecked: 0, missingVerdict: null, recited: 0, citesDropped: 0 },
   missingOutcome: "none", missingScope: false,
   graph: { state, seeds: { named: 0, owner: false, passages: 0 }, objectsVisited: 0, facts: [] }
 })

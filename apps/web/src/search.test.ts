@@ -647,8 +647,8 @@ describe("the written answer", () => {
     assert.strictEqual(removedByCitations(both), 1)
     assert.strictEqual(removedByCitations(written("answered", { removed: 2, removedMeaning: 2 })), 0)
     assert.strictEqual(removedWords(removedByCitations(both)), "1 statement removed: not supported by the passages")
-    assert.strictEqual(removedMeaningWords(1), "1 statement removed: the check did not confirm it in the sources. The passages found are below.")
-    assert.strictEqual(removedMeaningWords(2), "2 statements removed: the check did not confirm them in the sources. The passages found are below.")
+    assert.strictEqual(removedMeaningWords(1), "The answer may be incomplete: 1 statement was removed, because the check did not confirm it in the sources. The passages found are below.")
+    assert.strictEqual(removedMeaningWords(2), "The answer may be incomplete: 2 statements were removed, because the check did not confirm them in the sources. The passages found are below.")
     assert.notInclude(removedMeaningWords(2), "say otherwise")
   })
 

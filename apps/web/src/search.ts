@@ -572,7 +572,7 @@ export const removedWords = (removed: number): string =>
 // SPEC-105: what the meaning check removed, and what it could not do.
 // SPEC-325 B1: the check can also drop a true statement, so the words say only that it did not confirm it, never that the sources disagree.
 export const removedMeaningWords = (removed: number): string =>
-  `${counted(removed, "statement", "statements")} removed: the check did not confirm ${removed === 1 ? "it" : "them"} in the sources. The passages found are below.`
+  `The answer may be incomplete: ${counted(removed, "statement", "statements")} ${removed === 1 ? "was" : "were"} removed, because the check did not confirm ${removed === 1 ? "it" : "them"} in the sources. The passages found are below.`
 // A `missing` the check refused or gave no verdict for (`withheld_verdict`) would otherwise leave a half answer looking whole.
 export const missingRemovedWords = "A sentence about what the passages do not say was removed: the check did not confirm it."
 export const meaningCheckFailures: ReadonlyArray<string> = ["timed_out", "unavailable", "failed", "bad_answer", "daily_cap_reached", "no_time"]

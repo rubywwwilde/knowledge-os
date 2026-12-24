@@ -136,8 +136,8 @@ def test_a_question_that_names_things_in_the_other_script_is_answered_in_its_own
     err = capfd.readouterr().err
     line = written(err)
     assert line["question_script"] == script and line["answer_script"] == script and line["state"] == "answered"
-    assert line["retried"] in (0, "0") and line["prompt_version"] == "a11"
-    assert checked(err)["check_version"] == "c3"
+    assert line["retried"] in (0, "0") and line["prompt_version"] == "a14"
+    assert checked(err)["check_version"] == "c6"
     system, user = [m["content"] for m in [r for r in stub.of("/chat/completions")][0]["body"]["messages"]][:2]
     assert system.splitlines()[-1].startswith("Write every statement and missing in " + word + " script")
     assert user.rstrip().splitlines()[-1].startswith("Write every statement and missing in " + word + " script")

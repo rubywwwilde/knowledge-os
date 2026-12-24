@@ -28,8 +28,8 @@ from kos_search.normal import check_form
 from kos_search.rank import TEXT_CHARS, Malformed, check_request, log_entry
 from kos_search.spend import Ledger, today
 
-PROMPT_VERSION = "a11"      # a11: SPEC-326 A1 (the `date_unresolved` mark rule in the link bullets); a10: SPEC-325 (exact-words rule, absence bullet, independent facts) and SPEC-326 (the link line's modality, speaker and marks)
-CHECK_VERSION = "c3"
+PROMPT_VERSION = "a14"      # a14: SPEC-338 part 3 (the recording rule); a11: SPEC-326 A1 (the `date_unresolved` mark rule in the link bullets); a10: SPEC-325 (exact-words rule, absence bullet, independent facts) and SPEC-326 (the link line's modality, speaker and marks)
+CHECK_VERSION = "c6"      # c6: SPEC-338 part 3 (the recording paragraph); c3: before
 KINDS = ("decision", "commitment", "date", "sum", "assignee", "attribution")
 VERDICTS = ("supported", "overstated", "contradicted", "unsupported")
 REASONS = ("matches", "different_date", "different_sum", "different_person", "different_status", "different_speaker",
@@ -83,6 +83,18 @@ PROMPT_TAIL = """- When the passages answer part of the question, set `answerabl
 - Reply with the JSON object of the schema and nothing else."""
 
 
+RECORDING_RULE = ("- A passage whose header says `recording` is a machine's transcript of speech. It does not mark who is speaking, and a comma, a question mark or a "
+                  "change of speaker may be missing. A person whom the words themselves name as the one who does, owes or decides something stays named, whoever says it. But do not guess who is speaking: give words, "
+                  "or what a speaker says of themselves, to a named person only when the words settle who speaks, for example when the speaker gives their own name, or is called by name and answers. When it can be "
+                  "read in two ways who speaks or who is meant, state the fact and leave the person open, as one of the participants.")
+RECORDING_MARK = " | recording, speakers not marked"
+
+
+def has_recording(passages: list[dict]) -> bool:
+    """A passage of kind `media` is our own transcript of a recording; a transcript that came as a text file is `text` (SPEC-338)."""
+    return any(p.get("kind") == "media" for p in passages)
+
+
 def script_instruction(script: str | None, other: bool = True) -> str | None:
     """The instruction of a6, a7 and a8 (SPEC-106 Amendment 3), word for word, said as the last line of both messages; None for no script.
     The short shape when no passage is in another script than the question's, the long one with the quoting rule when one is."""
@@ -112,11 +124,13 @@ def other_script(passages: list[dict], script: str | None) -> bool:
     return found is not None and found != script
 
 
-def system_prompt(links: bool = False, script: str | None = None, other: bool = True) -> str:
-    """a10 (SPEC-325, B2) splits a9's quotation rule in two: `EXACT_RULE` always, `QUOTE_RULE` as before (a9 was SPEC-106 Amendment 7; a7 plus a6's count line, "2 to 5 short statements"): the rules with the language rule; the link rules stand only when the block of links is sent; the quoting rule stands
-    unless the question has a script and no passage is in another; the script instruction is the last line."""
+def system_prompt(links: bool = False, script: str | None = None, other: bool = True, recording: bool = False) -> str:
+    """The writer's system message: the rules; the link rules only when the block of links is sent; the quoting rule unless the question has a
+    script and no passage is in another; the recording rule (SPEC-338, part 3) only when a passage is a recording; the script instruction last."""
     instruction = script_instruction(script, other)
     head = PROMPT_HEAD if (other or not script) else PROMPT_HEAD.replace(QUOTE_RULE, "")
+    if recording:
+        head = head + "\n" + RECORDING_RULE
     return "\n".join([head, *([PROMPT_LINKS] if links else []), PROMPT_TAIL, *([instruction] if instruction else [])])
 
 
@@ -500,7 +514,8 @@ def place_of(passage: dict) -> str:
 def passage_block(passage: dict) -> list[str]:
     """A passage as the model is given it: its header line and its model text."""
     return [f"[{passage['n']}] topic: {(passage['topic'] or '-')[:TOPIC_CHARS]} | place: {place_of(passage)} | "
-            f"context: {passage['context'][:CONTEXT_CHARS]}" + ("" if passage.get("sentWhole", True) else " | part"),
+            f"context: {passage['context'][:CONTEXT_CHARS]}" + ("" if passage.get("sentWhole", True) else " | part")
+            + (RECORDING_MARK if passage.get("kind") == "media" else ""),
             _model_text(passage)]
 
 
@@ -518,7 +533,7 @@ def messages_for(query: str, passages: list[dict], links: list[str] | None = Non
     instruction = script_instruction(script, other)
     if instruction:
         lines += ["", instruction]
-    return [{"role": "system", "content": system_prompt(bool(links), script, other)}, {"role": "user", "content": "\n".join(lines)}]
+    return [{"role": "system", "content": system_prompt(bool(links), script, other, has_recording(passages))}, {"role": "user", "content": "\n".join(lines)}]
 
 
 # -- the check -------------------------------------------------------------------------------------------------------------
@@ -891,6 +906,21 @@ def read_verdicts(items: list[dict], count: int, missing: bool = False, passages
     return counted, ignored, support_ignored
 
 
+CHECK_RECORDING = (
+    "Recordings. A passage whose header says `recording` is a machine's transcript that does not mark who is speaking. A person whom the words themselves name as the one who does, owes or decides something is "
+    "judged as in any other passage, whoever says it. A statement that gives words, or what a speaker says of themselves, to a named person needs words that settle who speaks, for example when the speaker "
+    "gives their own name, or is called by name and answers. When it can be read in two ways who speaks or who is meant, a statement that chooses one person is `unsupported` with reason `different_speaker`, "
+    "and one that leaves the person open, as one of the participants, is judged by the rest.")
+
+
+def check_prompt(recording: bool = False) -> str:
+    """`CHECK_PROMPT`, with the paragraph on recordings before "Marks." only when a recording is among the passages (SPEC-338, part 3)."""
+    if not recording:
+        return CHECK_PROMPT
+    head, tail = CHECK_PROMPT.split("Marks. ", 1)
+    return head + CHECK_RECORDING + "\n\nMarks. " + tail
+
+
 def check_messages(todo: list[dict], missing: str | None, passages: list[dict], fact_lines: dict | None = None) -> list[dict]:
     """The statements as S1..Sk with their cites and marks, the graph facts they list as the writer saw them, `missing` as M when
     given, then every passage sent to the writer (SPEC-325, B1: the check sees all of them, whatever the statement cites)."""
@@ -915,7 +945,7 @@ def check_messages(todo: list[dict], missing: str | None, passages: list[dict], 
     lines += ["", "Passages sent to the writer:"]
     for passage in sorted(passages, key=lambda p: p["n"]):
         lines += ["", *passage_block(passage)]
-    return [{"role": "system", "content": CHECK_PROMPT}, {"role": "user", "content": "\n".join(lines)}]
+    return [{"role": "system", "content": check_prompt(has_recording(passages))}, {"role": "user", "content": "\n".join(lines)}]
 
 
 def _fact_line(fact: dict, line: str) -> str:
