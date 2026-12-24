@@ -3,11 +3,13 @@
 import { Schema } from "effect"
 import { createHash } from "node:crypto"
 import type { AnswerPassage, AnswerStatement, GraphFact } from "./McpAnswer.ts"
+import { describesRecording } from "@knowledge-os/lake/Speakers"
 import { contentIdForm } from "./FileTrash.ts"
+import { type Heard, innerNames, wordsOf } from "./RecordingLines.ts"
 import type { NoteRead } from "./PipelineView.ts"
 
 const NoteRange = Schema.Struct({ offset: Schema.Int, bytes: Schema.Int })
-const Row = Schema.Struct({ startMs: Schema.Int, endMs: Schema.Int, segment: Schema.Int, noteRange: NoteRange })
+export const Row = Schema.Struct({ startMs: Schema.Int, endMs: Schema.Int, segment: Schema.Int, noteRange: NoteRange })
 export const Box = Schema.Struct({
   origin: Schema.Literal("top_left"), unit: Schema.Literal("pt"),
   left: Schema.Finite, top: Schema.Finite, right: Schema.Finite, bottom: Schema.Finite,
@@ -35,8 +37,8 @@ export type Destination = typeof Destination.Type
 
 type Passage = typeof AnswerPassage.Type
 type Statement = typeof AnswerStatement.Type
-type Position = typeof Row.Type
-type Spoken = { readonly position: Position; readonly text: string }
+export type Position = typeof Row.Type
+export type Spoken = { readonly position: Position; readonly text: string }
 type Note = Extract<NoteRead, { found: true }>
 type Span = typeof NoteRange.Type
 
@@ -97,7 +99,7 @@ function unframe(markdown: string, at: number, version: number, size: number, ex
 const punctuation = /[!-/:-@[-`{-~·]/gu
 const escape = (text: string) => text.replace(punctuation, (char) => `&#${char.charCodeAt(0)};`)
 const decode = (literal: string) => literal.replace(/&#(\d{1,3});/gu, (_, digits: string) => String.fromCharCode(Number(digits)))
-const clock = (ms: number) => {
+export const clock = (ms: number) => {
   const seconds = Math.floor(ms / 1000)
   const pair = (n: number) => String(n % 60).padStart(2, "0")
   return `${Math.floor(seconds / 3600)}:${pair(Math.floor(seconds / 60))}:${pair(seconds)}.${String(ms % 1000).padStart(3, "0")}`
@@ -301,5 +303,14 @@ export function resolver(contentId: string, note: Note) {
     if (p.kind === "text") return { passage, kind: "text", noteRange: p.range }
     return { passage, kind: "passage", reason: "no_location" }
   }
-  return Object.assign(locate, { matches })
+  /** The rows and the names of a recording; undefined when the passage cannot be read. */
+  const heard = (p: Passage): Heard | undefined => {
+    locate(p, undefined, [])
+    const sent = projections.get(p)?.map((row) => row.position.segment - 1)
+    if (!rows || !sent?.length) return undefined
+    const block = /^mentions:\n((?:[- ].*\n)+)/m.exec(note.markdown.slice(0, note.markdown.indexOf("\n---\n") + 1))?.[1] ?? ""
+    const mentions = [...block.matchAll(/^[- ] name: (.*)$/gm)].flatMap((match) => wordsOf(decode(match[1]!))).filter((word) => word.length > 1)
+    return { rows, sent, mentions, names: describesRecording(note.markdown) ? [...mentions, ...rows.flatMap((row) => innerNames(row.text))] : undefined }
+  }
+  return Object.assign(locate, { matches, heard })
 }

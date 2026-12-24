@@ -67,6 +67,8 @@ const digests = new Set(["config_sha256", "request_sha256", "sha256", "verified"
 const calendarOutcomes = new Set(["rendered", "no_events", "omitted_limit", "malformed"])
 const calendarFields = new Set(["operation_id", "sha256", "reader", "events", "outcome"])
 const counters = new Set([
+  // How many sentences of a recording's description gave way to the recording's own lines.
+  "own_lines",
   // SPEC-324: scheduled retries and held units.
   "used", "delay_s", "recheck_s", "in_seconds", "held", "roles", "reported",
   // SPEC-337: the numbers a Word file's copy wrote, the ones not shown, and the paragraphs missing from the note.

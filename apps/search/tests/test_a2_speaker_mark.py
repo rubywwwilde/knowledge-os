@@ -36,3 +36,14 @@ def test_the_final_citations_decide_the_mark_and_no_request_names_it(rig, capfd)
         {"item": "S3", "verdict": "supported", "reason": "matches", "absence": False, "support": [2]}]}
     assert marks(made.ask(op="00000000-0000-0000-0000-0000000000a2")) == [
         ["speaker_not_marked"], ["recited", "speaker_not_marked"], []]
+
+
+def test_a_statement_removed_for_the_speaker_goes_to_the_server_only_when_it_cites_a_recording(rig):  # noqa: F811
+    made, stub = rig(lambda body: THREE, result=result())
+    stub.check_fn = lambda body: {"verdicts": [
+        {"item": "S1", "verdict": "unsupported", "reason": "different_speaker", "absence": False, "support": []},
+        {"item": "S2", "verdict": "unsupported", "reason": "different_speaker", "absence": False, "support": []},
+        {"item": "S3", "verdict": "unsupported", "reason": "different_person", "absence": False, "support": []}]}
+    answer = made.ask()["answer"]
+    assert answer["statements"] == [] and answer["doubted"] == [{"text": "The plan moves to March.", "cites": [1]}]
+    assert "doubted" not in answer["meaningCheck"]

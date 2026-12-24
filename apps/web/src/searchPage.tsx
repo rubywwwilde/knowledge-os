@@ -47,6 +47,10 @@ import {
   showsBlock,
   sourcesWords,
   speakerUnmarked,
+  linesWords,
+  ownLinesWords,
+  noLinesWords,
+  showsLines,
   speakerWords,
   shownStatements,
   showsCheckFailed,
@@ -444,7 +448,13 @@ function WrittenText(props: {
   const words = () => stateWordsOf(props.written)
   const statementItem = (statement: Written["answer"]["statements"][number]) => (
     <li>
-      {statement.text}{" "}
+      <Show when={statement.lines} fallback={<>{statement.text}{" "}</>}>
+        <p class="kos-hint">{statement.lines!.length ? ownLinesWords : noLinesWords}</p>
+        <For each={statement.lines!.length ? statement.text.split("\n") : []}>{(row) => {
+          const time = /^\[[^\]]+\] /.exec(row)?.[0] ?? ""
+          return <div><span style={{ "white-space": "nowrap" }}>{time}</span>{row.slice(time.length)}</div>
+        }}</For>
+      </Show>
       <For each={statement.cites}>{(n, index) => {
         const passage = passageOf(n)
         const target = statement.destinations?.[index()]
@@ -512,7 +522,7 @@ function WrittenText(props: {
       </Show>
       <Show when={props.written.answer.statements.length > 0}>
         <p class="kos-hint">{sourcesWords(props.written.answer.passages.length, linksOf(props.written))}</p>
-        <Show when={speakerUnmarked(props.written)}><p class="kos-hint">{speakerWords}</p></Show>
+        <Show when={speakerUnmarked(props.written)}><p class="kos-hint">{showsLines(props.written) ? linesWords : speakerWords}</p></Show>
       </Show>
       <Show when={indexWords(props.written)}>{(line) => <p class="kos-hint">{line()}</p>}</Show>
       <Show when={retryable(props.written)}>{props.retry()}</Show>

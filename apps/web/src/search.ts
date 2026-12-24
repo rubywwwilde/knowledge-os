@@ -399,6 +399,7 @@ const WrittenStatement = Schema.Struct({
     reason: Schema.Literal("date_conflict"), alternatives: Schema.Array(Schema.String), passages: Schema.Array(Count)
   })),
   evidenceStatus: EvidenceStatus,
+  lines: Schema.optionalKey(Schema.Array(Schema.Struct({ passage: Schema.Number, ...Row.fields, text: Schema.String }))),
   check: Schema.Literals(["supported", "not_needed", "unresolved", "unavailable"]),
   // SPEC-325: the marks code put on the statement (`scope_passages_found` is the one the page words), whether it is past the shown
   // limit, and the year the evidence inferred (the written date, the year and the rule that gave it).
@@ -604,6 +605,12 @@ export const checkedWords = "checked against the source"
 // SPEC-338: a cited passage is the transcript of a recording, which does not show who is speaking.
 export const transcriptWords = "checked against the transcript"
 export const speakerWords = "The transcript of a recording does not show who is speaking. A name given to a speaker may be a guess: listen to the place."
+// A sentence that named a person gave way to what the recording itself says.
+export const ownLinesWords = "The recording's own lines, in place of a sentence that may name the wrong person."
+export const noLinesWords = "The sentence written about this place is not shown: it might name the wrong person, and no line of the recording could be matched to it. Listen to the place."
+export const linesWords = "The transcript does not show who is speaking. Where a sentence might have named the wrong person, the recording's own lines are shown instead. " +
+  "Each line may be another person's, and a name in one line need not belong to the next: listen to the place."
+export const showsLines = (written: Written): boolean => written.answer.statements.some((s) => s.lines !== undefined)
 export const speakerUnmarked = (written: Written): boolean =>
   written.answer.statements.some((s) => s.marks?.includes("speaker_not_marked") === true)
 // SPEC-326 Amendment 2: the mark `number_not_in_cited` says only that a number was not matched in the cited passages (SPEC-325 B1.4

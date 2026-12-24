@@ -15,7 +15,7 @@ import unicodedata
 from bisect import bisect_right
 from time import monotonic
 
-from . import harness_enrich, harness_sections, harness_validation, harness_worker
+from . import harness_enrich, harness_sections, harness_validation, harness_worker, recording_lines
 from .tool_inventory import BLOCKS, fingerprint
 from .harness_broker import PASS_LIMIT_MAX, PASSES_MAX_MESSAGES, PASSES_MAX_REQUESTS, PASSES_REQUEST_MAX_BYTES
 from .harness_note_reader import MODEL_BANNED
@@ -849,7 +849,7 @@ def check(plan, answer, *, review, latest, sections=False, quotes=None, language
     return out
 
 
-def _written_event(trace, number, markdown, checked, fragments):
+def _written_event(trace, number, markdown, checked, fragments, own):
     """SPEC-097 part 11: `NOTE_HEADER_WRITTEN` of a published format-2 note, from the fields the note was rendered from."""
     head = markdown[:markdown.index("\n---\n\n") + 5]
     fields = checked.fields
@@ -862,7 +862,7 @@ def _written_event(trace, number, markdown, checked, fragments):
           ranges=sum(len(row["at"]) for row in rows),
           mentions_typed=sum(1 for row in fields.get("mentions", ()) if "type" in row),
           header_bytes=len(head.encode()), header_lines=head.count("\n"), note_bytes=len(markdown.encode()),
-          summary_from=checked.summary_from)
+          summary_from=checked.summary_from, own_lines=own)
 
 
 def _format_two_rules(plan, out, rows, remark, format2):
@@ -1316,13 +1316,14 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
                         reason = checked.failure
                     else:
                         try:
+                            shown, own = recording_lines.own_lines(made, checked.fields) if media else (checked.fields, 0)
                             markdown = harness_validation.render_note(
-                                made, checked.fields, harness_enrich.model_of(keys),
+                                made, shown, harness_enrich.model_of(keys),
                                 checked.section_notes if format2 is not None else None)
                             keeper.put("candidate.md", markdown)
                             outcome = "described"
                             if format2 is not None:
-                                _written_event(trace, number, markdown, checked, len(made.required_starts))
+                                _written_event(trace, number, markdown, checked, len(made.required_starts), own)
                         except ValidationError as error:
                             reason = "render_failed"
                             keeper.put("candidate.md", f"render_failed: {error.reason}\n" + json.dumps(

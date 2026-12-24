@@ -30,6 +30,10 @@ import {
   linksOf,
   marksOf,
   speakerUnmarked,
+  ownLinesWords,
+  noLinesWords,
+  linesWords,
+  showsLines,
   passageKey,
   readWritten,
   removedByCitations,
@@ -618,6 +622,17 @@ describe("the written answer", () => {
     const { origin: _o, ...bareFrom } = passage()
     assert.isTrue(Option.isNone(readWritten(written("answered", { passages: [bareFrom] }))))
     assert.isTrue(Option.isNone(readWritten(written("answered", { statements: [statement({ check: "unchecked" })] }))))
+  })
+
+  it("names the recording's own lines beside a statement that holds them, and says why once under the answer", () => {
+    const line = { passage: 1, segment: 1, startMs: 0, endMs: 900, noteRange: { offset: 0, bytes: 9 }, text: "A line." }
+    const held = statement({ check: "not_needed", marks: ["speaker_not_marked"], lines: [line], text: "[0:00:00.000] A line." })
+    assert.notInclude(marksOf(held as any), ownLinesWords)
+    assert.include(ownLinesWords, "in place of a sentence that may name the wrong person")
+    assert.include(noLinesWords, "Listen to the place")
+    assert.isTrue(showsLines(written("answered", { statements: [held] })))
+    assert.isFalse(showsLines(written("answered", { statements: [statement()] })))
+    assert.include(linesWords, "the recording's own lines are shown instead")
   })
 
   it("says \"checked against the transcript\" for a recording's mark, and warns once when any statement has it (SPEC-338)", () => {

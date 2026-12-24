@@ -18,7 +18,8 @@ import { randomUUID } from "node:crypto"
 import { type Channel, SearchParameters, SourceLocation, trimQuery, searchTraceFields } from "./McpSearch.ts"
 import { citationTrace, sha256, statementId } from "./CitationTrace.ts"
 import { issueCitation } from "./CitationPreview.ts"
-import { Destination, resolver } from "./Citation.ts"
+import { Destination, resolver, Row } from "./Citation.ts"
+import { type Heard, opensWithName, ownLines } from "./RecordingLines.ts"
 import { PipelineView } from "./PipelineView.ts"
 import { contentIdForm, reduceFileIds } from "./FileTrash.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
@@ -136,6 +137,10 @@ const ReservedLinks = Schema.NullOr(Schema.Array(Schema.Struct({
 export const AnswerStatement = Schema.Struct({
   id: Schema.String.annotate({ description: "s1 to sN: the kept statements in order." }),
   text: Schema.String,
+  lines: Schema.optionalKey(Schema.Array(Schema.Struct({ passage: Count, ...Row.fields, text: Schema.String })).annotate({
+    description: "Present only when a sentence made from a recording was withheld because it might name the wrong person. The items are the recording's own words with their times: " +
+      "quote them, do not say who spoke. A jump in `segment` (a row `…` in `text`) means something was said between. Empty: no line could be matched and `text` is only `…`; open the citation."
+  })),
   cites: Schema.Array(Count),
   facts: Schema.Array(Count).annotate({
     description: "The numbers (graph.facts[].n) of the graph links the statement used; empty when none, or when the graph is off."
@@ -163,7 +168,7 @@ export const AnswerStatement = Schema.Struct({
   })),
   evidenceStatus: EvidenceStatus,
   check: Schema.Literals(["supported", "not_needed", "unresolved", "unavailable"]).annotate({
-    description: "supported: checked against all the passages by a second model call. not_needed: unused since check version c3. unresolved: report the disputed date with all qualifier alternatives. unavailable: the source changed or could not be rechecked. Do not present this statement as verified."
+    description: "supported: checked against all the passages by a second model call. not_needed: unused since check version c3, or a sentence was withheld, see `lines`. unresolved: report the disputed date with all qualifier alternatives. unavailable: the source changed or could not be rechecked. Do not present this statement as verified."
   }),
   destinations: Schema.optionalKey(Schema.Array(Destination).annotate({
     description: "In cites order. A time identifies one transcript row. Read its noteRange with read_note pinned to the passage note. A page is one-based. Pass reference to read_citation for the original fragment and verified location. If choices are returned, pass the one-based choice too."
@@ -279,6 +284,12 @@ export const AnswerBody = Schema.Struct({
   }))
 })
 type AnswerBody = typeof AnswerBody.Type
+// What the search child sends: the published body and, for the server only, what the check removed for doubt about the speaker.
+// Never returned, never logged.
+const ChildBody = Schema.Struct({
+  ...AnswerBody.fields,
+  doubted: Schema.optionalKey(Schema.Array(Schema.Struct({ text: Schema.String, cites: Schema.Array(Count) })))
+})
 
 export const AnswerAnswer = Schema.Struct({
   operationId: Schema.String.annotate({ description: "This call's operation, in the server's log." }),
@@ -311,7 +322,7 @@ const AnswerTool = Tool.make("answer", {
     "noteContentId), which read_note reads in full. Nothing beyond the passages is said: when they do not answer, state is " +
     "not_found and missing says so. The graph is read only with graph: true, and then the answer also uses its links of the people, tasks, " +
     "projects, organisations and meetings the question names, each read from a passage the answer returns, " +
-    "and a link that is no longer current says so; a link the reader doubts carries marks, and the answer says so. Every statement and `missing` is checked by a second model call against all the passages (not only the ones it cites), and only a supported one is shown (removedMeaning counts the removed); citations follow the passages the check names (marks has recited), and a statement that says something is not given holds in the passages found, not beyond them (scope_passages_found). When the check cannot run nothing unchecked is shown: state rejected, reason check_unavailable, with meaningCheck.state. With graph: true, a year inferred for a graph fact the answer used is shown with yearQualifier, never as the author's; any other figure that the cited passages do not hold in this notation, or a year that no cited line puts beside its day, carries the mark number_not_in_cited, so check it in the passage. Statements past the eighth or 1,200 characters carry overflow: true. A model writes the answer, so check the cited passages. The answer needs a model " +
+    "and a link that is no longer current says so; a link the reader doubts carries marks, and the answer says so. Every statement and `missing` is checked by a second model call against all the passages (not only the ones it cites), and only a supported one is shown (removedMeaning counts the removed), except that a sentence made from a recording that names a person is withheld and the recording's own lines with their times stand in its place (`lines`: quote them, do not say who spoke); citations follow the passages the check names (marks has recited), and a statement that says something is not given holds in the passages found, not beyond them (scope_passages_found). When the check cannot run nothing unchecked is shown: state rejected, reason check_unavailable, with meaningCheck.state. With graph: true, a year inferred for a graph fact the answer used is shown with yearQualifier, never as the author's; any other figure that the cited passages do not hold in this notation, or a year that no cited line puts beside its day, carries the mark number_not_in_cited, so check it in the passage. Statements past the eighth or 1,200 characters carry overflow: true. A model writes the answer, so check the cited passages. The answer needs a model " +
     "configured on this instance: when there is none, the call is refused with answer_not_configured, and search still works. " +
     "A file in the trash gives no passage, and its ID in filters.fileIds matches nothing. " +
     "For the passages themselves, or many of them, use search. Each call spends money, and the day's spend has a cap " +
@@ -360,7 +371,7 @@ export function selectedHolder(statement: Pick<typeof AnswerStatement.Type, "fac
 // The child can have an older holder list, or list copies outside the requested scope.
 // Intersect at both ends of the bounded reads, retaining only the original candidate IDs.
 const withDestinations = Effect.fnUntraced(function*(
-  store: LakeStore["Service"], view: PipelineView["Service"], clock: Clock.Clock, body: AnswerBody,
+  store: LakeStore["Service"], view: PipelineView["Service"], clock: Clock.Clock, body: typeof ChildBody.Type,
   filters: NonNullable<AnswerInput["filters"]>, operationId: string, channel: Channel, workspaceId: string
 ) {
   const current = (p: typeof AnswerPassage.Type) => ({
@@ -372,7 +383,11 @@ const withDestinations = Effect.fnUntraced(function*(
       store.run(Queries.file, id)?.version?.contentId === p.contentId)
   })
   const candidates = body.passages.map(current)
-  const cited = new Set(body.statements.flatMap((statement) => statement.cites))
+  const kept = body.statements.length
+  const judged = [...body.statements, ...(body.doubted ?? []).map((item, i) => ({ ...item, id: `s${kept + i + 1}`, facts: [], kinds: [],
+    marks: [], overflow: false, check: "not_needed" as const, links: null }))]
+  const cited = new Set(judged.flatMap((statement) => statement.cites))
+  const heard = new Map<number, Heard>()
   const contents = new Set(candidates.filter((p) => cited.has(p.n) && p.fileIds.length).map((p) => p.contentId))
   // The index can still describe a previous publication while the note
   // reader already has a new epoch. Recheck uncited proofs too. Preserve
@@ -391,7 +406,7 @@ const withDestinations = Effect.fnUntraced(function*(
   }
   for (const p of candidates) if (needed.has(p.n) && p.fileIds.length) contents.add(p.contentId)
   const observations = new Map<number, "matched" | "changed" | "unavailable">()
-  const resolved = body.statements.map(() => new Map<number, Destination>())
+  const resolved = new Map(judged.map((statement) => [statement.id, new Map<number, Destination>()]))
   const deadline = (yield* clock.currentTimeMillis) + 2000
   for (const contentId of contents) {
     const matching = candidates.filter((p) => p.contentId === contentId && needed.has(p.n) && current(p).fileIds.length)
@@ -406,9 +421,11 @@ const withDestinations = Effect.fnUntraced(function*(
     for (const p of matching) {
       observations.set(p.n, !locate ? "unavailable" : !locate.matches(p) ? "changed" : note?.final ? "matched" : "unavailable")
       if (inspect && locate && note?.final) retrieved.set(p.n, locate(p, undefined, []))
-      for (const [i, statement] of body.statements.entries()) {
+      const spoken = p.kind === "media" && locate?.matches(p) ? locate.heard(p) : undefined
+      if (spoken) heard.set(p.n, spoken)
+      for (const statement of judged) {
         if (!statement.cites.includes(p.n)) continue
-        resolved[i]!.set(p.n, locate ? locate(p, statement, body.graph.facts) : limited
+        resolved.get(statement.id)!.set(p.n, locate ? locate(p, statement, body.graph.facts) : limited
           ? { passage: p.n, kind: "passage", reason: "limit" }
           : { passage: p.n, kind: "unavailable", reason: "unreadable" })
       }
@@ -461,18 +478,27 @@ const withDestinations = Effect.fnUntraced(function*(
     const evidenceStatus = issues.includes("changed") ? "changed" : issues.includes("unavailable") ? "unavailable" : undefined
     return evidenceStatus ? { check: "unavailable", evidenceStatus } as const : {}
   }
-  const statements = body.statements.map((statement, i) => ({
+  const shown = ownLines(judged, kept, passages, heard, (id, reason, lines) => citationTrace("RECORDING_LINES", { operation_id: operationId,
+    channel, statement: statementId(id), reason, lines: lines.length, first: lines[0]?.segment, last: lines.at(-1)?.segment }))
+  // A fact is cited by what is shown: a sentence that gave way lists none.
+  const listed = new Set(shown.flatMap((statement) => statement.facts))
+  const statements = shown.map((statement) => ({
     ...statement, ...qualification(statement),
     destinations: statement.cites.map((passage): Destination => {
       const p = passages.find((each) => each.n === passage)
       const holder = p && selectedHolder(statement, p, body.graph.facts)
-      const target = holder ? resolved[i]!.get(passage) : undefined
+      const choices = statement.lines?.filter((line) => line.passage === passage).map(({ passage: _p, text: _t, ...row }) => row) ?? []
+      const target = !holder ? undefined : choices.length === 1 ? { passage, kind: "time", ...choices[0]! } as const
+        : choices.length ? { passage, kind: "passage", reason: "ambiguous", choices: choices.slice(0, 32) } as const
+        : resolved.get(statement.id)?.get(passage) ?? judged.flatMap(({ id }) => resolved.get(id)?.get(passage) ?? [])[0]
       const issue = issueFor(statement, passage)
       const result: Destination = target && issue && target.kind !== "unavailable" &&
         !(target.kind === "passage" && target.reason === "limit")
         ? { passage, kind: "unavailable", reason: issue === "changed" ? "changed" : "unreadable" }
         : target ?? { passage, kind: "unavailable", reason: "no_current_file" }
-      const destination = p && holder ? issueCitation(store, clock, channel, operationId, statement, p, result, workspaceId, holder) : result
+      const destination = p && holder ? issueCitation(store, clock, channel, operationId,
+        // The lines are no claim to check a document against, and the withheld sentence is never one.
+        statement.lines && p.kind !== "media" ? { ...statement, text: "" } : statement, p, result, workspaceId, holder) : result
       citationTrace("CITATION_RESOLVED", {
         operation_id: operationId, channel, purpose: "citation", statement: statementId(statement.id), passage,
         file_sha256: holder && sha256(holder), issued: destination.reference !== undefined,
@@ -487,7 +513,7 @@ const withDestinations = Effect.fnUntraced(function*(
   // Extended rendered prefixes stay server-side. Keep the public passage excerpt bounded.
   const published = passages.map(p => {
     const { sentText: _private, sourceReference: _untrusted, sourceUnavailable: _reason, ...article } = p
-    if (!inspect) return article
+    if (!inspect || shown.length) return { ...article, cited: article.cited || shown.some(({ cites }) => cites.includes(p.n)) }
     const file = p.fileIds[0]
     const target = retrieved.get(p.n)
     const destination = file && target && !blocked.has(p.n)
@@ -502,7 +528,14 @@ const withDestinations = Effect.fnUntraced(function*(
       note_sha256: contentIdForm.test(p.note.contentId) ? p.note.contentId.slice(7) : undefined })
     return reference ? { ...article, sourceReference: reference } : { ...article, sourceUnavailable: reason }
   })
-  return { ...body, graph, passages: published, statements }
+  const { doubted: _doubted, reason, ...answer } = body
+  // Lines found for a removed statement are something to show: the answer is no longer empty.
+  // A sentence about what is not said may name a person too: it goes when a recording of this answer gave way to its lines.
+  const unsaid = shown.some(({ lines }) => lines) && answer.missing && [...heard.values()].some(({ names }) => names && opensWithName(answer.missing!, names))
+    ? { missing: null, missingOutcome: "not_shown", missingScope: false } : {}
+  const found = !kept && shown.length > 0
+  return { ...answer, ...unsaid, ...(reason === undefined || found ? {} : { reason }), ...(found ? { state: "answered" as const } : {}),
+    graph: shown.some(({ lines }) => lines) ? { ...graph, facts: facts.map((fact) => ({ ...fact, cited: listed.has(fact.n) })) } : graph, passages: published, statements }
 })
 
 /**
@@ -592,7 +625,7 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
     return yield* new AnswerFailed({ message: `The search module couldn't answer. Operation ${operationId}.`, kind: "module" })
   }
   const child = answered.success
-  const decoded = yield* Schema.decodeUnknownEffect(AnswerBody)(child.answer).pipe(Effect.orDie)
+  const decoded = yield* Schema.decodeUnknownEffect(ChildBody)(child.answer).pipe(Effect.orDie)
   const body = yield* withDestinations(store, view, clock, decoded, reduced.filters, operationId, channel, workspaceId)
   // The returned `index` and the log line agree: the server's progress, and the child's own pending passages, decide.
   const changed = [...body.statements, ...body.graph.facts, ...(body.graph.review ?? [])]

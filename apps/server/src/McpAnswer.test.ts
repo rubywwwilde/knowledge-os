@@ -709,6 +709,133 @@ describe("the answer function", () => {
       }
     })), 120_000)
 
+  it.live("puts the recording's own lines in place of a sentence that names a person, in a removed one too, and withholds a `missing` that names one", () =>
+    live(Effect.gen(function*() {
+      const hash = (data: string) => createHash("sha256").update(data).digest("hex")
+      const words = ["Это Вера.", "Иван отвечает за доставку палатки.", "Кто заберёт палатку со склада?", "Я заберу палатку в субботу."]
+      const literals = words.map((word) => word.replace(/[.,?]/g, (char) => `&#${char.charCodeAt(0)};`))
+      const before = "## Time Contents\n\n- [0:00:00.000](#speech-s1)\n\n## Transcript\n\n"
+      const rows = literals.map((literal, i) => `- <a id="speech-s${i + 1}"></a>[0:00:0${i}.000](#speech-s${i + 1}) ${literal}\n`)
+      const offsets = words.map((_, i) => Buffer.byteLength(words.slice(0, i).join("\n")) + (i ? 1 : 0))
+      const records = words.map((word, i) => `s${i + 1} ${i * 1000} ${i * 1000 + 900} ${offsets[i]} ${offsets[i]! + Buffer.byteLength(word)}\n`).join("")
+      const payload = before + rows.join("") + `\n<!-- mdfy-speech-timeline-v1\n${records}-->\n`
+      const original = "original bytes"
+      const wrap = (n: number, part: string) => `<!--mdfy-v3-0-open-f${n}--><a id="mdfy-v3-0-f${n}"></a>\n^mdfy-v3-0-f${n}\n\n${part}<!--mdfy-v3-0-close-f${n}-->\n`
+      const markdown = `---\nkind: media\nsha256: ${hash(original)}\nduration_ms: 4000\naudio_stream: 0\nenrich_format_version: 2\n` +
+        `source_sha256: sha256:${hash(payload)}\nsource_bytes: ${Buffer.byteLength(payload)}\nmentions:\n- id: "m1"\n  name: "Иван"\n- id: "m2"\n  name: "Вера"\n---\n\n` +
+        wrap(1, before) + wrap(2, payload.slice(before.length, payload.indexOf("s2 1000")) ) + wrap(3, payload.slice(payload.indexOf("s2 1000")))
+      const noteBytes = Buffer.from(markdown)
+      const offset = noteBytes.indexOf(literals[0]!)
+      const range = { offset, bytes: noteBytes.indexOf(literals[3]!) + Buffer.byteLength(literals[3]!) - offset }
+      const contentId = "sha256:" + hash(original)
+      const ids = { file: "" }
+      const sentences = { first: "Доставка палатки поручена Ивану.", second: "Палатку заберут в субботу.", removed: "Вера заберёт палатку со склада в субботу.",
+        missing: "В заметках нет сведений о том, что Иван оплатит.", unrelated: "Это о другом." }
+      let readable = true
+      const h = yield* harness({
+        answer: (operationId) => Effect.succeed({
+          operationId, searchOperationId: operationId, searchReused: false,
+          answer: { ...body, graph: { ...graph, facts: [] }, missing: sentences.missing,
+            passages: [{ ...passage, kind: "media", contentId, fileIds: [ids.file], range, text: words.join(" "), sentBytes: Buffer.byteLength(words.join(" ")), sentWhole: true, note: { contentId: "sha256:" + hash(markdown), epoch: 2 } }],
+            statements: [sentences.first, sentences.second].map((text, i) => ({ ...statement, id: "s" + (i + 1), facts: [], kinds: [], marks: [], check: "supported", text })),
+            doubted: [{ text: sentences.removed, cites: [1] }, { text: sentences.unrelated, cites: [1] }] }
+        })
+      }, () => Effect.succeed(readable ? { found: true, epoch: 2, final: true, sha256: hash(markdown), markdown, describe: { state: "done" } } as const : { found: false }))
+      ids.file = (yield* h.file(contentId)).id
+      for (const channel of ["http", "mcp"] as const) {
+        const result = yield* h.answerFor(op, { query: "Who delivers the tent?" }, channel)
+        const [one, two] = result.answer.statements
+        // The first sentence and the removed one share lines 2 and 3: one block; the sentence that names nobody stays as it was.
+        assert.deepStrictEqual(result.answer.statements.map(({ id }) => id), ["s1", "s2"])
+        assert.deepStrictEqual(one!.lines!.map(({ segment }) => segment), [1, 2, 3, 4])
+        assert.strictEqual(one!.text, words.map((word, i) => `[0:00:0${i}.000] ${word}`).join("\n"))
+        assert.deepInclude(one, { facts: [], kinds: [], marks: ["speaker_not_marked"], check: "not_needed" })
+        assert.deepInclude(one!.destinations![0], { kind: "passage", reason: "ambiguous" })
+        assert.deepInclude(two, { text: sentences.second, check: "supported" })
+        assert.notProperty(two, "lines")
+        assert.deepInclude(result.answer, { missing: null, missingOutcome: "not_shown" })
+        assert.notProperty(result.answer, "doubted")
+        const wire = JSON.stringify(result)
+        for (const text of [sentences.first, sentences.removed, sentences.unrelated, sentences.missing]) assert.notInclude(wire, text)
+      }
+      const logged = h.lines.filter((line) => line.block === "RECORDING_LINES")
+      assert.deepStrictEqual(logged.filter((line) => line.channel === "mcp").map(({ statement, reason, lines, first, last }) => [statement, reason, lines, first, last]),
+        [["s1", "names_person", 3, 1, 3], ["s3", "removed", 3, 2, 4], ["s4", "removed", 0, undefined, undefined]])
+      assert.notInclude(JSON.stringify(h.lines), "палатк")
+      // A note that cannot be read: the place only, and the sentence is still not shown.
+      readable = false
+      const unread = (yield* h.answerFor(op, { query: "Who delivers the tent?" }, "mcp")).answer.statements[0]!
+      assert.deepInclude(unread, { text: "…", lines: [] })
+      assert.notInclude(JSON.stringify(unread), sentences.first)
+    })), 60_000)
+
+  it.live("keeps every link of a block that joins statements citing different passages, shows lines when only a removed sentence gave way, and keeps a `missing` that names nobody heard", () =>
+    live(Effect.gen(function*() {
+      const hash = (data: string) => createHash("sha256").update(data).digest("hex")
+      const make = (original: string, words: string[]) => {
+        const literals = words.map((word) => word.replace(/[.,?]/g, (char) => `&#${char.charCodeAt(0)};`))
+        const before = "## Time Contents\n\n- [0:00:00.000](#speech-s1)\n\n## Transcript\n\n"
+        const rows = literals.map((literal, i) => `- <a id="speech-s${i + 1}"></a>[0:00:0${i}.000](#speech-s${i + 1}) ${literal}\n`)
+        const offsets = words.map((_, i) => Buffer.byteLength(words.slice(0, i).join("\n")) + (i ? 1 : 0))
+        const records = words.map((word, i) => `s${i + 1} ${i * 1000} ${i * 1000 + 900} ${offsets[i]} ${offsets[i]! + Buffer.byteLength(word)}\n`).join("")
+        const payload = before + rows.join("") + `\n<!-- mdfy-speech-timeline-v1\n${records}-->\n`
+        const wrap = (n: number, part: string) => `<!--mdfy-v3-0-open-f${n}--><a id="mdfy-v3-0-f${n}"></a>\n^mdfy-v3-0-f${n}\n\n${part}<!--mdfy-v3-0-close-f${n}-->\n`
+        const cut = payload.indexOf("s2 1000")
+        const markdown = `---\nkind: media\nsha256: ${hash(original)}\nduration_ms: 4000\naudio_stream: 0\nenrich_format_version: 2\n` +
+          `source_sha256: sha256:${hash(payload)}\nsource_bytes: ${Buffer.byteLength(payload)}\nmentions:\n- id: "m1"\n  name: "Иван"\n- id: "m2"\n  name: "Вера"\n---\n\n` +
+          wrap(1, before) + wrap(2, payload.slice(before.length, cut)) + wrap(3, payload.slice(cut))
+        const noteBytes = Buffer.from(markdown)
+        const offset = noteBytes.indexOf(literals[0]!)
+        const range = { offset, bytes: noteBytes.indexOf(literals[words.length - 1]!) + Buffer.byteLength(literals[words.length - 1]!) - offset }
+        const contentId = "sha256:" + hash(original)
+        return { contentId, markdown, passage: { ...passage, kind: "media", contentId, range, text: words.join(" "), sentBytes: Buffer.byteLength(words.join(" ")), sentWhole: true,
+          note: { contentId: "sha256:" + hash(markdown), epoch: 2 } } }
+      }
+      const A = make("bytes a", ["Это Вера.", "Иван отвечает за доставку палатки.", "Кто заберёт палатку со склада?", "Я заберу палатку в субботу."])
+      const B = make("bytes b", ["Добрый день.", "Это Иван.", "Погода хорошая сегодня.", "До встречи завтра."])
+      const ids = { a: "", b: "" }
+      let texts: Array<[string, number[]]> = []
+      let missing = ""
+      let kept: Array<[string, number[]]> = []
+      let cut = false
+      const h = yield* harness({
+        answer: (operationId) => Effect.succeed({
+          operationId, searchOperationId: operationId, searchReused: false,
+          answer: { ...body, state: kept.length ? "answered" : "rejected", graph: { ...graph, facts: [] }, missing,
+            passages: [{ ...A.passage, n: 1, fileIds: [ids.a], truncated: cut }, { ...B.passage, n: 2, fileIds: [ids.b], truncated: cut }],
+            statements: kept.map(([text, cites], i) => ({ ...statement, id: "s" + (i + 1), facts: [], kinds: [], marks: [], check: "supported", text, cites })), doubted: texts.map(([text, cites]) => ({ text, cites })) }
+        })
+      }, ((contentId: string) => { const x = contentId === B.contentId ? B : A
+        return Effect.succeed({ found: true, epoch: 2, final: true, sha256: hash(x.markdown), markdown: x.markdown, describe: { state: "done" } } as const) }) as any)
+      ids.a = (yield* h.file(A.contentId)).id
+      ids.b = (yield* h.file(B.contentId)).id
+      // Two sentences give way and the second alone cites passage 2: the block keeps a link to it, with lines and with the place only.
+      for (const [name, t, place] of [
+        ["lines", [["Иван отвечает за доставку палатки.", [1]], ["Ивану поручена доставка палатки.", [1, 2]]], false],
+        ["placeOnly", [["The invoice is paid by Ivan.", [1]], ["The contract is signed by Vera.", [1, 2]]], true]
+      ] as const) {
+        // With lines, both sentences are removed ones; for the place only they are kept ones whose lines are not found, in a long recording.
+        texts = place ? [] : t as any
+        kept = place ? t as any : []
+        cut = place
+        missing = "Нет сведений о том, что Иван оплатит."
+        const result = yield* h.answerFor(op, { query: "Who?" }, "http")
+        const block = result.answer.statements[0]!
+        assert.deepStrictEqual([result.answer.statements.length, block.cites, block.destinations!.map((d) => d.passage), block.lines!.length > 0], [1, [1, 2], [1, 2], !place], name)
+        assert.notInclude(block.destinations!.map((d: any) => d.reason), "no_current_file", name)
+        // Only removed sentences gave way: the answer is no longer empty, and `missing` names a heard person: it is not shown.
+        assert.strictEqual(result.answer.state, "answered", name)
+        assert.deepInclude(result.answer, { missing: null, missingOutcome: "not_shown" })
+      }
+      kept = []; cut = false; texts = [["Иван отвечает за доставку палатки.", [1]]]
+      missing = "Нет сведений об оплате Альфой."
+      const stays = yield* h.answerFor(op, { query: "Who?" }, "http")
+      assert.strictEqual(stays.answer.missing, missing)
+      // The published schema of the tool does not hold the private field.
+      assert.notProperty(AnswerBody.fields, "doubted")
+      refuses(AnswerBody, { ...body, doubted: [] })
+    })), 120_000)
+
   it.live("copies the input's `graph` into the child's request only when it is given (SPEC-105 AC-9)", () =>
     live(Effect.gen(function*() {
       const h = yield* harness()

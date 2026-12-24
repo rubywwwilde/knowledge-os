@@ -1443,6 +1443,8 @@ class Answerer:
             event(item["_ordinal"], number, "statement", entry, verdict)
             if verdict == "supported":
                 result.append({**shown, "check": "supported"})
+            elif entry and entry["reason"] == "different_speaker" and any(passages[c - 1].get("kind") == "media" for c in item["cites"]):
+                info.setdefault("doubted", []).append({"text": item["text"], "cites": item["cites"]})     # for the server only
             if verdict in VERDICTS:
                 info[verdict] += 1
         if missing:
@@ -1486,6 +1488,7 @@ class Answerer:
                       for number, item in enumerate(kept, 1)]
         overflow = shown_limit(statements)
         meaning = checked["meaning"] if checked else None
+        doubted = meaning and meaning.pop("doubted", None)
         missing = checked["missing"] if checked else None
         day_total = run.day_total if run.day_total is not None else self.ledger.day()[0]
         own = graph.facts if graph else []
@@ -1528,13 +1531,16 @@ class Answerer:
                   answer_ms=answer_ms, requests=requests, cost=format_number(sum(run.costs)) if run.costs else "-",
                   day_cost=format_number(day_total), prompt_version=PROMPT_VERSION,
                   elapsed_ms=int((time.monotonic() - run.started) * 1000))
-        return self.shape(run.operation_id, run.search_id, run.reused, run.common["searched"], state, reason, passages=shown,
+        out = self.shape(run.operation_id, run.search_id, run.reused, run.common["searched"], state, reason, passages=shown,
                           withheld=run.withheld, statements=statements, missing=missing,
                           removed=checked["removedTotal"] if checked else 0, model=run.common["model"],
                           removed_meaning=counts["meaning"], meaning=meaning,
                           graph=public_graph, graph_state=run.graph_state,
                           missing_outcome=checked["missingOutcome"] if checked else "none",
                           missing_scope=bool(missing and meaning and meaning.get("missingScope")))
+        if doubted:
+            out["answer"]["doubted"] = doubted
+        return out
 
 
 @dataclass
