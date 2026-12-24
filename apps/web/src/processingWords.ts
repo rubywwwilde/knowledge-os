@@ -402,6 +402,8 @@ const describeState = (processing: Processing, pipeline?: Availability): Describ
     case "ready":
       return why === "described_capped"
         ? { label: "Ready", title: "Enriched; reviews cut short by the spend cap of USD 0.50.", tone: "done" }
+        : why === "described_unreviewed"
+          ? { label: "Ready", title: "Enriched; the time ran out before the description was reviewed, so it may be incomplete.", tone: "done" }
         : why === "described_language_remark"
           ? { label: "Ready", title: "Enriched; the description may not be in the file's language.", tone: "done" }
           : { label: "Ready", title: "Converted and enriched.", tone: "done" }

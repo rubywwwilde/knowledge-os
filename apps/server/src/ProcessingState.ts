@@ -186,7 +186,7 @@ const fromService = (id: string, s: Known, askedAgain: boolean): Processing => {
   // SPEC-095: a description whose later reviews the spend cap cut short is still ready; the page says so.
   if (describe.state === "done") {
     // SPEC-095 part I-3: a description that may not be in the file's language is ready too, and the page says so.
-    const why = describe.reason === "described_capped" || describe.reason === "described_language_remark" ? describe.reason : undefined
+    const why = describe.reason === "described_capped" || describe.reason === "described_unreviewed" || describe.reason === "described_language_remark" ? describe.reason : undefined
     const ready = of(id, "ready", s.final, why, s)
     return s.final && s.note !== null && describe.reason === "described_capped" ? { ...ready, enrichAgain: true, ...(s.kind === "media" ? { media: true as const } : {}) } : ready
   }

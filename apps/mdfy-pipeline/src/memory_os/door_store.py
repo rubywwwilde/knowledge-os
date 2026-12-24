@@ -812,8 +812,9 @@ class DoorStore:
     ) -> int:
         """Commit a Harness result whose independent publication verdict was already accepted. `reason` is the description's own:
         `described`, `described_capped` when the spend cap cut the reviews short (SPEC-095 amendment of 2026-12-09), or
+        `described_unreviewed` when it is a draft stopped by its time that no later pass reviewed, or
         `described_language_remark` when the description may not be in the file's language (SPEC-095 part I-3)."""
-        if reason not in ("described", "described_capped", "described_language_remark"):
+        if reason not in ("described", "described_capped", "described_unreviewed", "described_language_remark"):
             raise ValueError("accepted Harness publication requires a described reason")
         if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}", model):
             raise ValueError("accepted Harness publication requires a valid model name")

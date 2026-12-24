@@ -19,6 +19,9 @@ from . import harness_enrich, harness_sections, harness_validation, harness_work
 from .tool_inventory import BLOCKS, fingerprint
 from .harness_broker import PASS_LIMIT_MAX, PASSES_MAX_MESSAGES, PASSES_MAX_REQUESTS, PASSES_REQUEST_MAX_BYTES
 from .harness_note_reader import MODEL_BANNED
+from .speech.probe_decode import RATE
+from .speech.timeline import APPENDIX, ROW
+from .speech.windows import CONTEXT
 from .harness_validation import (
     CLASS_DEFINITIONS, DOC_TYPES, KINDS, MAX_FIELDS, MAX_FIELDS_V2, ValidationError, _needle, credit_keys, normalise_compact,
 )
@@ -386,7 +389,9 @@ def draft_prompt(view, omit, sections=True, language=None, format2=None, names=F
 
 def review_prompt(view, omit, sections=True, language=None, format2=None, names=False):
     """Part 4: the prompt of a review pass. `names` (SPEC-113): the item has names."""
-    return _fill(REVIEW, view, tuple(omit), sections, language, format2, names)
+    text = _fill(REVIEW, view, tuple(omit), sections, language, format2, names)
+    # A recording's quote is also found across neighbouring lines: the remark says so in both places where it names the cause.
+    return text if sections else text.replace("no quote of it occurs in the file", "no quote of it occurs in the file, or only across a long silence between two lines")
 
 
 # --- part 5: the host's check ------------------------------------------------------------------------------------------------------
@@ -441,8 +446,10 @@ class Quotes:
     (SPEC-095 part I-1c) from `normalise_compact`: each run is one `str` and two `array('I')` of the byte span of each of its
     characters, so a 16 MiB report costs about 8 bytes a character beside the text, not the lists of `_normalise`."""
 
-    def __init__(self, plan):
+    def __init__(self, plan, joined=False):
         self.plan = plan
+        self.joined = joined       # a recording: a quote that no line holds is looked for in neighbouring lines, `across`
+        self.chains = None
         self.runs = []
         for left, right in plan.eligible:
             if left >= right:
@@ -474,6 +481,44 @@ class Quotes:
                 at = haystack.find(needle, at + 1)
             verbatim = verbatim or (plain is not None and self.plan.view.find(plain, left, right) != -1)
         return hits, len(hits), verbatim
+
+    def _chains(self):
+        """The lines of a recording as running text, one chain for each stretch of lines with no more than `CONTEXT` of silence
+        between one line's end and the next one's start (the note's own timeline): the recogniser is given that much sound beyond
+        each cut, so a longer silence is one the product never bridges. [(text, [(run, first character)])]; none when the
+        timeline cannot be read or its rows are not as many as the lines."""
+        rows = [(int(row[2]), int(row[3])) for line in self.plan.source.decode("utf-8", "replace").partition(APPENDIX)[2].splitlines()
+                if (row := ROW.fullmatch(line))]
+        if not self.joined or len(rows) != len(self.runs) or len(self.runs) != len(self.plan.eligible):
+            return []
+        chains = []
+        for at, (_left, _right, haystack, _starts, _ends) in enumerate(self.runs):
+            line = haystack.rstrip(" ")
+            if chains and rows[at][0] - rows[at - 1][1] <= CONTEXT * 1000 // RATE:
+                text, members = chains[-1]
+                chains[-1] = (text + " " + line, [*members, (at, len(text) + 1)])
+            else:
+                chains.append((line, [(at, 0)]))
+        return chains
+
+    def across(self, quote):
+        """The byte ranges of the first place where the quote runs over neighbouring lines, one range for each line it touches and
+        none of a line's end; [] when there is none. Asked only when no single line holds the quote."""
+        needle = _needle(quote)
+        if self.chains is None:
+            self.chains = self._chains()
+        for text, members in self.chains:
+            at = text.find(needle) if needle else -1
+            if at < 0:
+                continue
+            ranges = []
+            for run, first in members:
+                left, _right, haystack, starts, ends = self.runs[run]
+                low, high = max(at, first), min(at + len(needle), first + len(haystack.rstrip(" ")))
+                if low < high:
+                    ranges.append((left + starts[low - first], left + ends[high - 1 - first]))
+            return ranges
+        return []
 
 
 class NameQuotes:
@@ -524,6 +569,7 @@ class Checked:
         self.remarks = []
         self.proposed = self.kept = 0
         self.quotes = self.found = self.normalized = self.repeated = self.not_quote = 0
+        self.across = 0             # quotes found only over several lines of a recording
         self.name_quotes = 0        # SPEC-113: quotes of the summary found in a name and not in the text
         self.summary_from = "none"  # `text`, `name` or `none`: where the summary's found quotes are
         self.defaulted = 0
@@ -602,7 +648,14 @@ def check(plan, answer, *, review, latest, sections=False, quotes=None, language
         for quote in texts:
             out.quotes += 1
             hits, count, verbatim = quotes.find(quote)
-            if hits:
+            over = [] if hits or not quotes.joined else quotes.across(quote)
+            if over:
+                out.found += 1
+                out.normalized += 1
+                out.across += 1
+                ranges.extend(over)
+                located.append(quote)
+            elif hits:
                 out.found += 1
                 out.normalized += 0 if verbatim else 1
                 out.repeated += 1 if count > 1 else 0
@@ -1173,6 +1226,7 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
     latest = None
     passes_run = 0
     stop = "three_passes"
+    unreviewed = False         # the published description is a draft stopped by its time, and no later pass ended `described` or `unchanged`
     empty_reasons = []         # K4: the reason of each pass that ended without output
     # Part I: the source's language (the opening only) and the normalised runs are made once for the run, not for each pass.
     language = source_language(plan)
@@ -1250,7 +1304,7 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
                     # a local recipient's pass has no limit of its own: it runs to the end of the description's time (SPEC-327 B0)
                     seconds=left if keys.recipient.get("free") else min(MAX_PASS_SECONDS if media else MAX_PASS_SECONDS_TEXT, left),
                     uncertain_margin=harness_worker.UNCERTAIN_MARGIN, report=report,
-                    recipient=keys.recipient)
+                    recipient=keys.recipient, collect=not review)
             except RuntimeError as error:
                 code = harness_enrich._reason(str(error))
                 if code == "harness_cancelled":
@@ -1277,7 +1331,7 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
                     cut, stats = None, {}
                     if isinstance(fields, dict):
                         if quotes is None:
-                            quotes = Quotes(plan)
+                            quotes = Quotes(plan, joined=media)
                         if not media:
                             placed = place_sections(plan, fields, item_starts, quotes, format2 is not None)
                             cut = incomplete_map(plan, placed) if format2 is not None else None
@@ -1297,7 +1351,7 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
                                                       and not (k == "sections" and not placed.written)}
                     trace(8, "HARNESS_PASS_CHECKED", harness_attempt=number, proposed=checked.proposed, kept=checked.kept,
                           dropped=checked.dropped, quotes=checked.quotes, quotes_found=checked.found,
-                          quotes_normalized=checked.normalized, quotes_repeated=checked.repeated,
+                          quotes_normalized=checked.normalized, quotes_across=checked.across, quotes_repeated=checked.repeated,
                           evidence_not_quote=checked.not_quote, doc_type_defaulted=checked.defaulted,
                           source_language=checked.source_language or "-",
                           description_language=checked.description_language or "-",
@@ -1329,6 +1383,8 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
                             keeper.put("candidate.md", f"render_failed: {error.reason}\n" + json.dumps(
                                 checked.fields, indent=2, ensure_ascii=False))
         finally:
+            if report.get("stopped"):
+                reason = "harness_timeout"           # a draft taken after its time: published or not, the pass says why it ended
             uncertain = int(bool(report.get("uncertain")))
             booked = report.get("booked")
             described += cost[0] if booked is None else booked     # E1: the pass's booking, which the ceiling also holds
@@ -1348,12 +1404,14 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
             stop = "upstream_silent" if reason == "harness_upstream_silent" else "worker_silent"
             break
         if outcome == "described":
+            unreviewed = bool(report.get("stopped"))
             latest = {"markdown": markdown, "previous": checked.previous, "remarks": remarks_json(checked), "pass": number,
                       "kept": checked.kept, "doc_type": checked.doc_type, "summary": checked.summary,
                       "summary_evidence": checked.summary_evidence, "summary_from": checked.summary_from,
                       "language_remark": int(checked.language_remark)}
         elif outcome == "unchanged":
             stop = "unchanged"
+            unreviewed = False
             break
         if capped:
             stop = "description_cap"
@@ -1394,5 +1452,6 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
     source_current()
     # The reason the describe step ends under: the money stop is named before the language mark (part I-3).
     marked = latest["language_remark"]
-    reason = "described_capped" if stop == "description_cap" else "described_language_remark" if marked else "described"
+    reason = ("described_capped" if stop == "description_cap" else "described_unreviewed" if unreviewed
+              else "described_language_remark" if marked else "described")
     return harness_enrich.Described(latest["markdown"], reason)

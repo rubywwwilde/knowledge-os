@@ -43,6 +43,12 @@ describe("the words of a state", () => {
     assert.strictEqual(marked.tone, "done")
   })
 
+  it("tells an item whose draft the time stopped, with no review after it, Ready, with that title", () => {
+    const marked = describeProcessing({ ...base, state: "ready", final: true, why: "described_unreviewed" })
+    assert.strictEqual(marked.label, "Ready")
+    assert.strictEqual(marked.title, "Enriched; the time ran out before the description was reviewed, so it may be incomplete.")
+  })
+
   it("labels a note that isn't enriched in a few words", () => {
     assert.strictEqual(describeProcessing({ ...base, state: "ready_base", final: true, why: "no_eligible_text" }).label, "Not enriched")
   })

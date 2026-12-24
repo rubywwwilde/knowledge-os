@@ -169,7 +169,7 @@ const counters = new Set([
   "hint_headings", "hint_kept", "hint_dropped", "hint_added", "titled_model", "titles_copied", "section", "titled_line",
   "titled_lead", "median_chars", "largest_chars", "section_starts", "table_cell_items", "starts_dropped",
   // The passes route of the Harness (SPEC-095): counts only, never a value or a quote.
-  "dropped", "quotes", "quotes_found", "quotes_normalized", "quotes_repeated", "evidence_not_quote", "doc_type_defaulted",
+  "dropped", "quotes", "quotes_found", "quotes_normalized", "quotes_across", "quotes_repeated", "evidence_not_quote", "doc_type_defaulted",
   "seconds_left", "passes", "uncertain",
   // The file's names beside its text (SPEC-113): how many were handed and how many quotes of the summary a name held; counts only.
   "names", "name_quotes",

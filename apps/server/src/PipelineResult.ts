@@ -255,7 +255,7 @@ export function checkedSnapshot(snapshot: Snapshot, digest: string, itemId?: str
         if (snapshot.state === "waiting" && describe.reason === "not_described" && describe.model === undefined) return snapshot
         break
       case "done":
-        if (snapshot.state === "done" && (describe.reason === "described" || describe.reason === "described_capped" || describe.reason === "described_language_remark") && describe.model !== undefined) return snapshot
+        if (snapshot.state === "done" && (describe.reason === "described" || describe.reason === "described_capped" || describe.reason === "described_unreviewed" || describe.reason === "described_language_remark") && describe.model !== undefined) return snapshot
         break
       case "skipped":
         if (snapshot.state === "done" && descriptionSkipped(describe.reason) &&
@@ -494,7 +494,7 @@ export class ItemHistory {
       case "description_skipped":
       case "description_failed":
         if (current.transition || current.step !== "describe" ||
-            (entry.change === "described" ? entry.reason !== "described" && entry.reason !== "described_capped" && entry.reason !== "described_language_remark"
+            (entry.change === "described" ? entry.reason !== "described" && entry.reason !== "described_capped" && entry.reason !== "described_unreviewed" && entry.reason !== "described_language_remark"
               : entry.change === "description_skipped" ? !descriptionSkipped(entry.reason)
               : descriptionSkipped(entry.reason))) {
           throw PipelineFailure.withReason("invalid_feed")

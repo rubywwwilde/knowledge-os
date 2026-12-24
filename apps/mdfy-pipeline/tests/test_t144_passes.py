@@ -51,7 +51,11 @@ def clean(monkeypatch):
 def prompts(sections, format_two, names):
     view = b"x" * 100
     format2 = hp.Format2(view, ()) if format_two else None
-    return (hp.draft_prompt(view, (), sections, None, format2, names), hp.review_prompt(view, ("title",), sections, None, format2, names))
+    review = hp.review_prompt(view, ("title",), sections, None, format2, names)
+    # The review of a recording says one more thing, about a quote across lines (tests/test_long_recordings.py): taken back here, so
+    # that the pins keep proving every other byte.
+    review = review.replace("no quote of it occurs in the file, or only across a long silence between two lines", "no quote of it occurs in the file")
+    return (hp.draft_prompt(view, (), sections, None, format2, names), review)
 
 
 def sha(text):

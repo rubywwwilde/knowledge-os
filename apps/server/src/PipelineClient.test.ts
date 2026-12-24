@@ -266,7 +266,7 @@ describe("PipelineClient description", () => {
     })
   })
 
-  it.each(["described_capped", "described_language_remark"] as const)(
+  it.each(["described_capped", "described_unreviewed", "described_language_remark"] as const)(
     "accepts a description the spend cap cut short or whose language may be wrong (%s), in the snapshot and the feed", async (reason) => {
     const {client, ctx, fetch} = setup()
     const final = snapshot("done", reason)

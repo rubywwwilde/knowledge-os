@@ -581,4 +581,7 @@ it("shows the measured count and reason separately from the retry offer", () => 
   const capped = view({ state: "ready", why: "described_capped", descriptionAttempts: zero })
   assert.include(descriptionStatus(capped)!, "spend cap")
   assert.isUndefined(enrichAgainOffer(capped))
+  const unreviewed = view({ state: "ready", why: "described_unreviewed", descriptionAttempts: zero })
+  assert.include(descriptionStatus(unreviewed)!, "the time ran out before the description was reviewed")
+  assert.isUndefined(enrichAgainOffer(unreviewed))
 })

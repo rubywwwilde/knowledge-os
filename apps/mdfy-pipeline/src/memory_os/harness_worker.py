@@ -47,6 +47,8 @@ LOCAL_BRIDGE_SECONDS = 300
 # start, or the pass ends `harness_worker_silent`. The worker sends its `session` row when the agent starts, before it asks the model: a
 # slow model never counts against this limit, and after the first sign it no longer exists.
 WORKER_SILENT_SECONDS = 180
+COLLECT_SECONDS = 10     # a draft stopped by its time: the stop command and the reading of the export, together
+STOP_AGENT = "kill -s KILL -- -1"     # the agent and what it started, not the worker script (process 1)
 CLOUD_BRIDGE_SECONDS = 45
 MAX_LINE = 768 * 1024
 PILOT_CAP_ENV = "MEMORY_OS_DSH_PILOT_CAP_USD"
@@ -474,7 +476,8 @@ try:
     except OSError:
         refuse("input_attestation")
     print(json.dumps({"carrier_proposal": base64.b64encode(data).decode("ascii"),
-                      "view_sha256": sha256(source).hexdigest(), "view_bytes": len(source)}))
+                      "view_sha256": sha256(source).hexdigest(), "view_bytes": len(source),
+                      "parts": len(numbers)}))
 except SystemExit:
     raise
 except Exception:
@@ -492,9 +495,13 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
     sleep .1
 done
 test -f /work/bridge-ready
+status=0
 timeout -k 5 "$KOS_WORKER_SECONDS" dsh --profile headless --patch /work/inputs/overlay.yml --json \
-    --permission-mode workspace-write --approval-policy never -
+    --permission-mode workspace-write --approval-policy never - || status=$?
+# A stopped agent can leave half a row: the export's row must not be glued to it.
+test "$status" = 0 || echo
 python3 /work/inputs/export.py 2>/dev/null || true
+exit "$status"
 """
 
 
@@ -929,6 +936,7 @@ class _Progress:
         self.invalid = None
         self.proposal_bytes = None
         self.export_count = 0
+        self.parts = 0
         self.view_identity = None
         self.seen = Observed()
         self.trace = self.seen.trace
@@ -1005,6 +1013,7 @@ class _Progress:
             try:
                 self.proposal, self.proposal_bytes = _proposal_object(row["carrier_proposal"])
                 self.view_identity = row.get("view_sha256"), row.get("view_bytes")
+                self.parts = row.get("parts") or 0
             except _ProposalFault as fault:
                 self.proposal, self.invalid, self.proposal_bytes = None, fault.check, fault.size
 
@@ -1059,6 +1068,13 @@ class _Progress:
         status = row.get("status")
         self._emit(phase=CHILD_PHASES[phase], **fields, call_id=None,
                    status=status if status in ("completed", "failed", "cancelled", "error", "interrupted") else None)
+
+    def stopped(self):
+        """The proposal of a draft the host stopped by its time, or the check that says why there is none. The agent's status, a
+        missing `final` row and parts are no fault here, except that parts of a stopped draft are not taken."""
+        check = ("export_missing" if self.export_count == 0 else "export_repeated" if self.export_count > 1
+                 else self.invalid or ("parts" if self.parts else None) or (None if self.proposal is not None else "json_invalid"))
+        return (None, check) if check else (self.proposal, None)
 
     def finish(self, returncode):
         if returncode != 0:
@@ -1302,6 +1318,31 @@ def _remove_container(docker, container):
     _cleanup(docker, ["rm", "--force", container])
 
 
+def _collect(docker, container, worker, broker, receive_broker, state, cancelled):
+    """A draft stopped by its time: stops the agent, not the container, then reads the worker's rows until it ends, all within
+    `COLLECT_SECONDS`. The worker script runs the exporter after the agent. Returns `ok`, `failed` or `cancelled`; a cancel is looked at
+    before the stop command, after it and on every turn."""
+    def stop():
+        return cancelled is not None and cancelled()
+    end = time.monotonic() + COLLECT_SECONDS
+    if stop():
+        return "cancelled"
+    _cleanup(docker, ["exec", "--user", "1000:1000", container, "/bin/sh", "-c", STOP_AGENT])
+    while not worker.done and time.monotonic() < end:
+        if stop():
+            return "cancelled"
+        for row in broker.rows(wait=0):
+            receive_broker(row)
+        for row in worker.rows(wait=.1):
+            state.receive(row)
+    if not worker.done:
+        return "failed"
+    while not worker.eof:
+        for row in worker.rows(wait=0):
+            state.receive(row)
+    return "ok"
+
+
 def _drain_broker(pipe, receive):
     deadline = time.monotonic() + 1
     while not pipe.eof and time.monotonic() < deadline:
@@ -1475,7 +1516,7 @@ def _prices(table):
 def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
              prices=None, previous=None, limit=None, transcript=None, extra=None, long_overlay=False, seconds=None,
              uncertain_margin=None, report=None, passes_runtime=False, request_max_bytes=None, max_requests=None,
-             max_steps=None, max_messages=None, recipient):
+             max_steps=None, max_messages=None, recipient, collect=False):
     """Run a fresh source-view worker and return its sole JSON assembly proposal.
 
     `prices` is the models file's `listed_prices` table (None: reserve by the ceiling).
@@ -1494,7 +1535,9 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
     broker's control line (SPEC-099's amendment of 2026-12-12); the worker never sees it, and a call without one is a `TypeError`, never
     a silent default to OpenRouter. With none of the other optional fields
     the call is today's. `report` then also gets `booked`, what the meter booked for the call (`_PilotBudget.charge()`, the same
-    amount the ceiling is charged), and `budget_permanent`, whether the refusal that ended the pass was a permanent `budget` row."""
+    amount the ceiling is charged), and `budget_permanent`, whether the refusal that ended the pass was a permanent `budget` row.
+    `collect` (a draft of the passes route, with a `report`): when the call's own time ends, the host stops the agent and takes
+    the file it wrote (`_collect`); `report["stopped"]` is then true. A draft it cannot take ends `harness_timeout` as before."""
     if LOCAL_ONLY in os.environ and (os.environ[LOCAL_ONLY] != "1" or not (recipient or {}).get("free")):
         # SPEC-327 B1, the second check for a caller that forgot the recipient: with the setting on, no container starts for a recipient
         # that is not local (a value other than `1` is the loader's refusal, and this check never lets it through).
@@ -1589,8 +1632,19 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
                 raise RuntimeError("harness_input_limit")
             worker = _Pipe(docker, worker_args, prompt_bytes)
             began = time.monotonic()
+            stopped = False
+            at_stop = None
             try:
                 while not worker.done:
+                    if collect and report is not None and _seconds(deadline) <= 0 and not (cancelled is not None and cancelled()):
+                        at_stop = (broker_reason, budget.latched)      # what stood before the deadline; the broker's rows after it count for money only
+                        event("harness_stop", reason="timeout")
+                        began_stop = time.monotonic()
+                        stopped = True
+                        if _collect(docker, identity, worker, broker, receive_broker, state, cancelled) == "cancelled":
+                            event("harness_stop", reason="cancelled")
+                            raise RuntimeError("harness_cancelled")
+                        break
                     _guard(deadline, cancelled, event)
                     for row in broker.rows(wait=0):
                         receive_broker(row)
@@ -1608,21 +1662,38 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
                         state.receive(row)
                 for row in broker.rows(wait=0):
                     receive_broker(row)
-                _guard(deadline, cancelled, event)
+                if not stopped:
+                    _guard(deadline, cancelled, event)
+                if stopped:
+                    # The stop reason is fixed at the deadline: the broker's seconds end with the pass, so what it says after
+                    # that (a refusal of the request in flight, its end) is no fault of the draft.
+                    broker_reason, latched = at_stop
+                    if broker_reason in PASSING_CAUSES:
+                        broker_reason = None
+                else:
+                    latched = budget.latched
                 if broker_reason == "tools":
                     # The first request lacked a required tool: the overlay did not activate, a configuration stop.
                     raise RuntimeError("harness_overlay_inactive")
-                if budget.latched is not None:
+                if latched is not None:
                     # A latched refusal ends the attempt whatever the worker's exit status (SPEC-099, E4 (b)).
-                    raise RuntimeError("harness_" + budget.latched)
-                if worker.process.returncode and broker_reason in BROKER_CAUSES:
+                    raise RuntimeError("harness_" + latched)
+                if (stopped or worker.process.returncode) and broker_reason in BROKER_CAUSES:
                     # The broker's per-attempt ceilings are this attempt's own stops: the money ceiling
                     # (budget) and the request cap (requests) are two causes. The epoch's budget
                     # (the pilot cap, the deadline) ends the epoch under harness_budget / harness_deadline.
                     raise RuntimeError({"budget": "harness_attempt_budget", "requests": "harness_attempt_requests",
                                         "rate_limited": "harness_upstream"}
                                        .get(broker_reason) or "harness_" + broker_reason)
-                proposal = state.finish(worker.process.returncode)
+                if stopped:
+                    proposal, check = state.stopped() if worker.done else (None, "export_missing" if not state.export_count else "worker_not_ended")
+                    event("harness_draft_collected", outcome="none" if proposal is None else "whole", check=check or "-",
+                          proposal_bytes=state.proposal_bytes, elapsed_ms=int((time.monotonic() - began_stop) * 1000))
+                    if proposal is None:
+                        raise RuntimeError("harness_timeout")
+                    report["stopped"] = True
+                else:
+                    proposal = state.finish(worker.process.returncode)
                 view_digest = sha256(view).hexdigest()
                 if state.view_identity != (view_digest, len(view)):
                     raise RuntimeError("harness_view_attestation")

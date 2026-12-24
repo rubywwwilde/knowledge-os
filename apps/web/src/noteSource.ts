@@ -332,7 +332,7 @@ export const descriptionStatus = (view: NoteView): string | undefined => {
   if (row === undefined) return undefined
   const observed = row.descriptionAttempts
   const pending = row.why === "enrich_again_waiting"
-  const explain = row.state === "ready_base" || row.why === "described_capped" || row.state === "enriching"
+  const explain = row.state === "ready_base" || row.why === "described_capped" || row.why === "described_unreviewed" || row.state === "enriching"
   if (!explain && !pending && observed === undefined) return undefined
   const reason = explain ? row.title + " " : ""
   if (observed === undefined) return reason + "Description attempts unknown."

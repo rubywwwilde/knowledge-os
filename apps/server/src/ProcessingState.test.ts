@@ -102,6 +102,8 @@ const rows: Array<Row> = [
     { state: "ready", why: "described_capped", final: true, note: true, noteSha256: note.sha256, enrichAgain: true }],
   ["15 described, and the description may not be in the file's language", given(done({ state: "done", reason: "described_language_remark" }, { final: true })), ready,
     { state: "ready", why: "described_language_remark", final: true, note: true, noteSha256: note.sha256 }],
+  ["15 described from a draft the time stopped, which no review followed", given(done({ state: "done", reason: "described_unreviewed" }, { final: true })), ready,
+    { state: "ready", why: "described_unreviewed", final: true, note: true, noteSha256: note.sha256 }],
   ["17 enrichment failed at the description's spend cap", given(done({ state: "failed", reason: "description_cap" }, { final: true })), ready,
     { state: "ready_base", why: "description_cap", final: true, note: true, enrichAgain: true }],
   ["16 enrichment skipped, a restart pending", given(done({ state: "skipped", reason: "model_not_configured" })), ready,

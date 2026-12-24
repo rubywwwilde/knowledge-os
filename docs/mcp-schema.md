@@ -164,6 +164,8 @@ Without a note the JSON is `{operationId, pipeline, fileId, contentId, found: fa
 
 **Cost.** Every page reads the whole note once from the pipeline (up to 16 MiB) and keeps nothing; a note of 16 MiB in pages of 1,000,000 bytes costs 17 reads. At most two `read_note` calls hold a note at once, and a third waits. The web app's `GET /notes` route is outside that limit, and so is the view's read for a call that was interrupted.
 
+`processing` gives `state: ready` with `why: described_unreviewed` for a description that is a draft stopped by its time and that no later pass reviewed: it may be incomplete or hold an error a review would have found; say so when you quote it.
+
 `processing` (and the state `read_note` carries) can answer `queued` with `why: enrich_again_waiting` while an earlier note is present, only between an accepted `enrich_again` (or a click in the web app) and the opening of the new epoch.
 
 **`descriptionAttempts`** on a `processing` or `POST /processing` version gives the observed service `epoch` and `count` of unreleased description starts in it. The count excludes conversion starts. A measured zero is possible, even in epoch zero. Missing data, including a submission without an item, gives no field. A pending `enrich_again_waiting` still reports the prior epoch until the next one opens. A worker counts up to three starts per step per epoch. One start can involve several model calls. These counts give neither permission to retry nor a lifetime spending limit.
