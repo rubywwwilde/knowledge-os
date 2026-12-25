@@ -13,8 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     # On the two-core runner the install, the check and the unit tests take about 13 minutes, and 25 stopped the
     # job at the 76th of the 94 end-to-end tests. The graph view's three tests each fill a large history and may wait
-    # up to 4 minutes for a browser to take it in, so 40 leaves room for them on a slow runner.
-    timeout-minutes: 40
+    # up to 4 minutes for a browser to take it in: 40 left room for them on a slow runner. The search module's
+    # packages, about 3 GB, came on top, so 60.
+    timeout-minutes: 60
     # Services the tests need (Qdrant, from MAR-114) go here as `services:`.
     steps:
       - uses: actions/checkout@v7
@@ -43,6 +44,14 @@ jobs:
       # service that `pnpm check` uses.
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      # Some of the server's tests, and one of the web app's, start the real pipeline and search modules or make a
+      # recording with ffmpeg.
+      - run: pipx install uv==0.11.7
+      - run: uv sync --locked
+        working-directory: apps/mdfy-pipeline
+      - run: uv sync --locked
+        working-directory: apps/search
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends ffmpeg
       # One package after another: the server's tests start many processes, and run beside the web app's
       # end-to-end tests on two cores they made the pages open too slowly.
       - run: pnpm test:ci
