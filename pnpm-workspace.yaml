@@ -60,7 +60,9 @@ minimumReleaseAgeExclude:
 #   released in 0.5.1, where this patch is dropped.
 # - @livestore/common: a browser whose saved backend head got ahead of its eventlog, because a pull
 #   was stopped between saving the two, starts again instead of failing on every start
-#   (livestorejs/livestore#1532); and a pull's pending events are lined up with the pulled ones
+#   (livestorejs/livestore#1532); and a copy whose tables and eventlog end at different events, because
+#   the process was stopped between saving the two, rebuilds the tables from the eventlog at its next
+#   start; and a pull's pending events are lined up with the pulled ones
 #   correctly when client-only events are among them (docs/architecture.md, "Starting after a pull
 #   stopped halfway"); and the leader keeps a window of the newest payloads it offers to sessions, and
 #   reads what an older cursor needs from its eventlog, instead of keeping every payload for as long

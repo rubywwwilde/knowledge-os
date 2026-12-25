@@ -155,7 +155,7 @@ export const timesCreated = (dir: string, name: string) =>
     )))
 
 // Runs `effect`, and returns its result with what the patched LiveStore said meanwhile about the
-// backend head, when it found it ahead of the eventlog at a start.
+// backend head, when it found it ahead of the eventlog at a start, and how many times it rebuilt the tables from the eventlog.
 export const sayingOfBackendHead = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.scoped(Effect.gen(function*() {
     const warn = yield* Effect.acquireRelease(
@@ -164,7 +164,8 @@ export const sayingOfBackendHead = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     )
     const result = yield* effect
     const said = warn.mock.calls.map((call) => String(call[0])).filter((message) => message.includes("backend head"))
-    return { result, said }
+    const rebuilt = warn.mock.calls.filter((call) => String(call[0]).includes("rebuilding it from the eventlog")).length
+    return { result, said, rebuilt }
   }))
 
 // Runs `effect` on a device whose clock reads `time`, so the timestamps it makes say so.

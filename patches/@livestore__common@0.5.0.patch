@@ -142,20 +142,22 @@ index bbe8080febb642b894fe6001ce8e73b0c8f215d3..35187d100fb8b50f5e7cd032352c93f5
      });
      return {
 diff --git a/dist/leader-thread/make-leader-thread-layer.js b/dist/leader-thread/make-leader-thread-layer.js
-index 3daf9ec656481470e45dcbda60404d0f5ae3a116..6f87c7118da3e259e79b8e945169b6ea696be54e 100644
+index 3daf9ec656481470e45dcbda60404d0f5ae3a116..328260b2ba6bd5fd3233980d46deb581498d1a65 100644
 --- a/dist/leader-thread/make-leader-thread-layer.js
 +++ b/dist/leader-thread/make-leader-thread-layer.js
-@@ -19,6 +19,9 @@ export const makeLeaderThreadLayer = ({ schema, storeId, clientId, syncPayloadSc
+@@ -19,6 +19,11 @@ export const makeLeaderThreadLayer = ({ schema, storeId, clientId, syncPayloadSc
          yield* Queue.offer(bootStatusQueue, bootWarning);
      }
      const dbEventlogMissing = !hasEventlogTables(dbEventlog);
-+    // Knowledge OS patch (patches/@livestore__common@0.5.0.patch, see `repairBackendHead`).
-+    if (dbEventlogMissing === false)
++    // Knowledge OS patch (patches/@livestore__common@0.5.0.patch, see `repairBackendHead` and `distrustState`).
++    if (dbEventlogMissing === false) {
 +        repairBackendHead({ dbEventlog, dbState, clientId });
++        distrustState({ dbEventlog, dbState });
++    }
      const stateNeedsRebuild = !hasCompletedState(dbState);
      if (stateNeedsRebuild === true) {
          // Import also clears hook-created objects while preserving the open connection.
-@@ -133,6 +136,43 @@ const hasEventlogTables = (db) => {
+@@ -133,6 +138,59 @@ const hasEventlogTables = (db) => {
      const tableNames = new Set(db.select(sql `select name from sqlite_master`).map((_) => _.name));
      return ReadonlyArray.every(SystemTables.eventlogSystemTables, (_) => tableNames.has(_.sqliteDef.name));
  };
@@ -195,6 +197,22 @@ index 3daf9ec656481470e45dcbda60404d0f5ae3a116..6f87c7118da3e259e79b8e945169b6ea
 +        dbState.execute(`DELETE FROM ${SystemTables.REBUILD_META_TABLE}`);
 +    Eventlog.updateBackendHead(dbEventlog, { global: confirmed });
 +    console.warn(`[@livestore/common] The backend head (${backendHead}) was ahead of the eventlog (${localHead.global}); moved it back to ${confirmed}, the last event known to be on the backend, with ${pending} pending after it${rebuild === true ? `; rebuilding the state (at ${stateHead}) from the eventlog` : ''}.`);
++};
++// Knowledge OS patch (patches/@livestore__common@0.5.0.patch). The leader commits this client's own events to the
++// state and then to the eventlog, so a stop between the two leaves the state with events the eventlog, and so the
++// backend and every other device, never gets: the server listed and searched a file no browser ever showed, and no
++// later start put it right. The eventlog is what counts: a push is confirmed only after both commits, so nothing that
++// was confirmed is dropped here. A state that is not at the eventlog's last event is marked incomplete, and the start
++// builds it again from the eventlog.
++const distrustState = ({ dbEventlog, dbState }) => {
++    if (hasCompletedState(dbState) === false)
++        return;
++    const localHead = Eventlog.getClientHeadFromDb(dbEventlog);
++    const stateHead = dbState.select(`SELECT seqNumGlobal AS global, seqNumClient AS client FROM ${SystemTables.STATE_HEAD_META_TABLE}`)[0] ?? EventSequenceNumber.Client.ROOT;
++    if (stateHead.global === localHead.global && stateHead.client === localHead.client)
++        return;
++    dbState.execute(`DELETE FROM ${SystemTables.REBUILD_META_TABLE}`);
++    console.warn(`[@livestore/common] The state (at ${stateHead.global}.${stateHead.client}) was not at the eventlog's last event (${localHead.global}.${localHead.client}); rebuilding it from the eventlog.`);
 +};
  const getInitialSyncState = ({ dbEventlog, dbState, dbEventlogMissing, }) => {
      const initialBackendHead = dbEventlogMissing === true ? EventSequenceNumber.Client.ROOT.global : Eventlog.getBackendHeadFromDb(dbEventlog);

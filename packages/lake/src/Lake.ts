@@ -93,9 +93,15 @@ export class Lake extends Context.Service<Lake, {
         // A leader whose materializer fails stops the store instead of
         // confirming: the wait sees that within a millisecond and fails with
         // CommitNotApplied too, rather than at its timeout.
-        // LiveStore's types promise only that `upstreamHead` is what the leader
-        // has confirmed. That this means "on disk" rests on 0.5.0's leader, which
-        // writes the event log before it confirms. The status is polled rather
+        // It waits until nothing of this session is pending. On the server that is the operation's
+        // own events, since operations run one at a time and the server commits no client
+        // documents. The leader tells the session of another device's events before it writes
+        // them, so the head alone can pass this operation's number too early.
+        //
+        // LiveStore's types promise only that `upstreamHead` is what the leader has confirmed.
+        // That this means "on disk" rests on 0.5.0's leader, which writes the event log before it
+        // confirms its own events; for events pulled from another device it tells the session
+        // first and writes after. The status is polled rather
         // than read from `syncStatusStream`, because that stream reads one shared
         // queue and concurrent subscribers split its updates (found in teloi).
         //
@@ -131,7 +137,9 @@ export class Lake extends Context.Service<Lake, {
           if (durability === "local") return
           yield* Effect.sync(() => {
             if (stopped.isStopped()) throw new CommitNotApplied({ message: "The store stopped before the commit was on disk." })
-            return globalSeq(store.syncStatus().upstreamHead) >= committed
+            // Nothing of this session may still be pending: the head alone can pass the number early.
+            const status = store.syncStatus()
+            return status.pendingCount === 0 && globalSeq(status.upstreamHead) >= committed
           }).pipe(
             Effect.repeat({ until: (persisted) => persisted, schedule: Schedule.spaced(Duration.millis(1)) }),
             Effect.timeout(Duration.seconds(10)),

@@ -315,4 +315,53 @@ describe("Starting after a pull was stopped halfway", () => {
       assert.include(said[0], `with 0 pending after it; rebuilding the state (at ${head}) from the eventlog`)
       assert.strictEqual(yield* timesCreated(dir, "Dune Messiah"), 1)
     }).pipe(Effect.scoped, Effect.provide(services)), 30_000)
+
+  // The laptop's own change: LiveStore commits it to the tables and then to the eventlog, and here the laptop was
+  // stopped between the two, as the end of a killed server's process can be. The change was never confirmed, and no
+  // other device can get it, so the tables go back to the eventlog. The other way round, tables older than the eventlog
+  // (an earlier version's file, read again after going back to that version) are built again too.
+  it.live("goes back to the eventlog when it was stopped between its own two saves", () =>
+    Effect.gen(function*() {
+      const backend = yield* makeMockSyncBackend({ startConnected: true })
+      const dir = yield* tempDir
+      const phone = yield* syncedDevice(backend, "phone")
+      const { result: [kept, cut] } = yield* onLaptop(backend, dir, (laptop) =>
+        Effect.gen(function*() {
+          const kept = yield* laptop.run(Objects.create({ name: "Dune" }))
+          yield* eventually(has(phone.run, kept.id))
+          yield* settled(laptop.run)
+          yield* laptop.online(false)
+          return [kept, yield* laptop.run(Objects.create({ name: "Notes on Dune" }))] as const
+        }))
+      yield* Effect.scoped(Effect.gen(function*() {
+        const eventlog = yield* storeFile(dir, "eventlog")
+        eventlog.prepare("DELETE FROM eventlog WHERE json_extract(argsJson, '$.id') = ?").run(cut.id)
+      }))
+
+      const { result: again, rebuilt } = yield* onLaptop(backend, dir, (laptop) =>
+        Effect.gen(function*() {
+          assert.isTrue(yield* has(laptop.run, kept.id), "what the eventlog has is still there")
+          assert.isFalse(yield* has(laptop.run, cut.id), "the change that reached only the tables is gone")
+          const again = yield* laptop.run(Objects.create({ name: "Notes on Dune" }))
+          yield* eventually(has(phone.run, again.id))
+          yield* settled(laptop.run)
+          assert.strictEqual(JSON.stringify(yield* laptop.run(allRows)), JSON.stringify(yield* phone.run(allRows)))
+          return again
+        }))
+      assert.strictEqual(rebuilt, 1, "the start after the cut rebuilt the tables once")
+      assert.strictEqual(yield* timesInHistory(backend, "Notes on Dune", again.id), 1)
+
+      // A start where the two ends agree rebuilds nothing.
+      const ordinary = yield* onLaptop(backend, dir, (laptop) => has(laptop.run, again.id))
+      assert.isTrue(ordinary.result)
+      assert.strictEqual(ordinary.rebuilt, 0, "a healthy start does not rebuild")
+
+      yield* Effect.scoped(Effect.gen(function*() {
+        const state = yield* storeFile(dir, "state")
+        state.prepare("DELETE FROM objects WHERE id = ?").run(again.id)
+        state.exec("UPDATE __livestore_state_head SET seqNumGlobal = seqNumGlobal - 1")
+      }))
+      yield* onLaptop(backend, dir, (laptop) =>
+        Effect.map(has(laptop.run, again.id), (there) => assert.isTrue(there, "tables older than the eventlog are built again")))
+    }).pipe(Effect.scoped, Effect.provide(services)), 30_000)
 })

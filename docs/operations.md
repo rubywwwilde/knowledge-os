@@ -193,6 +193,41 @@ After `setup` ([install.md](install.md), "First start, in order") the folder `<s
 
 **The record of the folders in use cannot be read** (`pointer_unreadable`): the app does not start, because it cannot know which store is the last one. `store restore <ID>` writes a new record; `store back` then returns to the store used last.
 
+## A stored file that is missing from the list
+
+If the app is stopped hard while a file is being taken in, the file can be saved but missing from the Library. A hard stop is a kill or a power cut. The server saves each change twice: in its tables first, then in its log. The history and every browser are fed from the log. A stop between the two saves leaves the change in the tables only.
+
+Now the app checks this at each start, on the server and in a browser. It compares where the tables end with where the log ends. If they differ, it builds the tables again from the log. The log wins, because after a kill it holds everything that was confirmed. One line in `server.log` tells it, for example `The state (at 45.0) was not at the eventlog's last event (42.0); rebuilding it from the eventlog.` The line names no workspace and no progress follows; `SERVER_LAKE_READY` marks the end. A healthy start only reads the two ends and writes nothing.
+
+What a person sees after a stop that cut a change:
+
+- A watched file is recorded again by the first folder pass after the start.
+- An upload by the button that showed a broken connection was not saved. Upload it again.
+- A deletion, a type or an added folder that an agent sent was not done. Ask again.
+- An edit in a browser that stopped in its own save is gone. Make it again; the next edits arrive.
+
+The rebuild takes time: about 3 s without it and 7 s with it for 10,000 files, and about 34 s for 50,000 with it. Until it ends the server answers for no workspace. A new page does not load. An open tab works on its own copy and sends its edits afterwards. A rebuild that is killed starts again at the next start.
+
+### Limits that stay
+
+- **A file that was already missing before this update stays missing.** The update rebuilds nothing. Nothing names the file. Do the steps below once if the app was ever killed, or the Mac lost power, while files were being taken in, even if nothing looks wrong. If nothing was recorded after the missing file, the first start heals it. The first rebuild after a later hard stop takes such a file out of search and MCP too, so do the steps now and upload again what is not in the Library.
+- **A stop at the moment the server takes in a browser's edit** can still leave a change of the server's own unsent, when it had at least as many unsent changes as the edit brought. The two ends then agree, no line is printed, and the change is never sent. Nothing names it and the steps below do not bring it back; restore a copy, or upload the file again under changed content. The browser's edit is then missing from search and MCP as well; make it again. This is rare.
+- **A power cut** may take the last moments from the log and the history together. A confirmed upload can then leave search and MCP too. The gap should be a few milliseconds. Compare the last uploads and changes with the Library, and make the missing ones again; an upload sent again is taken.
+- **A copy taken while the app runs** may hold a history older than its log. A server restored from it stops sending to browsers for good. Copy only with `store backup`, which closes the app, or by hand with the app closed. After a bad copy, restore another one.
+
+### Healing an old gap by hand
+
+1. Run `store backup`. Then set `STATE="<state folder>"` and `LABEL="<label>"` as in "Going back to the previous version after a successful update", and close the app with the `bootout` line of that section.
+2. In Terminal, list the tables files of all workspaces with the first line below. It names one file or more for each workspace, all called `state…@6.db`. If it names nothing, the folder is wrong. Then delete them with the second line. Delete nothing else: `eventlog@6.db` beside them is the log.
+
+   ```sh
+   find "<data folder>" -path '*/lake/*/*/state*@6.db'
+   find "<data folder>" -path '*/lake/*/*/state*@6.db' -delete
+   ```
+
+   The data folder is the one in use, not a folder above it. It is `data` under `roots` in `<state folder>/generation.json`; after a restore it is `knowledge-os-g<N>`. Without that file it is `DATA_DIR` of the plist.
+3. Start the app with **Status**. It takes as long as a rebuild. A watched file that is still in its folder comes back, with search; its note is taken as it is, without a new conversion. **It comes back as a new object:** its old address, its earlier versions and the links made to it are gone. Make those links again. Upload again what is still not in the Library, and repeat any missing change of an agent or a browser. The bytes of a former upload stay in the blob store.
+
 ## If a restore keeps failing
 
 After a failed update the app does not start while the web build folder (`apps/web/dist` of the installed copy) is only part restored; "Status" says so and retries the restore each time you run it. Never move or delete files in that folder yourself: the updater keeps a record of the old build and of the step it stopped at, and only its own restore may touch the folder.
