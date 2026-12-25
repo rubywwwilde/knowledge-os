@@ -20,7 +20,7 @@ import { updatePaused } from "./UpdatePause.ts"
 import { recordDiagnostic, releaseCommit } from "./OperationsDiagnostics.ts"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import * as Queries from "@knowledge-os/lake/queries"
-import { Config, Context, DateTime, Effect, Layer, Schema, Semaphore, type Scope } from "effect"
+import { Config, Context, DateTime, Effect, Layer, Option, Schema, Semaphore, type Scope } from "effect"
 import { randomUUID } from "node:crypto"
 import { dirname, isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -145,6 +145,9 @@ export interface SearchObservation {
   readonly reason: string | null
 }
 
+/** A file's index or graph state as the history shows it. */
+export interface IndexStage { readonly state: string; readonly reason?: string }
+
 export interface SearchApi {
   readonly healthGeneration?: () => number
   readonly health?: (operationId: string) => Effect.Effect<SearchObservation>
@@ -156,6 +159,8 @@ export interface SearchApi {
   readonly answer?: (operationId: string, request: AnswerRequest) => Effect.Effect<ChildAnswerBody, SearchUnavailable | SearchQueryFailed>
   /** Whether the child has an answer job: from its status. */
   readonly answerStatus?: Effect.Effect<AnswerStatus>
+  /** One file's index state for the history of its versions: the note the pipeline holds now, by its content ID. */
+  readonly noteState?: (operationId: string, contentId: string, noteContentId: string) => Effect.Effect<IndexStage>
   /** SPEC-324, A5 `index` retry: the vector job's next probe is now, and the notes whose sending failed are sent again now. */
   readonly retryIndex?: (operationId: string) => Effect.Effect<{ readonly probing: boolean; readonly resent: number }, SearchUnavailable>
 }
@@ -609,9 +614,11 @@ const Listed = Schema.Struct({
     content_id: Schema.String, note_content_id: Schema.String, epoch: Schema.Int,
     publication: Schema.optionalKey(Publication),
     fragment_metadata_sha256: Schema.optionalKey(Schema.String),
-    fragment_metadata_refusal: Schema.optionalKey(MetadataRefusal)
+    fragment_metadata_refusal: Schema.optionalKey(MetadataRefusal),
+    without_vector: Schema.optionalKey(Schema.Int)
   })),
-  next: Schema.NullOr(Schema.String)
+  next: Schema.NullOr(Schema.String),
+  vectors: Schema.optionalKey(Schema.Struct({ state: Schema.String }))
 })
 type IndexedNote = typeof Listed.Type.notes[number]
 const systemNow = () => Date.now()
@@ -707,6 +714,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
 
   // What the server wants indexed and has not sent yet, with when the retry loop may try it (a send in hand removes it).
   const pending = new Map<string, { attempts: number; due: number; since: number }>()
+  // Why the child refused a content's note for good; kept in memory only, set and cleared in `deliver`. After a restart the comparison sends it again.
+  const refusals = new Map<string, { readonly note: string | undefined; readonly reason: string }>()
   let latestError: SearchObservation["latestError"] = null
   let active = 0
   // The Lake's holders as the child last had them from this server: the files and the trash mark of each content.
@@ -980,7 +989,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
 
   type Sent =
     | { readonly kind: "sent"; readonly outcome: typeof Outcome.Type }
-    | { readonly kind: "failed"; readonly retryable: boolean; readonly unreachable: boolean }
+    | { readonly kind: "failed"; readonly retryable: boolean; readonly unreachable: boolean; readonly reason: string; readonly note?: string }
     | { readonly kind: "none" }
 
   // One content's note, read from the pipeline and put to the child under an operation of its own.
@@ -989,10 +998,12 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     const operationId = randomUUID()
     const digest = hexOf(contentId)
     const started = performance.now()
+    // The note the refusal is about, once the pipeline has given it.
+    let refusedNote: string | undefined
     const failed = (reason: string, retryable: boolean, unreachable = false): Sent => {
       latestError = { at: DateTime.formatIso(DateTime.makeUnsafe(clock())), reason: "note_send_failed" }
       trace("NOTE_SEND_FAILED", { operation_id: operationId, digest, reason, retryable }, 10)
-      return { kind: "failed", retryable, unreachable }
+      return { kind: "failed", retryable, unreachable, reason, ...(refusedNote === undefined ? {} : { note: refusedNote }) }
     }
     const ordered = on.publisherId !== undefined
     const read = yield* deps.view.note(contentId, ordered).pipe(Effect.result)
@@ -1004,6 +1015,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     // The pipeline has no note for it now: nothing to index.
     if (!note.found) return { kind: "none" }
     const noteContentId = `sha256:${note.sha256}`
+    refusedNote = noteContentId
     if (ordered && (note.publisherId !== on.publisherId || note.publicationSeq === undefined || on.capabilities === undefined)) {
       return failed("publication_unavailable", true)
     }
@@ -1078,6 +1090,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   const deliver = Effect.fnUntraced(function*(on: Child, contentId: string, indexed?: IndexedNote) {
     const result = yield* sendNote(on, contentId, indexed ?? heldAtComparison.get(contentId))
     if (result.kind !== "failed") heldAtComparison.delete(contentId)
+    if (result.kind === "failed" && !result.retryable) refusals.set(contentId, { note: result.note, reason: result.reason })
+    else refusals.delete(contentId)
     if (result.kind === "failed" && result.retryable) {
       const before = pending.get(contentId)
       const attempts = (before?.attempts ?? 0) + 1
@@ -1443,6 +1457,30 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     return { supervisor: supervisor.health(), generation, active, groups: queueReason ? null : grouped.read(),
       queueReason, latestError, vectors, reason }
   })
+  // What the index says of one file's note (`noteContentId`, the receipt's): one asking of the child, answered in 2 s or `unknown`.
+  const noteState = (operationId: string, contentId: string, noteContentId: string) => Effect.gen(function*() {
+    const unknown: IndexStage = { state: "unknown", reason: "search_unavailable" }
+    const on = child
+    if (on === undefined) return unknown
+    const answer = yield* call(on, "GET", `/v1/notes?content_id=${encodeURIComponent(contentId)}`, operationId, undefined, 2_000).pipe(Effect.result)
+    const page = answer._tag === "Success" && answer.success.status === 200
+      ? Schema.decodeUnknownOption(Listed)(answer.success.json) : Option.none()
+    if (Option.isNone(page)) return unknown
+    const held = page.value.notes[0]
+    if (held?.note_content_id === noteContentId) {
+      if ((held.without_vector ?? 0) === 0) return { state: "ready" }
+      const job = page.value.vectors?.state
+      return { state: "words_only", reason: job === "ready" || job === "loading" ? "vectors_pending"
+        : job === "failed" ? "vectors_failed" : job === "unavailable" ? "vectors_unavailable" : "vectors_not_configured" }
+    }
+    const waiting = pending.get(contentId)
+    const refused = refusals.get(contentId)
+    if (refused !== undefined && waiting === undefined && (refused.note === undefined || refused.note === noteContentId)) {
+      return { state: "failed", reason: refused.reason }
+    }
+    if (waiting !== undefined && waiting.attempts > 0) return { state: "waiting", reason: "retry" }
+    return held === undefined ? { state: "waiting" } : { state: "waiting", reason: "earlier_note" }
+  })
   const observe = <A, E>(effect: Effect.Effect<A, E>) => Effect.suspend(() => {
     const initial = generation
     active++
@@ -1453,7 +1491,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   })
   return { state: Effect.sync(stateNow), progress, query: (id, request) => observe(query(id, request)),
     answer: (id, request) => observe(answer(id, request)), answerStatus, health, healthGeneration: () => generation,
-    retryIndex: (id) => retryIndex(id) }
+    retryIndex: (id) => retryIndex(id), noteState }
 })
 
 /**

@@ -40,6 +40,11 @@ export interface FakeChild {
   readonly hellos: Array<{ pid: number; environment: Array<string>; values: Record<string, string> }>
   /** A status to answer instead of success for the next requests of that path (a test sets and clears it). */
   readonly fail: Map<string, number>
+  /** How many passages of a content have no vector, and the vector job's state: what `GET /v1/notes?content_id=` adds. */
+  readonly without: Map<string, number>
+  vectorState: string
+  /** Milliseconds the child waits before it answers `GET /v1/notes?content_id=`; a test sets and clears it. */
+  oneDelay: number
   refuseFullMetadata: boolean
   /** What `POST /v1/search` answers; the default has no notes. */
   search: (body: any) => { status: number; json: unknown }
@@ -70,9 +75,10 @@ export const startFakeChild = async (maxNoteRequestBytes?: number): Promise<Fake
   const requests: Array<FakeRequest> = []
   const hellos: FakeChild["hellos"] = []
   const fail = new Map<string, number>()
+  const without = new Map<string, number>()
   const fake: FakeChild = {
     origin: "",
-    notes, holders, trashMarks, requests, hellos, fail, refuseFullMetadata: false,
+    notes, holders, trashMarks, requests, hellos, fail, without, vectorState: "ready", oneDelay: 0, refuseFullMetadata: false,
     search: () => ({
       status: 200,
       json: {
@@ -115,12 +121,16 @@ export const startFakeChild = async (maxNoteRequestBytes?: number): Promise<Fake
     if (request.method === "GET" && url.pathname === "/v1/notes") {
       const after = url.searchParams.get("after")
       const limit = Number(url.searchParams.get("limit") ?? 500)
-      const ids = [...notes.keys()].sort().filter((id) => after === null || id > after)
+      const one = url.searchParams.get("content_id")
+      const ids = [...notes.keys()].sort().filter((id) => one === null ? after === null || id > after : id === one)
       const page = ids.slice(0, limit)
+      if (one !== null && fake.oneDelay > 0) await new Promise((done) => setTimeout(done, fake.oneDelay))
       return send(response, 200, {
+        ...(one === null ? {} : { vectors: { state: fake.vectorState } }),
         notes: page.map((id) => {
           const note = notes.get(id)!
           return { content_id: id, note_content_id: note.noteContentId, epoch: note.epoch,
+            ...(one === null ? {} : { without_vector: without.get(id) ?? 0 }),
             publication: note.publication, fragment_metadata_sha256: note.metadataSha256, fragment_metadata_refusal: note.metadataRefusal }
         }),
         next: ids.length > limit ? page.at(-1)! : null

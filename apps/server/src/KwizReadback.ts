@@ -1,14 +1,18 @@
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Config, Context, Effect, Layer, Schema } from "effect"
 import { McpServer, Tool, Toolkit } from "effect/ai"
 import { randomUUID } from "node:crypto"
 import { BlobStore } from "./BlobStore.ts"
+import { dataDir } from "./DataDir.ts"
 import { contentInTrash } from "./FileTrash.ts"
+import { graphState } from "./GraphNotes.ts"
+import { graphDirOf } from "./GraphRun.ts"
 import { FileHistory, makeCatalog, Occurrence } from "./KwizHistory.ts"
 import { buildWords, receipt } from "./KwizWords.ts"
 import { beginRead } from "./OriginalRead.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 import { PipelineView } from "./PipelineView.ts"
+import { Search } from "./Search.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 
 export const VersionInput = Schema.Struct({
@@ -22,11 +26,6 @@ const VersionAnswer = Schema.Struct({
     ...Occurrence.fields, saved: Schema.Literal(true), original: Stage, conversion: Stage, description: Stage,
     index: Stage, graph: Stage, epoch: Schema.NullOr(Schema.Int), noteContentId: Schema.NullOr(Schema.String)
   })
-})
-// The ordinary install: per version the app does not know whether the words or the graph took it, so it says nothing.
-const { index: _index, graph: _graph, ...ordinaryFields } = VersionAnswer.fields.selected.fields
-const OrdinaryAnswer = Schema.Struct({
-  operationId: Schema.String, ...FileHistory.fields, selected: Schema.Struct(ordinaryFields)
 })
 export class MissingVersion extends Schema.TaggedError<MissingVersion>()("MissingVersion", {
   message: Schema.String, operationId: Schema.String
@@ -48,10 +47,12 @@ const makeReadback = Effect.gen(function*() {
   const catalog = yield* makeCatalog
   const view = yield* PipelineView
   const blobs = yield* BlobStore
+  const search = yield* Search
+  const graphDir = graphDirOf(yield* dataDir, yield* Config.String("GRAPH_DATA_DIR").pipe(Config.withDefault("")))
   const words = !!workspace.checkInput?.worker && workspace.env.KWIZ_READBACK === "words"
   const versions = Effect.fnUntraced(function*(
     input: typeof VersionInput.Type, operationId: string, channel: "http" | "mcp"
-  ): Effect.fn.Return<typeof VersionAnswer.Type | typeof OrdinaryAnswer.Type, MissingVersion> {
+  ): Effect.fn.Return<typeof VersionAnswer.Type, MissingVersion> {
     const stale = () => refusedVersion(operationId, channel, "stale")
     const snapshot = yield* catalog(input.fileId).pipe(Effect.mapError(stale))
     const file = snapshot.files.get(input.fileId)
@@ -69,18 +70,15 @@ const makeReadback = Effect.gen(function*() {
     const unavailable = { state: "unavailable", reason: "receipt_unavailable" }
     const conversion = row ? stage(row.convert) : unavailable
     const description = row ? stage(row.describe) : unavailable
-    const graph = { state: "off", reason: "extraction_disabled" }
+    let graph: typeof Stage.Type = { state: "off", reason: "extraction_disabled" }
     let index: typeof Stage.Type = { state: "off", reason: "words_disabled" }
     if (ordinary) {
-      yield* snapshot.check.pipe(Effect.mapError(stale))
-      pipelineTrace("Kwiz", "KWIZ_FILE_VERSIONS", {
-        operation_id: operationId, channel, file_id: /^[a-f0-9-]{36}$/.test(file.fileId) ? file.fileId : undefined,
-        version: v.version, digest, original_operation_id: original.op, original: original.state,
-        conversion: conversion.state, description: description.state,
-        epoch: row?.epoch, note_digest: row?.note?.sha256, outcome: "read", reason: original.reason ?? "verified"
-      })
-      return { operationId, ...file, selected: { ...v, saved: true, original: stage(original),
-        conversion, description, epoch: row?.epoch ?? null, noteContentId: row?.note ? "sha256:" + row.note.sha256 : null } }
+      // What the two stores hold for the note the receipt names now, never for an epoch.
+      const noteId = row ? (row.note ? "sha256:" + row.note.sha256 : null) : undefined
+      index = noteId === undefined ? { state: "unknown", reason: "receipt_unavailable" }
+        : noteId === null ? { state: "no_note" }
+        : search.noteState ? yield* search.noteState(operationId, v.contentId, noteId) : { state: "unknown", reason: "search_unavailable" }
+      graph = yield* Effect.promise(() => graphState(graphDir, v.contentId, noteId))
     }
     if (words) {
       const build = yield* buildWords(catalog, view, operationId, channel)
@@ -98,7 +96,7 @@ const makeReadback = Effect.gen(function*() {
       epoch: row?.epoch, note_digest: row?.note?.sha256, outcome: "read", reason: original.reason ?? "verified"
     })
     return { operationId, ...file, selected: { ...v, saved: true, original: stage(original),
-      conversion, description, index, graph, epoch: row?.epoch ?? null,
+      conversion: stage(conversion), description: stage(description), index: stage(index), graph: stage(graph), epoch: row?.epoch ?? null,
       noteContentId: row?.note ? "sha256:" + row.note.sha256 : null } }
   })
   // Only the protected profile refuses the bytes of a content in the trash; the ordinary install serves them as before.
@@ -118,8 +116,8 @@ const tools = Toolkit.make(Tool.make("file_versions", {
 }).annotateMerge(annotations))
 const ordinaryTools = Toolkit.make(Tool.make("file_versions", {
   description: "Read the saved versions of a file, in the order they were recorded. Select by version number (default current). " +
-    "Verify the original and inspect its conversion and description. An earlier original is read with read_file and its version number.",
-  parameters: VersionInput, success: OrdinaryAnswer, failure: MissingVersion
+    "Verify the original and inspect its conversion, description, index and graph states. An earlier original is read with read_file and its version number.",
+  parameters: VersionInput, success: VersionAnswer, failure: MissingVersion
 }).annotateMerge(annotations))
 
 export const VersionTool = Layer.unwrap(Effect.gen(function*() {
@@ -128,10 +126,10 @@ export const VersionTool = Layer.unwrap(Effect.gen(function*() {
   const via = (input: typeof VersionInput.Type) => readback.versions(input, randomUUID(), "mcp")
   if (readback.ordinary) {
     return McpServer.toolkit(ordinaryTools).pipe(Layer.provide(ordinaryTools.toLayer(Effect.succeed(ordinaryTools.of({
-      file_versions: input => via(input) as Effect.Effect<typeof OrdinaryAnswer.Type, MissingVersion>
+      file_versions: input => via(input)
     })))))
   }
   return McpServer.toolkit(tools).pipe(Layer.provide(tools.toLayer(Effect.succeed(tools.of({
-    file_versions: input => via(input) as Effect.Effect<typeof VersionAnswer.Type, MissingVersion>
+    file_versions: input => via(input)
   })))))
 }))

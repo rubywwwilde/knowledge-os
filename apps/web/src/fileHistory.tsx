@@ -1,13 +1,13 @@
 import { Schema } from "effect"
 import { Download, History, RefreshCw } from "lucide-solid"
 import { createResource, createSignal, For, type JSX, onCleanup, Show } from "solid-js"
+import { Stage as stage, stageWords } from "./fileHistoryWords.ts"
 import { contentAddress, downloadName, exactSize, modifiedTime } from "./files.ts"
 import { api, workspace } from "./workspace.ts"
 import { workspaceList } from "./workspaces.ts"
 
 const placement = { folderId: Schema.NullOr(Schema.String), path: Schema.NullOr(Schema.String) }
 const version = { ...placement, version: Schema.Int, name: Schema.String }
-const stage = Schema.Struct({ state: Schema.String, reason: Schema.optionalKey(Schema.String) })
 const decode = Schema.decodeUnknownSync(Schema.Struct({
   fileId: Schema.String, operationId: Schema.String,
   current: Schema.Struct({ ...version, gone: Schema.Boolean }),
@@ -16,8 +16,7 @@ const decode = Schema.decodeUnknownSync(Schema.Struct({
     ...version, contentId: Schema.String, size: Schema.Int, modifiedAt: Schema.String, recordedAt: Schema.String,
     epoch: Schema.NullOr(Schema.Int), noteContentId: Schema.NullOr(Schema.String),
     original: stage, conversion: stage, description: stage,
-    // The ordinary install leaves both out: per version it does not know them.
-    index: Schema.optionalKey(stage), graph: Schema.optionalKey(stage)
+    index: stage, graph: stage
   })
 }))
 type Answer = ReturnType<typeof decode>
@@ -108,8 +107,8 @@ function Details(props: { readonly answer: Answer }): JSX.Element {
       <p>Modified {v.modifiedAt} · Recorded {v.recordedAt}</p>
       <code>{v.contentId}</code>
       <dl>
-        <For each={stages.filter(key => v[key] !== undefined)}>{key => <>
-          <dt>{key}</dt><dd><strong>{v[key]?.state}</strong>{v[key]?.reason ? " · " + v[key]?.reason?.replaceAll("_", " ") : ""}</dd>
+        <For each={stages}>{key => <>
+          <dt>{key}</dt><dd>{stageWords(key, v[key]) ?? <><strong>{v[key].state}</strong>{v[key].reason ? " · " + v[key].reason?.replaceAll("_", " ") : ""}</>}</dd>
         </>}</For>
       </dl>
       <Show when={v.epoch !== null}><p>Processing epoch {v.epoch}</p></Show>

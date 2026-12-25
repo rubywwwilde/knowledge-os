@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import subprocess
 import time
 
@@ -22,6 +23,32 @@ def test_serve_says_ready_once_on_stdout_and_nothing_else(child):
     assert (body["index_version"], body["cut_version"]) == (2, 15)
     assert instance.stop() == 0
     assert instance.process.stdout.read() == ""
+
+
+def test_one_content_gives_its_row_the_passages_without_a_vector_and_the_vector_job(child):
+    instance = child()
+    cid = content_id("one")
+    raw = plain_note("text", "# Pier\n\nThe lantern stands on the pier.\n", topic="Pier lantern")
+    instance.put_note(cid, raw, epoch=1)
+    status, body = instance.call("GET", f"/v1/notes?content_id={cid}")
+    assert status == 200 and body["next"] is None and body["vectors"]["state"] == "not_configured"
+    assert [n["note_content_id"] for n in body["notes"]] == [note_id(raw)] and body["notes"][0]["without_vector"] >= 1
+    assert instance.call("GET", f"/v1/notes?content_id={content_id('two')}")[1]["notes"] == []
+    assert instance.call("GET", "/v1/notes?content_id=nope")[0] == 400
+    assert "without_vector" not in instance.call("GET", "/v1/notes")[1]["notes"][0]
+    # One passage of two given a vector: one is left; both: none.
+    database = sqlite3.connect(instance.dir / "index.sqlite3", timeout=30)
+    docs = [row[0] for row in database.execute("SELECT doc FROM docs WHERE vec = 0 ORDER BY doc")]
+    assert len(docs) >= 2
+    count = lambda: instance.call("GET", f"/v1/notes?content_id={cid}")[1]["notes"][0]["without_vector"]
+    total = count()
+    assert total == len(docs)
+    database.execute("UPDATE docs SET vec = 1 WHERE doc = ?", (docs[0],)); database.commit()
+    assert count() == total - 1
+    database.execute("UPDATE docs SET vec = 1"); database.commit()
+    assert count() == 0
+    database.close()
+    instance.stop()
 
 
 def test_serve_without_a_token_exits_2_and_a_second_server_on_the_index_exits_3(tmp_path):

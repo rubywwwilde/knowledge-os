@@ -1067,8 +1067,8 @@ describe("the history of a file in an ordinary workspace", () => {
     // The ordinary install offers the field; the schema of file_versions is the ordinary one.
     assert.property(tools.find((tool) => tool.name === "read_file")!.inputSchema.properties, "version")
     const shape = tools.find((tool) => tool.name === "file_versions")!
-    assert.notInclude(JSON.stringify(shape), '"index"')
-    assert.notInclude(JSON.stringify(shape), '"graph"')
+    assert.include(JSON.stringify(shape), '"index"')
+    assert.include(JSON.stringify(shape), '"graph"')
 
     writeFileSync(join(folder, "notes.txt"), "the first text")
     await until(async () => (await agent.names()).includes("notes.txt"), "the file in the folder")
@@ -1085,7 +1085,17 @@ describe("the history of a file in an ordinary workspace", () => {
     assert.strictEqual(http.status, 200, http.text)
     assert.deepStrictEqual(http.json.history.map((v: { contentId: string }) => v.contentId), [first, await contentOf()])
     assert.strictEqual(http.json.current.version, http.json.history[1].version)
-    assert.deepStrictEqual(Object.keys(http.json.selected).filter((key) => key === "index" || key === "graph"), [])
+    assert.hasAllKeys({ index: http.json.selected.index, graph: http.json.selected.graph }, ["index", "graph"])
+    // No receipt in this install: the index is not known, and the graph is off until its store exists, then not known too.
+    assert.deepStrictEqual(http.json.selected.index, { state: "unknown", reason: "receipt_unavailable" })
+    assert.deepStrictEqual(http.json.selected.graph, { state: "off", reason: "graph_not_set_up" })
+    mkdirSync(join(root, "workspaces", "a", "graph"), { recursive: true })
+    writeFileSync(join(root, "workspaces", "a", "graph", "graph.sqlite"), "")
+    const planted = await send(port, "POST", "/w/a/files/versions", {
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ fileId: id })
+    })
+    assert.deepStrictEqual(planted.json.selected.graph, { state: "unknown", reason: "receipt_unavailable" })
+    assert.deepInclude(blocks("KWIZ_FILE_VERSIONS").at(-1), { index: "unknown", graph: "unknown" })
     const viaMcp = (await agent.call("file_versions", { fileId: id })) as typeof http.json
     assert.deepStrictEqual(viaMcp.history, http.json.history)
     assert.deepStrictEqual(viaMcp.current, http.json.current)

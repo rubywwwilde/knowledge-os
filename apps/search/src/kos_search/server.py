@@ -68,8 +68,12 @@ class Service:
             raise HttpError(400, "malformed") from None
         if not 1 <= limit <= 1000:
             raise HttpError(400, "malformed")
-        notes, nxt = self.index.list_notes(after, limit)
-        return {"notes": notes, "next": nxt}
+        one = query.get("content_id", [None])[0]
+        if one is not None and not CONTENT_ID.fullmatch(one):
+            raise HttpError(400, "malformed")
+        notes, nxt = self.index.list_notes(after, limit, one)
+        # Asked for one content, the vector job's state comes beside the row: it says why passages may lack a vector.
+        return {"notes": notes, "next": nxt, **({"vectors": self.vectors.status()} if one else {})}
 
     def put_note(self, content_id: str, body: dict, operation_id: str) -> dict:
         if not CONTENT_ID.fullmatch(content_id) or not isinstance(body, dict):

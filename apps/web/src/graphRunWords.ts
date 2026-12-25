@@ -100,6 +100,7 @@ const harnessReasons: Readonly<Record<string, string>> = {
   harness_request_limit: "the note is too large for one Harness reading",
   harness_repeat: "the agent repeated the same step, or the same few steps, over and over, so its reading was stopped before it wrote an answer that could be kept",
   harness_input_limit: "the note's files are too large for the Harness",
+  note_too_long: "the note is too long for the graph to read",
   harness_staged_only: "the Harness route runs the staged passes only",
   check_failed: "the Harness's answer could not be checked",
   none_kept: "no pass gave an answer to keep",

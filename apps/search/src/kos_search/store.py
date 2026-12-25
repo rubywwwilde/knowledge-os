@@ -226,14 +226,19 @@ class Index:
 
     # -- notes -------------------------------------------------------------------------------------------------
 
-    def list_notes(self, after: str | None, limit: int) -> tuple[list[dict], str | None]:
+    def list_notes(self, after: str | None, limit: int, content_id: str | None = None) -> tuple[list[dict], str | None]:
+        # One content's row also says how many of its passages have no vector; the index is named, or SQLite takes `docs_pending`.
+        where, args = ("content_id = ?", (content_id,)) if content_id else ("content_id > ?", (after or "",))
         rows = self.reader().execute(
-            "SELECT content_id, note_content_id, epoch, publication_seq, metadata_sha256, "
-            "metadata_refused_sha256, metadata_refusal FROM notes WHERE content_id > ? ORDER BY content_id LIMIT ?",
-            (after or "", limit + 1)).fetchall()
+            "SELECT nid, content_id, note_content_id, epoch, publication_seq, metadata_sha256, "
+            "metadata_refused_sha256, metadata_refusal FROM notes WHERE " + where + " ORDER BY content_id LIMIT ?",
+            (*args, limit + 1)).fetchall()
         notes = []
         for row in rows[:limit]:
             result = {key: row[key] for key in ("content_id", "note_content_id", "epoch")}
+            if content_id:
+                result["without_vector"] = self.reader().execute(
+                    "SELECT count(*) FROM docs INDEXED BY docs_nid WHERE nid = ? AND vec = 0", (row["nid"],)).fetchone()[0]
             if row["publication_seq"] is not None:
                 result["publication"] = {"publisher_id": self.publisher_id, "seq": row["publication_seq"]}
             if row["metadata_sha256"] is not None:

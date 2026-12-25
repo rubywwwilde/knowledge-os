@@ -171,6 +171,9 @@ export const settings = Effect.gen(function*() {
   } satisfies Partial<GraphRunDeps>
 })
 
+/** The graph's folder: `GRAPH_DATA_DIR` as set, else `graph` in the data folder. */
+export const graphDirOf = (dataDir: string, graphDataDir: string) => graphDataDir === "" ? join(dataDir, "graph") : graphDataDir
+
 /** `main.ts`'s default for `PORT`. */
 export const defaultPort = 8100
 
@@ -621,7 +624,7 @@ export interface GraphRunDeps {
 
 export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.Return<GraphRun["Service"], never, Scope.Scope> {
   const launch = deps.launch ?? defaultGraphLaunch
-  const graphDir = deps.graphDataDir === "" ? join(deps.dataDir, "graph") : deps.graphDataDir
+  const graphDir = graphDirOf(deps.dataDir, deps.graphDataDir)
   const state = Ref.makeUnsafe<Machine>({ tag: "idle" })
   let last: LastRun | undefined
   let reported: string | undefined

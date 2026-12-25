@@ -79,6 +79,8 @@ What the index holds, ordered by content ID, after `after` (exclusive; omitted =
 { "notes": [{ "content_id", "note_content_id", "epoch": int }], "next": contentId | null }
 ```
 
+With `content_id=<contentId>` the reply holds that content's row or none, the row carries `without_vector` (its passages that have no vector yet), and `vectors` (the vector job's status) comes beside `notes`.
+
 ### `PUT /v1/notes/{contentId}`
 
 Body `{ "note_content_id", "epoch": int, "markdown": string }`. The child checks that `sha256:` + SHA-256 of the UTF-8 bytes of `markdown` equals `note_content_id` (else 409). Then, by the rules of "Same note, new epoch":

@@ -1014,6 +1014,71 @@ describe("sends that fail", () => {
     })), 60_000)
 })
 
+describe("a file's index state", () => {
+  it.live("tells ready, words only by the vector job, a note on its way, a refused one and a child that does not answer", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      writeNote(fake, idOf("a"), "in the index\n", 1, false)
+      const h = yield* harness({ fake })
+      yield* h.ready
+      yield* h.complete
+      const ask = (letter: string, markdown: string) => h.search.noteState!("0a1b2c3d-0000-4000-8000-000000000001", idOf(letter), `sha256:${sha(markdown)}`)
+      assert.deepStrictEqual(yield* ask("a", "in the index\n"), { state: "ready" })
+      h.child.without.set(idOf("a"), 2)
+      for (const [job, reason] of [["ready", "vectors_pending"], ["loading", "vectors_pending"], ["not_configured", "vectors_not_configured"],
+        ["unavailable", "vectors_unavailable"], ["failed", "vectors_failed"]] as const) {
+        h.child.vectorState = job
+        assert.deepStrictEqual(yield* ask("a", "in the index\n"), { state: "words_only", reason })
+      }
+      // The pipeline holds a newer note the child does not: another note is there. A content it never held waits.
+      writeNote(fake, idOf("a"), "newer\n", 2, false)
+      assert.deepStrictEqual(yield* ask("a", "newer\n"), { state: "waiting", reason: "earlier_note" })
+      assert.deepStrictEqual(yield* ask("z", "never sent\n"), { state: "waiting" })
+      // A sending that failed and is tried again; a note the child refuses for good.
+      h.child.fail.set("/v1/notes/" + encodeURIComponent(idOf("b")), 500)
+      writeNote(fake, idOf("b"), "will fail\n")
+      yield* h.wait(() => h.blocks("NOTE_SEND_FAILED").some((line) => line.digest === hexOf(idOf("b"))))
+      assert.deepStrictEqual(yield* ask("b", "will fail\n"), { state: "waiting", reason: "retry" })
+      writeNote(fake, idOf("c"), "tampered\n")
+      fake.notes.get(idOf("c"))!.sha256 = sha("something else")
+      yield* h.wait(() => h.blocks("NOTE_SEND_FAILED").some((line) => line.reason === "note_digest_mismatch"))
+      yield* eventually(h.search.progress.pipe(Effect.map((value) => value.pendingNotes === 1)))
+      assert.deepStrictEqual(yield* ask("c", "something else"), { state: "failed", reason: "note_digest_mismatch" })
+      // A child that gives no answer is told as such, within the limit.
+      h.child.fail.set("/v1/notes", 503)
+      const started = performance.now()
+      assert.deepStrictEqual(yield* ask("a", "newer\n"), { state: "unknown", reason: "search_unavailable" })
+      assert.isBelow(performance.now() - started, 2_500)
+      // A child that holds the asking open is given up at the limit, not waited for.
+      h.child.fail.delete("/v1/notes")
+      h.child.oneDelay = 6_000
+      const held = performance.now()
+      assert.deepStrictEqual(yield* ask("a", "newer\n"), { state: "unknown", reason: "search_unavailable" })
+      assert.isBelow(performance.now() - held, 2_500)
+      h.child.oneDelay = 0
+    })), 60_000)
+
+  it.live("keeps a refusal to the note it was about: a later note of that content is not shown as refused, and a good send clears it", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const h = yield* harness({ fake })
+      yield* h.ready
+      yield* h.complete
+      const user = "0a1b2c3d-0000-4000-8000-000000000001"
+      const ask = (markdown: string) => h.search.noteState!(user, idOf("d"), `sha256:${sha(markdown)}`)
+      h.child.fail.set("/v1/notes/" + encodeURIComponent(idOf("d")), 409)
+      writeNote(fake, idOf("d"), "first\n")
+      yield* h.wait(() => h.blocks("NOTE_SEND_FAILED").some((line) => line.digest === hexOf(idOf("d"))))
+      assert.deepStrictEqual(yield* ask("first\n"), { state: "failed", reason: "note_digest_mismatch" })
+      // Another note of the same content has not been tried: it is not told as refused.
+      assert.deepStrictEqual(yield* ask("second\n"), { state: "waiting" })
+      h.child.fail.delete("/v1/notes/" + encodeURIComponent(idOf("d")))
+      writeNote(fake, idOf("d"), "second\n", 2)
+      yield* eventually(ask("second\n").pipe(Effect.map((value) => value.state === "ready")))
+      assert.deepStrictEqual(yield* ask("first\n"), { state: "waiting", reason: "earlier_note" })
+    })), 60_000)
+})
+
 describe("the question", () => {
   it.live("goes to the child with its keys in the child's form, and its counts are kept", () =>
     live(Effect.gen(function*() {

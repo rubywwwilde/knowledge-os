@@ -1,6 +1,6 @@
 # Local file history and word search
 
-Every workspace has History, also on the ordinary install; there the answer leaves out `index` and `graph`
+Every workspace has History, also on the ordinary install; there the answer says, for each version, whether the search index and the graph hold its note,
 and the history of a file is read from that file's own events, so work on other files does not refuse it. In
 `read_file` the optional `version` opens an earlier original (ordinary install only).
 
