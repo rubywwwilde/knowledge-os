@@ -202,9 +202,11 @@ use = ["openrouter:deepseek/deepseek-v4.1-flash"]
 
 # ---- a model on this Mac for the Harness jobs (SPEC-064, seventh amendment) -----------------------------------
 # A model server on this Mac's loopback serves the description and the graph's Harness like a cloud provider: the address, the
-# key (or none) and the model id are the only difference. The server must speak Anthropic Messages (`<base_url>/messages`) and
-# listen where Docker's containers reach the Mac (127.0.0.1 on Docker Desktop): the Harness broker runs in a container and
-# reaches it as `host.docker.internal`. http only, any port; no `request` table; any model id. It reports no cost and is
+# key (or none) and the model id are the only difference in this file. The server must speak Anthropic Messages
+# (`<base_url>/messages`) and listen where Docker's containers reach the Mac (127.0.0.1 on Docker Desktop): the Harness broker
+# runs in a container and reaches it as `host.docker.internal`. A model that thinks by default must have its thinking switched off
+# at the server (llama.cpp: `--reasoning off`), or every description fails: docs/install.md, "A complete file for local models only".
+# http only, any port; no `request` table; any model id. It reports no cost and is
 # settled at 0; `MEMORY_OS_DSH_PILOT_CAP_USD` is still required and reserved per pass, nothing is spent. No egress rule is
 # needed for text; a recording's transcript still needs a rule that names `transcripts`.
 #

@@ -422,7 +422,7 @@ example in `docs/models.example.toml` holds the same rule.
 
 ### A complete file for local models only
 
-The file below is one `models.toml` for an install with `KOS_LOCAL_MODELS_ONLY=1`: description, graph, pictures, embedder, reranker, answers and speech, each on this Mac. Its layer is `owner` (a `customer` layer has no description and no graph). It has no `[[egress]]` rule, because text to a local model needs none; a recording reaches a model only by the rule above. **The reranker in it does not run until you add a rule for it**, given below the file; the other jobs run without one. Replace the model names, the addresses and the ports with your own, and `USER` with the user's name; the weights are those of this guide (Whisper, BGE-M3). The pictures model must read images, and the server of `mac_llm` must speak both chat-completions and Anthropic Messages on loopback. Check it before the first start with the variable set; it sends nothing:
+The file below is one `models.toml` for an install with `KOS_LOCAL_MODELS_ONLY=1`: description, graph, pictures, embedder, reranker, answers and speech, each on this Mac. Its layer is `owner` (a `customer` layer has no description and no graph). It has no `[[egress]]` rule, because text to a local model needs none; a recording reaches a model only by the rule above. **The reranker in it does not run until you add a rule for it**, given below the file; the other jobs run without one. Replace the model names, the addresses and the ports with your own, and `USER` with the user's name; the weights are those of this guide (Whisper, BGE-M3). The pictures model must read images, and the server of `mac_llm` must speak both chat-completions and Anthropic Messages on loopback, with the model's thinking switched off (below the file). Check it before the first start with the variable set; it sends nothing:
 
 ```sh
 cd ~/Applications/knowledge-os/apps/mdfy-pipeline
@@ -497,6 +497,33 @@ spend_cap_per_day = 1.00
 
 [jobs.recognize_speech]
 use = ["whisper_local"]
+```
+
+**A model that thinks before it answers needs its thinking switched off at the model server.** Some open models, Qwen3.8 among them, think by default. With thinking on:
+
+- **Descriptions, and the graph by its Harness route, fail.** The Harness sends the model's thinking back with its next request, and its broker refuses that request.
+- **Answers are lost.** The short answer and the check of its meaning are each limited to 1,200 tokens of output, and thinking counts against that limit. The page then says "No answer this time", or "The answer could not be checked this time, so nothing unchecked is shown."; over MCP `answer` gives `failed` with `answer_cut`, `timed_out` when the thinking takes longer than the 75 seconds above, or `rejected` with `check_unavailable`.
+
+Switch it off at the server, for every job at once: with `llama.cpp`, add `--reasoning off` to the `llama-server` command, or `LLAMA_ARG_REASONING=off` to its environment, and start it again. Other programs that use this server then get answers without thinking too, unless their request sets `enable_thinking` itself. The Harness asks for no thinking in each request, but `llama.cpp` ignores that on its Anthropic Messages address, and no setting of the models file changes that for the Harness jobs. To see that it is off, ask the server something, with your own address and model id:
+
+```sh
+curl -s http://127.0.0.1:1234/v1/chat/completions -H 'content-type: application/json' \
+  -d '{"model": "your-local-model-id", "max_tokens": 200, "messages": [{"role": "user", "content": "Is 17 a prime number?"}]}'
+```
+
+The reply must have its answer in `content`, with no `<think>` in it, and no `reasoning_content`.
+
+Only if you cannot change how the server starts, add these three tables. They switch thinking off for the pictures, the answers and the graph's direct route, with a model whose template reads `enable_thinking`, as Qwen's does. Descriptions and the graph's Harness route still fail; with such a table on one of their jobs the whole file is refused (`field_not_for_protocol`).
+
+```toml
+[jobs.read_pages.request]
+chat_template_kwargs = { enable_thinking = false }
+
+[jobs.answer.request]
+chat_template_kwargs = { enable_thinking = false }
+
+[jobs.extract_graph.request]
+chat_template_kwargs = { enable_thinking = false }
 ```
 
 **The reranker needs a rule of its own.** Passages of recordings can be among those it orders, so search starts a local reranker only when a rule names `transcripts` for its provider and model. Without the rule `config check` still shows the job as configured, search's log says `RERANKER_NOT_CONFIGURED reason=transcripts_not_allowed`, and search works without it: by words and by meaning, with the passages in their own order. To use it, add this to the file:
@@ -653,6 +680,7 @@ The parts that changed:
 | `model_not_configured`, `sandbox_unverified` | Docker is not running, its folder is not on `PATH`, its context is not a `unix://` socket, or the pinned image is missing |
 | `egress_not_allowed`, `route_refused` | The Harness jobs differ from the models file above (model, address or provider order), or no `[[egress]]` rule matches their model |
 | `egress_not_allowed`, `source_refused` | No `[[egress]]` rule lets this material go to that model |
+| `HARNESS_MODEL_REFUSED` (a description) or `HARNESS_BROKER_REFUSED` (the graph) with `"reason":"content"`, or "No answer this time" again and again, with a local model | The model may think before it answers: switch that off at its server, as in "A complete file for local models only" |
 | Update graph not offered: `graph_not_set_up`, `key_by_variable`, `key_missing`, `pipeline_not_ready` | "First start", step 2 (the files already here stay as they are); a key from a file or the Keychain; wait for `READY_VALIDATED` |
 | Run refused `store_not_bound` | The set-up was begun and not finished: run the third command again |
 | Run refused `no_marker` or `marker_mismatch`, or the third command's `store_already_bound` | The graph's mark was not found here. Check the address and the folder (`other_folder`); if both are right, the mark was renamed or is in the trash: give the type and its object back the names in `mark_type` and `mark_object` of the command's line (in the web app, click the name on its page; an agent uses the MCP tool `rename` with `id` and `name`); what is in the trash an agent restores with the MCP tool `restore` (`id`; the web app has no control for it), or make it again under the same name, not both. Leave the folder's files where they are. A graph that has never written (the line says so) can instead have its `graph.sqlite*` files moved away, and the four commands run again. After a reset by hand, [deployment.md](deployment.md) says what to do |
