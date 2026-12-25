@@ -147,6 +147,7 @@ def extract_png(source, worker):
                 any(versions.get(k) != v for k, v in PINS.items())):
             raise worker.WorkerError("image-version-mismatch")
         versions.update(pins)
+        worker.give_flat_lines_their_height()
         converter = DocumentConverter(allowed_formats=[InputFormat.IMAGE], format_options={
             InputFormat.IMAGE: ImageFormatOption(pipeline_options=options)})
         if milli < 3000:

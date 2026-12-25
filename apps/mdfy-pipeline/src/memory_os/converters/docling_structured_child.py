@@ -458,6 +458,24 @@ def note_turned_pages(tally):
     RapidOcrModel.get_ocr_rects, RapidOCR.recognize_txt = get_ocr_rects, recognize_txt
 
 
+def give_flat_lines_their_height():
+    """Docling takes a line's box from its upper left and lower right corners. On a slanted line both can stand at one
+    height (or one x). A box without area is put in no block, and the whole file is then refused. Such a line gets the
+    box around all its four corners; every other line stays as it is."""
+    from rapidocr import RapidOCR
+
+    read = RapidOCR.__call__
+
+    def called(reader, *args, **options):
+        found = read(reader, *args, **options)
+        for corners in found.boxes if getattr(found, "boxes", None) is not None else ():
+            if corners[0][0] == corners[2][0] or corners[0][1] == corners[2][1]:
+                corners[0], corners[2] = corners.min(axis=0), corners.max(axis=0)
+        return found
+
+    RapidOCR.__call__ = called
+
+
 def keep_only_text(doc, scanned):
     """Docling leaves running heads and page numbers out of the note. On a scanned page that holds nothing else they
     are its text."""
@@ -1485,6 +1503,7 @@ def extract(kind, source):
             options[format_] = pdf_options(Path(path), versions)
             keep_scans_apart()
             note_turned_pages(tally := {})
+            give_flat_lines_their_height()
         elif kind == "html":
             options[format_] = html_options(captions, resources)
         converter = DocumentConverter(allowed_formats=[format_], format_options=options)
