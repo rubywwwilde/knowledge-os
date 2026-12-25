@@ -10,6 +10,10 @@ This is the order in which a person, or an agent working for one, installs Knowl
 - **About 20 GB free disk** for the tools and models below: the search module's environment with torch (about 1 GB), the BGE-M3 model (about 2.3 GB), the Docling runtime and its weights (about 2 GB), the Whisper file (1.6 GB), the Harness image (about 2.3 GB), plus the Lake, the blobs and the notes, which grow with the watched folders.
 - **The network during the install.** After it, conversion, search by words and Whisper run on the Mac; the models declared `cloud` in the models file need the network.
 - **An administrator** for Homebrew, Docker and Full Disk Access.
+- **Hosts the install downloads from**, besides the three named in "Ask the human first": the repository's own host (`git clone`); `github.com`, `ghcr.io` and `formulae.brew.sh` (Homebrew); `nodejs.org`; `huggingface.co` (the Whisper, Docling, Granite and BGE-M3 weights); `modelscope.cn` (the OCR recognizer of the Docling runtime); `pypi.org` with `files.pythonhosted.org` (the two `uv sync` runs and the two `pip install` runs); and `releases.astral.sh` (the Python 3.14 that `uv` fetches when the Mac has none). The npm registry is also needed for Corepack and `pnpm install`, even when the Harness image comes as a file. Providers redirect to their own delivery hosts (`huggingface.co` to hosts under `hf.co`), so this list may not be complete: on a filtered network, open the host that a refused download names.
+- **Docker with `docker buildx`.** The image script calls `docker buildx build`, and without the plugin it stops with "unknown flag: --platform". Docker Desktop has the plugin; another Docker may not.
+- **For an install on local models only, a language-model server that you start yourself**, since this guide installs none: a single server for all the language-model jobs, as the file in "A complete file for local models only" names it. A second server, for the reranker, is optional: search works without it, and it gets `POST <base_url>/rerank` with `model`, `query`, `documents`, `top_n` and `return_documents`.
+- **The `python3` that runs `setup`** ("First start", step 3). Its path is written into the plist and into `update.conf` and used at every later start, so it must be an interpreter that stays. Run `setup` with macOS's own `/usr/bin/python3`: a Homebrew `python3` is tied to a minor version, and its path goes when a later upgrade removes that version. macOS's own comes with Apple's Command Line Tools, which Homebrew installs, so the plist and `update.conf` show a path such as `/Library/Developer/CommandLineTools/usr/bin/python3`; keep those tools installed.
 
 ## Ask the human first
 
@@ -425,7 +429,7 @@ cd ~/Applications/knowledge-os/apps/mdfy-pipeline
 KOS_LOCAL_MODELS_ONLY=1 uv run --locked memory-os config check --config "<DATA_DIR>/models.toml"
 ```
 
-It ends with "Cloud models: forbidden on this instance". The weights the check calls `missing` are the ones not downloaded yet.
+After two log lines it prints "Models file: ...", then "Cloud models: forbidden on this instance" as its second line, then each of the nine jobs, and it ends with "Nothing leaves this Mac."; with a rule for transcripts, a line "Transcript consent to local provider ..." follows it. The weights the check calls `missing` are the ones not downloaded yet.
 
 ```toml
 version = 1
@@ -535,7 +539,7 @@ Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) ca
 
 ## First start, in order
 
-1. **Load the agent** with three separate folders in its plist: `DATA_DIR`, `BLOB_DIR` and `GRAPH_DATA_DIR`, none inside another that the plist does not name (the default `<DATA_DIR>/blobs` and `<DATA_DIR>/graph` also work). Then read the log: [deployment.md](deployment.md), "Create the log folder, then load the agent", and the start lines in "Check it before the other devices use it". Each stage writes one line at the start:
+1. **Load the agent** with three separate folders in its plist: `DATA_DIR`, `BLOB_DIR` and `GRAPH_DATA_DIR`, none inside another that the plist does not name (the default `<DATA_DIR>/blobs` and `<DATA_DIR>/graph` also work). Then read the log: [deployment.md](deployment.md), "Create the log folder, then load the agent", and the start lines in "Check it before the other devices use it". In `server.log` each of these events is one line of JSON, among plain lines of the server's own, so this guide's `DOCLING_RUNTIME_CHECKED outcome=available` is one line with `"block":"DOCLING_RUNTIME_CHECKED"` and `"outcome":"available"` in it: search the log for the block's name, then read the fields. Each stage writes one line at the start:
    - `CONFIG_CHECKED`, then `MODEL_JOB_CONFIGURED` for each job of the models file;
    - `DOCLING_RUNTIME_CHECKED outcome=available`;
    - `READY_VALIDATED`.
@@ -569,7 +573,7 @@ Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) ca
 3. **Start the app once, then run `setup`.** `setup` needs the app to have started once (`app_never_started` otherwise), a `DATA_DIR` in the plist (`data_dir_not_set`), a store of this release (`store_from_earlier_build`, naming the store) and a backup folder that holds no root, state folder, clone or watched folder (`backup_folder_unsuitable`). Choose the backup folder on another disk if you can. From the clone:
 
    ```sh
-   python3 apps/updater/updater.py setup --clone "<clone>" --state "<state folder>" --plist ~/Library/LaunchAgents/<label>.plist --backups "<backup folder>"
+   /usr/bin/python3 apps/updater/updater.py setup --clone "<clone>" --state "<state folder>" --plist ~/Library/LaunchAgents/<label>.plist --backups "<backup folder>"
    ```
 
    It writes `knowledge-os-store.json` into each of the three folders and the backup folder, and a pointer to the current folders. It leaves a small folder (`<state folder>/commands`) with **Update**, **Status** and the command `store`, and in it the folder `package`, where the files of a new version go ([operations.md](operations.md), "Updating"). To name another backup folder later, run `setup` again: it changes only that and never the store in use. A backup folder that holds the copies of another install is refused. From now on the launcher looks for the three store files before each start: if a disk is away it starts no server, creates nothing, looks every 10 seconds and starts by itself when the disk is back; **Status** names the missing path.
@@ -583,10 +587,10 @@ Add a folder that holds one small PDF, one scanned page, one DOCX and one short 
 | Stage | Done when |
 |---|---|
 | Conversion | The file's page shows the note; the log has `CONVERT_ROUTE_FINISHED route=docling` for the PDF and the DOCX and `fallback=none` |
-| Pictures | The scanned page's note holds its text; no `MODEL_JOB_NOT_RUN` for `read_pages` |
-| Description | The row reaches "Ready", and the file's page shows the summary and sections. The log has `HARNESS_SANDBOX_CHECKED` without a refusal and `HARNESS_PASSES_DECIDED`; "Not enriched" shows its reason on hover (see below) |
+| Pictures | The scanned page's note holds its text. A PDF with a picture whose place on the page could not be read reads "Partly read" and has a `MODEL_JOB_NOT_RUN` line for `read_pages` with `"reason":"region_geometry_unsupported"`: that line is no fault, and the file is not in the Retry group. So are `picture_beside`, `frame_limit`, `frame_bytes_limit`, `text_incomplete` and `image_not_kept`; `no_ocr` and `native_text_repeated` lose nothing ([operations.md](operations.md), "Pictures that could not be read", says what "Partly read" means). `model_not_configured` and `egress_not_allowed` mean that no page model was asked: right only when the human left this stage out; otherwise correct the `read_pages` job or its rule before you add the person's folders. Look into every other reason, such as `model_unreachable`, `model_timeout`, `model_refused` or `invalid_page_answer` |
+| Description | The row reaches "Ready", and the file's page shows the summary and sections. The log has `HARNESS_PASSES_DECIDED`, and `HARNESS_SANDBOX_CHECKED` with `"outcome":"verified"`, which is written at the start, before any file; "Not enriched" shows its reason on hover (see below) |
 | Recording | A transcript, then a description, when a `transcripts` rule allows its model |
-| Search | `pnpm --silent run search "<a word from the PDF>"` in the clone finds the file ([development.md](development.md), "Search by hand"); the search page finds it by a phrase it does not contain word for word |
+| Search | `PORT=<PORT> pnpm --silent run search "<a word from the PDF>"` in the clone finds the file ([development.md](development.md), "Search by hand"). The command takes `PORT` from its own shell, not from the plist, and asks port 8100 when it is not set, so with another port it answers "No Knowledge OS server answered" without it; the search page finds it by a phrase it does not contain word for word |
 | Graph | In the Library, "Update graph" is offered; after a run the owner and the people named in the files are objects with links. The first press reads every described file's note: with a cloud model it costs what the notes would have cost one by one, in one go. On the Harness route the line under the button shows the cap of one run, and a run that reaches it stops; on the direct route the page shows neither the number of notes nor a cost before the first press, and a run stops after two hours. The next press goes on and does not read the finished notes again |
 
 ## Update

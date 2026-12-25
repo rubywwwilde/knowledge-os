@@ -259,14 +259,16 @@ Run `uv run --locked memory-os config check --config "<DATA_DIR>/models.toml"` i
 
 A job that is not configured, or that a rule does not allow, is logged with its reason, never hidden: `MODEL_JOB_NOT_CONFIGURED` at the start, and `MODEL_JOB_NOT_RUN` for an item. Agree with the owner which recipient each job's provider is before you write the file: the Harness jobs see the text of every file in the watched folders (the files already there at the first start, every later version, and every upload) and the transcripts the rules allow, a page model the pages and pictures above of the same files, and the answer model the questions and the passages search found.
 
-Download the Whisper file into the install's own folder, next to its Node, and check its digest. The last line prints `OK`:
+Download the Whisper file into the install's own folder, next to its Node, and check its digest. The last line prints `OK`. The loop tries up to six times, and each try goes on from the bytes already saved, so a broken connection loses nothing that was already downloaded:
 
 ```sh
 F=~/.local/share/knowledge-os/models/ggml-large-v3-turbo.bin
 mkdir -p "$(dirname "$F")"
-curl -fL -o "$F" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
+for i in 1 2 3 4 5 6; do curl -fL -C - -o "$F" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin && break; sleep 5; done
 echo "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69  $F" | shasum -a 256 -c -
 ```
+
+When the digest line prints `FAILED`, the file is short or damaged: paste the whole block again (`F` exists only in the window where the block was pasted, and repeating the block on a whole file does no harm). If it still prints `FAILED`, run `rm "$F"` in the same window and paste the block once more.
 
 Then the weights of the local provider of `recognize_speech` are `/Users/USER/.local/share/knowledge-os/models/ggml-large-v3-turbo.bin` (`protocol = "whisper-cpp"`, `weights = "..."`, and `gpu = true` to recognise on the Mac's GPU: without it a recording near two hours doesn't finish inside the pipeline's 20-minute limit). The pipeline refuses any other file than exactly 1,624,555,275 bytes with SHA-256 `1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69`.
 
