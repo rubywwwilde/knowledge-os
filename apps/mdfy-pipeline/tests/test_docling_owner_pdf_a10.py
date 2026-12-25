@@ -128,7 +128,7 @@ def test_the_workers_failure_reaches_the_log_as_a_code(monkeypatch, tmp_path, co
 
 def run_child(data, facts, child=CHILD):
     env = {"PATH": os.defpath, "T325_TOKENIZER": TOKENIZER, "HF_HUB_CACHE": str(Path.home() / ".cache/huggingface/hub"),
-           "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false",
+           "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1", "TRANSFORMERS_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false",
            "T327_RASTER_GUARD": json.dumps(facts, separators=(",", ":"))}
     command = [cmp.SANDBOX, "-p", cmp.NO_NETWORK, PYTHON, "-I", "-B", str(child), "pdf", "local-office"]
     return subprocess.run(command, input=data, capture_output=True, env=env, timeout=600, check=False)

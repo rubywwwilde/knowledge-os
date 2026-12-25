@@ -25,7 +25,7 @@ def drive(tmp_path, mode, data=None):
         (tmp_path / "frame.png").write_bytes(data)
         args.append(str(tmp_path / "frame.png"))
     env = {"PATH": os.defpath, "T325_TOKENIZER": a10.TOKENIZER, "HF_HUB_CACHE": str(Path.home() / ".cache/huggingface/hub"),
-           "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false"}
+           "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1", "TRANSFORMERS_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false"}
     import subprocess
     done = subprocess.run(args, capture_output=True, env=env, timeout=600, check=False)
     assert done.returncode == 0, done.stderr.decode()[-2000:]
@@ -118,7 +118,7 @@ def test_a_two_window_pdf_numbers_the_recovered_texts_after_every_window_and_mov
         args = [a10.PYTHON, "-I", "-B", str(DRIVER), str(SOURCE / "docling_structured_child.py"),
                 str(SOURCE / "docling_image_trial.py"), f"windows:{window}", str(pdf)]
         env = {"PATH": os.defpath, "T325_TOKENIZER": a10.TOKENIZER, "HF_HUB_CACHE": str(Path.home() / ".cache/huggingface/hub"),
-               "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false"}
+               "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1", "TRANSFORMERS_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false"}
         done = subprocess.run(args, capture_output=True, env=env, timeout=900, check=False)
         results[window] = json.loads(done.stdout.decode().strip().splitlines()[-1])
         assert results[window]["ok"], results[window]

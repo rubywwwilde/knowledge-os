@@ -145,6 +145,7 @@ def read_worker(trial, kind, source, *, deadline=None, eligible=None, raster_gua
         "HF_HUB_CACHE": str(Path.home() / ".cache/huggingface/hub"),
         "HF_HUB_OFFLINE": "1",
         "HF_HUB_DISABLE_TELEMETRY": "1",
+        "ORT_DISABLE_TELEMETRY": "1",  # ONNX Runtime's own upload thread: no network here, and it has crashed the worker
         "TRANSFORMERS_OFFLINE": "1",
         "DO_NOT_TRACK": "1",
         "TOKENIZERS_PARALLELISM": "false",

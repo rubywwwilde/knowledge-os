@@ -23,7 +23,7 @@ def drive(tmp_path, data, mode):
     png = tmp_path / "frame.png"
     png.write_bytes(data)
     env = {"PATH": os.defpath, "T325_TOKENIZER": a10.TOKENIZER, "HF_HUB_CACHE": str(Path.home() / ".cache/huggingface/hub"),
-           "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false"}
+           "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1", "TRANSFORMERS_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false"}
     done = subprocess.run([a10.PYTHON, "-I", "-B", str(DRIVER), str(SOURCE / "docling_structured_child.py"),
                            str(SOURCE / "docling_image_trial.py"), mode, str(png)],
                           capture_output=True, env=env, timeout=300, check=False)

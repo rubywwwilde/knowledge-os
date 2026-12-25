@@ -233,7 +233,7 @@ def parent(arguments):
                 "T325_TOKENIZER": tokenizer,
                 "HF_HUB_CACHE": os.environ.get("HF_HUB_CACHE", str(Path.home() / ".cache/huggingface/hub")),
                 "HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "TRANSFORMERS_OFFLINE": "1",
-                "DO_NOT_TRACK": "1", "TOKENIZERS_PARALLELISM": "false",
+                "ORT_DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1", "TOKENIZERS_PARALLELISM": "false",
             }
             command = [python, "-I", "-B", str(Path(__file__).resolve()), "--run", "--pdf", str(pdf),
                        "--pages", str(pages), "--guard", str(guard), "--result", str(result),
