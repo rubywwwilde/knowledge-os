@@ -1439,6 +1439,11 @@ def _annotation_boxes(page):
             if not raw.FPDFAnnot_GetRect(annotation, rect):
                 raise InspectionLimit("annotation_bounds")
             (left, right), (bottom, top) = sorted((rect.left, rect.right)), sorted((rect.bottom, rect.top))
+            if raw.FPDFAnnot_GetFlags(annotation) & raw.FPDF_ANNOT_FLAG_NOROTATE and page.get_rotation():
+                # Such a stamp stays upright as seen, so a turned page paints it turned about the upper left corner of
+                # its /Rect, outside that box: take the square about that corner that reaches the longer side each way.
+                side = max(right - left, top - bottom)
+                left, bottom, right, top = left - side, top - side, left + side, top + side
             boxes.append((left, bottom, right, top))
         finally:
             raw.FPDFPage_CloseAnnot(annotation)
@@ -1465,6 +1470,8 @@ def _painted_beside_text(page, regions):
             if unit and not chr(unit).isspace() and raw.FPDFText_GetCharBox(text, index, left, right, bottom, top):
                 characters.append((left.value, bottom.value, right.value, top.value))
     marks = [box for _, box in objects.images] + _annotation_boxes(page)
+    # A row of a table runs along the file's other axis on a page turned by 90 or 270 degrees.
+    low, high = (0, 2) if page.get_rotation() in (90, 270) else (1, 3)
     checks = 0
     for region in regions:
         if any(area(overlap(region, box)) > 0 for box in marks):
@@ -1484,7 +1491,7 @@ def _painted_beside_text(page, regions):
                     break
             else:
                 empty.append(shape)
-        if any(not any(abs(shape[1] - row[1]) <= 0.5 and abs(shape[3] - row[3]) <= 0.5 for row in holding)
+        if any(not any(abs(shape[low] - row[low]) <= 0.5 and abs(shape[high] - row[high]) <= 0.5 for row in holding)
                for shape in empty):
             yield region
 
@@ -1549,8 +1556,8 @@ def _read_tables_once(items, admission):
                 continue
             kept += 1
             if all(any(stands(item, table) for table in table_boxes) for item in texts[number] if reaches(item, box)):
-                candidates[picture["id"]] = (box, owner)
-        if not candidates or page["rotation"] or page["box"][:2] != [0, 0]:
+                candidates[picture["id"]] = (_own_box(page, box), owner)
+        if not candidates:
             continue
         try:
             with (
@@ -1660,6 +1667,19 @@ def reconcile(admission, kind, source, reply):
     return items, aliases
 
 
+def _own_box(page, box):
+    """A box on a page as it is seen (from its lower left corner, in points) in the coordinates of the page's own objects:
+    a page may be turned (/Rotate), and its box may begin elsewhere than at 0,0."""
+    left, bottom, right, top = box
+    x0, y0, x1, y1 = page["box"]
+    return {
+        0: (x0 + left, y0 + bottom, x0 + right, y0 + top),
+        90: (x1 - top, y0 + left, x1 - bottom, y0 + right),
+        180: (x1 - right, y1 - top, x1 - left, y1 - bottom),
+        270: (x0 + bottom, y1 - right, x0 + top, y1 - left),
+    }[page["rotation"]]
+
+
 def _source_pdf_crop(admission, slot):
     """Cross-check a candidate region against original PDFium objects before reading its pixels."""
     import pypdfium2
@@ -1668,11 +1688,7 @@ def _source_pdf_crop(admission, slot):
     from .pdf_geometry import page_objects, area, overlap, InspectionLimit
 
     page = admission.facts["pages"][slot["page"] - 1]
-    if (
-        page["rotation"]
-        or page["box"][:2] != [0, 0]
-        or slot["route"] not in ("mixed", "scan")
-    ):
+    if slot["route"] not in ("mixed", "scan"):
         return None
     box = slot["bbox"]
     height = page["height"]
@@ -1681,7 +1697,8 @@ def _source_pdf_crop(admission, slot):
         if box["coord_origin"] == "TOPLEFT"
         else (height - box["t"], height - box["b"])
     )
-    region = (box["l"], height - bottom, box["r"], height - top)
+    # The picture is cut from the page as it is seen; its objects are looked up where the file places them.
+    region = _own_box(page, _pdf_box(slot, height))
     with (
         _pdfium_lock,
         pypdfium2.PdfDocument(admission.wire) as pdf,
