@@ -318,6 +318,40 @@ def _unsafe_line(line: str, folded: str, paragraphs: list[str]) -> bool:
     return any(category(char) in {"Cc", "Cs", "Zl", "Zp"} for char in line) or any(par in folded for par in paragraphs)
 
 
+def _restore_spaced_breaks(text: str, listed: list[str], quotes: list[str]) -> tuple[str, list[str]]:
+    """Breaks for a text that is the listed lines with white space between them (a model that writes `lines` apart from
+    `text` puts a space or two where the page breaks). Each place between two lines is judged by itself: white space
+    becomes one line break; a place with nothing in it (a word or a number the page breaks) and a place inside a quote
+    stay as they are. Returns the text and the listed lines that stand alone between white space, which the completion
+    treats as present even where a kept place joins them to a neighbour. Changes only white space; never grows the text."""
+    body = text.strip()
+    if (not 2 <= len(listed) <= MAX_LINES or "\n" in body or "\r" in body
+            or not any(char.isalpha() for char in body)):
+        return text, []
+    found, at = [], 0
+    for line in listed:
+        start = at
+        while start < len(body) and body[start].isspace():
+            start += 1
+        if not body.startswith(line, start):
+            return text, []
+        found.append((start, start + len(line)))
+        at = start + len(line)
+    if at != len(body) or all(end == start for (_, end), (start, _) in zip(found, found[1:])):
+        return text, []
+    parts, last = [], 0
+    for (_, end), (start, _) in zip(found, found[1:]):
+        if end == start or any(body.find(quote, max(0, start - len(quote) + 1), end + len(quote) - 1) >= 0
+                               for quote in quotes):
+            continue
+        parts.append(body[last:end])
+        last = start
+    edges = [(-1, -1), *found, (len(body) + 1, len(body) + 1)]
+    alone = [line for line, before, (start, end), after in zip(listed, edges, found, edges[2:])
+             if len(re.findall(r"\w", line)) < 3 and before[1] < start and end < after[0]]
+    return text.replace(body, "\n".join([*parts, body[last:]]), 1), alone
+
+
 def _restore_breaks(text: str, listed: list[str], quoted: list[str], quotes: list[str],
                     paragraphs: list[str], limit: int) -> str:
     """SPEC-127: insert breaks only for one exact, complete partition of a single joined reading."""
@@ -360,20 +394,24 @@ def complete_text(answer: dict, native_text: str = "", limit: int = MAX_PAGE_ANS
     line past `MAX_LINES` that neither the text, the native text nor an added line holds (each distinct line once, at most
     `MAX_TAIL_CHECKED` compared), and a line past `limit` characters of completed text. Returns the answer without `lines`
     (the same object when it had none and nothing changed), the number of lines added and the number left out (D2).
-    Restored breaks precede recovery and count as neither additions nor losses. The caller checks the shape first."""
+    Restored breaks precede recovery and count as neither additions nor losses: breaks where the listed lines join with
+    nothing between them, or else, in a text that step leaves as it is, where they have white space between them and
+    no quote of a claim or credit crosses the place (`_restore_spaced_breaks`). The caller checks the shape first."""
     paragraphs = [folded for folded in (_fold(part) for part in re.split(r"\n[^\S\n]*\n", _normalize_lines(native_text or "")))
                   if len(folded) >= 40]
 
     listed = [line for item in answer.get("lines", ()) for line in _printed_lines(item)]
     quotes = [record["quote"] for record in (*answer["claims"], *answer["credits"])]
     quoted = [line for quote in quotes for line in _printed_lines(quote)]
-    text = answer["text"]
+    text, alone = answer["text"], []
     if scan and not native_text and len(listed) <= MAX_LINES:
         text = _restore_breaks(text, listed, quoted, quotes, paragraphs, limit)
+        if text == answer["text"]:
+            text, alone = _restore_spaced_breaks(text, listed, quotes)
     if text != answer["text"]:
         answer = {**answer, "text": text}
     body, native = _fold(text), _fold(native_text or "")
-    whole = {_fold(line) for line in [*text.splitlines(), *(native_text or "").splitlines()]}
+    whole = {_fold(line) for line in [*text.splitlines(), *(native_text or "").splitlines(), *alone]}
 
     def short(folded: str) -> bool:
         return len(re.findall(r"\w", folded)) < 3   # a short line ("2", "B4") is present only as a whole line

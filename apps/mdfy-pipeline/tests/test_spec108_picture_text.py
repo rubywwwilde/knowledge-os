@@ -298,3 +298,100 @@ def test_a_repeated_line_past_the_first_200_is_not_counted_lost():
     assert complete_text(answer("x", [], lines=["same line"] * 60_000))[1:] == (1, 0)
     long = [f"{number} " + "y" * 40_000 for number in range(3)]
     assert complete_text(answer("x", [], lines=rows + long))[1:] == (200, 3)
+
+
+# A model that writes `lines` apart from `text` puts white space where the page breaks -------------------------------------------
+
+from memory_os.visual_evidence import validate_visual_answer
+
+
+def spaced(text, lines, quotes=(), **kwargs):
+    completed, added, left_out = complete_text(answer(text, quotes, lines=lines), **kwargs)
+    return completed["text"].split("\n"), added, left_out
+
+
+def test_one_space_between_the_listed_lines_is_a_line_break():
+    assert spaced("Қойма журналы Кілт сөреде тұр.", ["Қойма журналы", "Кілт сөреде тұр."]) == (
+        ["Қойма журналы", "Кілт сөреде тұр."], 0, 0)
+
+
+def test_two_or_more_spaces_are_one_break_and_leave_no_space_at_the_ends():
+    assert spaced("Harbour log  Ferry leaves at nine.   Rope is stored.",
+                  ["Harbour log", "Ferry leaves at nine.", "Rope is stored."]) == (
+        ["Harbour log", "Ferry leaves at nine.", "Rope is stored."], 0, 0)
+
+
+def test_nothing_between_the_lines_is_the_step_of_before():
+    lines = ["Harbour log", "Ferry leaves at nine."]
+    joined = "Harbour logFerry leaves at nine."
+    assert complete_text(answer(joined, [], lines=lines))[0]["text"].split("\n") == lines
+
+
+def test_a_quote_across_a_cut_keeps_that_cut_and_the_claim():
+    text = "Журнал причала Паром уходит в девять. Канат лежит в сарае."
+    lines = ["Журнал причала", "Паром уходит", "в девять.", "Канат лежит в сарае."]
+    quote = "Паром уходит в девять."
+    reply = answer(text, [quote], lines=lines)
+    completed, added, left_out = complete_text(reply)
+    assert completed["text"].split("\n") == ["Журнал причала", quote, "Канат лежит в сарае."] and (added, left_out) == (0, 0)
+    assert validate_visual_answer(completed)["claims"][0]["quote"] == quote
+
+
+def test_short_cells_are_present_and_two_quotes_keep_their_cells_together():
+    assert spaced("Rope 5 Lamp 12", ["Rope", "5", "Lamp", "12"]) == (["Rope", "5", "Lamp", "12"], 0, 0)
+    reply = answer("Rope 5 Lamp 12", ["Rope 5", "Lamp 12"], lines=["Rope", "5", "Lamp", "12"])
+    completed, added, left_out = complete_text(reply)
+    assert completed["text"].split("\n") == ["Rope 5", "Lamp 12"] and (added, left_out) == (0, 0)
+    assert len(validate_visual_answer(completed)["claims"]) == 2
+
+
+def test_a_doubtful_cut_with_nothing_in_it_costs_that_cut_and_not_the_page():
+    text = "Қойма журналы Договор 1250 тенге"
+    completed, added, _ = complete_text(answer(text, [], lines=["Қойма журналы", "Договор 1", "250 тенге"]))
+    assert completed["text"].split("\n") == ["Қойма журналы", "Договор 1250 тенге", "Договор 1", "250 тенге"] and added == 2
+    assert "1250" in completed["text"]
+    # nothing between any of the lines: the whole text, then the lines, as before
+    completed, added, _ = complete_text(answer("Акт 12 3", [], lines=["Акт 1", "2 3"]))
+    assert completed["text"].split("\n") == ["Акт 12 3", "Акт 1", "2 3"] and added == 2
+
+
+def test_a_repeat_printed_on_the_page_stays_a_repeat():
+    lines = ["Есік жабық.", "Терезе ашық.", "Есік жабық."]
+    assert spaced("Есік жабық. Терезе ашық. Есік жабық.", lines) == (lines, 0, 0)
+
+
+def test_lines_that_are_not_the_text_change_nothing_in_the_text():
+    for lines in (["Журнал", "Паром уходит в девять."], ["Паром уходит в девять.", "Журнал"]):
+        completed, added, _ = complete_text(answer("Журналы Паром уходит в девять.", [], lines=lines))
+        assert completed["text"].split("\n")[0] == "Журналы Паром уходит в девять."
+        assert added == len(completed["text"].split("\n")) - 1
+
+
+def test_a_text_at_the_limit_is_restored_with_spaces_and_left_alone_with_nothing_between():
+    first, second = "a" * 40, "b" * 40
+    text = first + " " + second
+    completed, _, _ = complete_text(answer(text, [], lines=[first, second]), limit=len(text))
+    assert completed["text"] == first + "\n" + second
+    joined = first + second
+    completed, added, left_out = complete_text(answer(joined, [], lines=[first, second]), limit=len(joined))
+    assert completed["text"] == joined and (added, left_out) == (0, 2)
+
+
+def test_outside_the_rule_the_text_is_as_it_was():
+    lines = ["Harbour log", "Ferry leaves at nine."]
+    own = "Harbour log Ferry\nleaves at nine."
+    assert complete_text(answer(own, [], lines=lines))[0]["text"].startswith(own)
+    assert complete_text(answer("Harbour log Ferry leaves at nine.", []))[0]["text"] == "Harbour log Ferry leaves at nine."
+    assert complete_text(answer("Harbour log Ferry leaves at nine.", [], lines=lines), "Dock office notes")[0]["text"] == (
+        "Harbour log Ferry leaves at nine.")
+    assert complete_text(answer("Harbour log Ferry leaves at nine.", [], lines=lines), scan=False)[0]["text"] == (
+        "Harbour log Ferry leaves at nine.")
+    assert complete_text(answer("12 34", [], lines=["12", "34"]))[0]["text"].split("\n")[0] == "12 34"
+    assert complete_text(answer("Only one line here", [], lines=["Only one line here"]))[0]["text"] == "Only one line here"
+
+
+def test_only_white_space_changes_where_the_rule_applies():
+    text = "Қойма журналы  Кілт сөреде тұр. Мөр басылған.\tАқ қағаз"
+    lines = ["Қойма журналы", "Кілт сөреде тұр.", "Мөр басылған.", "Ақ қағаз"]
+    completed = complete_text(answer(text, [], lines=lines))[0]["text"]
+    assert completed.split() == text.split() and completed.split("\n") == lines
