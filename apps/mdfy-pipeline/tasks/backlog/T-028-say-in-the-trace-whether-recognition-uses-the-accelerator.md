@@ -19,8 +19,8 @@ An operator who reads the log of a speech conversion can tell whether recognitio
 
 ## Evidence
 
-Measured by the drift audit of 2026-11-23, by reading the code at the code before this change plus the working tree: `speech/runtime.py` reads `MEMORY_OS_WHISPER_GPU` (line 339) and passes it into the recognizer child and into the recipe hash (line 351); no `trace(...)` call in `src/memory_os/speech/` carries it. [T-014](../done/T-014-recognize-speech-that-runs-past-a-window.md) records three processor-only runs that were taken for an effect of machine load because nothing in the log said the accelerator was off. The owner's choice about long recordings ([Q-016](../../OWNER.md)) does not change the need for this field.
+Measured by the drift audit of 2026-11-23, by reading the code at the code before this change plus the working tree: `speech/runtime.py` reads `MEMORY_OS_WHISPER_GPU` (line 339) and passes it into the recognizer child and into the recipe hash (line 351); no `trace(...)` call in `src/memory_os/speech/` carries it. [T-014](../done/T-014-recognize-speech-that-runs-past-a-window.md) records three processor-only runs that were taken for an effect of machine load because nothing in the log said the accelerator was off. The owner's choice about long recordings ([Q-016](../../docs/archive/OWNER.md)) does not change the need for this field.
 
 ## Work log
 
-- 2026-11-23 · Orchestrator (drift audit). Created from the audit: the trace omits a branch that decides the outcome of a long conversion (the logging rules of [07-ldd](../../methodology/07-ldd.md)). Not started.
+- 2026-11-23 · Orchestrator (drift audit). Created from the audit: the trace omits a branch that decides the outcome of a long conversion (the [logging rules](../../docs/architecture/LOGGING.md)). Not started.

@@ -36,4 +36,4 @@ A picture or scan, a Word document, a PowerPoint deck, an Excel workbook or a CS
 - 2026-11-26 · Orchestrator. The direct routes and hand-off are published in `main`, including the
   service verdict for unsupported sources. DOCX and standalone images can also enrich eligible text.
   The separate AC-6 listing check remains open in this record. [Publication and
-  checks](../../docs/STATE.md#published-in-main).
+  checks](../../docs/archive/STATE.md#published-in-main).

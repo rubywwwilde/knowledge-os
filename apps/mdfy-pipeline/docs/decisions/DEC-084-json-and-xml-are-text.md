@@ -12,7 +12,7 @@ amends: DEC-005
 A chat export saved as JSON reached the app and was shown as a kind it does not read: the host gave `.json` no hint,
 so the service stored it `skipped / unsupported_source`. Even with a hint, the text route refused it: the
 recognition rule of SPEC-007, written under [DEC-005](DEC-005-watched-text-and-markdown.md), refused complete JSON
-and XML that begins with a declaration, and [Q-033](../../OWNER.md#q-033--decision--closed--take-web-pages-calendars-and-telegram-exports-now)
+and XML that begins with a declaration, and [Q-033](../archive/OWNER.md#q-033--decision--closed--take-web-pages-calendars-and-telegram-exports-now)
 put off web pages, calendars and Telegram exports. Since then the Harness passes route describes a file of any size whole from its
 text, so a structured text file needs no reader of its own.
 

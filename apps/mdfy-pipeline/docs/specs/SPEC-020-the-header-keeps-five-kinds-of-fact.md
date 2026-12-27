@@ -19,7 +19,7 @@ An enriched note of any content shows, in its Contents, the facts of five kinds 
 
 Each shown value is a copy of the source that code checks against the passage it cites, so a reader sees "**requirement** The Client gives read-only access to the ledger · Force=shall · Date=by 1 March 2027" and can follow the link to the words. One mechanism serves every kind of content; nothing is routed by genre.
 
-The owner's choices are [OWNER.md Q-017](../../OWNER.md) (translated) "Four kinds of fact" and [Q-018](../../OWNER.md) (translated) "Five kinds of fact". The design choice is [DEC-023](../decisions/DEC-023-literal-facts-under-contents.md); the task is [T-026](../../tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md).
+The owner's choices are [OWNER.md Q-017](../archive/OWNER.md) (translated) "Four kinds of fact" and [Q-018](../archive/OWNER.md) (translated) "Five kinds of fact". The design choice is [DEC-023](../decisions/DEC-023-literal-facts-under-contents.md); the task is [T-026](../../tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md).
 
 ### What is there today (checked by reading the code on 2026-11-23)
 
@@ -390,7 +390,7 @@ The Orchestrator applies these corrections to those specifications; this specifi
 
 ### Logs
 
-Counts and codes only; no statement, value, quote or label enters a log ([logging rules](../../methodology/07-ldd.md)).
+Counts and codes only; no statement, value, quote or label enters a log ([logging rules](../architecture/LOGGING.md)).
 - **Discovery.**
   - Text and speech: `FRAGMENT_EVIDENCE_OMITTED` gains the checks `fact_without_evidence`, `fact_fields` and `fact_value`. `fact_quote` is no longer emitted, because a fact has exactly one quote since 2026-11-23.
   - PDF: `SECTION_EVIDENCE_REJECTED` gains the same checks, one event per record as today.
@@ -666,7 +666,7 @@ The repeated measurement uses T-020's materials, gold cards, protocol and scorin
 
 The owner decided on 2026-11-24 («Один узкий круг, потом принять»): one narrow round on regressions and clear defects, one run, then acceptance with the remaining gaps recorded. Each item gives the third run's figure and the fourth run's (the run on the third correction's build) as "third → fourth". Fourth-run figures come from the checker's tally and were re-derived by a separate read-only checker; the tally and the check are kept outside the repository with the measurement. Runs are of 5, of 2 for C3.
 
-**Accepted (2026-11-24).** The owner accepted SPEC-020 with these limits on 2026-11-24 ([Q-043](../../OWNER.md), "Accept with the limits"). Improvements are a separate task. In the fourth run, AC-1 and AC-3 are met; AC-2, AC-4 and AC-10 are not, for the limits below.
+**Accepted (2026-11-24).** The owner accepted SPEC-020 with these limits on 2026-11-24 ([Q-043](../archive/OWNER.md), "Accept with the limits"). Improvements are a separate task. In the fourth run, AC-1 and AC-3 are met; AC-2, AC-4 and AC-10 are not, for the limits below.
 
 **Met in the fourth run (no longer limits):**
 - **M15 q1, q4 and f1**, the West trend: 5 → 0 of 5 (T-020: 5). The prose fidelity sentence removed it.
@@ -741,7 +741,7 @@ The owner decided on 2026-11-24 («Один узкий круг, потом пр
 
 ## Open questions
 
-- [non-blocking] Answered by the owner on 2026-11-23 ([Q-018](../../OWNER.md), "Five kinds of fact"): the specification now covers identity (AC-10) beside events (AC-3).
+- [non-blocking] Answered by the owner on 2026-11-23 ([Q-018](../archive/OWNER.md), "Five kinds of fact"): the specification now covers identity (AC-10) beside events (AC-3).
 - [non-blocking] Owner, through the Orchestrator. Speech version 3 needs the host's speech reader to change, as SPEC-011 did. Recommendation: change it in the same files and tests as SPEC-011. If the host maintainer refuses, speech moves to a later slice, and the speech parts of AC-1 and of AC-7 to AC-9 wait.
 - [non-blocking] Format specifications. SPEC-013, SPEC-015, SPEC-016 and SPEC-019 need the version corrections named under "Formats on the shared writer"; the Orchestrator makes them.
 - [non-blocking] Dependency, settled by the Orchestrator: T-026 is built after [T-027](../../tasks/done/T-027-absorb-a-discovery-call-that-times-out.md), the SPEC-017 amendment that absorbs a discovery call that times out, is accepted. This specification defines no part of that mechanism.
@@ -1051,7 +1051,7 @@ Third run against the criteria, for reference: AC-3 met (M04 s6, M25 s7 and M03 
    - Code: `model_roles.py` and `section_models.py`, and the discovery-timeout test. SPEC-017 carries an in-place pointer.
 9. **The complete list of limits after the Verifier's reading.** "Known limits for the owner's acceptance" now holds every regression the checker's tally lists, each with its cause, or the change this round makes for it. M19 f2 is corrected to 5 of 5 (T-020: 4).
 
-2026-11-24 · Architect, in place after `ready`; chapter 08, nothing built changes. The owner accepted SPEC-020 with its known limits on 2026-11-24 ([Q-043](../../OWNER.md), "Accept with the limits"). "Known limits for the owner's acceptance" changed in three ways:
+2026-11-24 · Architect, in place after `ready`; chapter 08, nothing built changes. The owner accepted SPEC-020 with its known limits on 2026-11-24 ([Q-043](../archive/OWNER.md), "Accept with the limits"). "Known limits for the owner's acceptance" changed in three ways:
 - every limit gives its fourth-run figure beside the third run's;
 - the items met in the fourth run are marked: M15's trend, M22's comparison, M12 text's parties, the M12 text r4 timeout, M10's message date, C3 q5, M24 q6 and M25 q5;
 - the checker's new items are added: M12 text q4, C3 q6, M15 r2 `model_refused`, M25 f1 as a target row in r4, M26's prose comparison in 3 runs, and C2 r1's transcript clock as an event date (the checker's reading).

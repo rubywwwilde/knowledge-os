@@ -8,7 +8,7 @@ decided_by: Architect
 
 ## Context
 
-The owner chose, in [OWNER.md Q-017](../../OWNER.md) (translated), "Four kinds of fact". After a Verifier showed that none of the items the measurement had labelled `event` was a dated event, he chose in [Q-018](../../OWNER.md) (translated) "Five kinds of fact". The header must keep, for text, speech and PDF alike:
+The owner chose, in [OWNER.md Q-017](../archive/OWNER.md) (translated), "Four kinds of fact". After a Verifier showed that none of the items the measurement had labelled `event` was a dated event, he chose in [Q-018](../archive/OWNER.md) (translated) "Five kinds of fact". The header must keep, for text, speech and PDF alike:
 - an event with its date;
 - a quantity;
 - the force of a requirement;

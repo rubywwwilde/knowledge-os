@@ -12,7 +12,7 @@ updated: 2026-12-15
 
 A file removed from its watched folder is only marked gone: its blob, its note, the search index's passages, words and
 vectors, and the graph's facts and drafts all stay, and a search over all versions still returns its text. The owner
-decided on 2026-12-15 ([Q-067](../../OWNER.md#q-067--decision--closed--what-removing-a-watched-file-erases)) that "gone"
+decided on 2026-12-15 ([Q-067](../../docs/archive/OWNER.md#q-067--decision--closed--what-removing-a-watched-file-erases)) that "gone"
 stays history and a separate, confirmed, irreversible "Forget file" erases what was made of the file's bytes that no one
 else holds, then cleans the stores. [SPEC-112](../../docs/specs/SPEC-112-forget-a-file.md) specifies it in parts: this
 task is part A1, the server's plan of a forget, its record, and the read paths that from the first step serve nothing of

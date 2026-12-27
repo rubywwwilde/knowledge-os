@@ -7,7 +7,7 @@ created: 2026-11-30
 updated: 2026-11-30
 ---
 
-Task: [T-079](../../tasks/done/T-079-agents-read-processing-and-the-note-over-mcp.md). Builds on [SPEC-030](SPEC-030-a-pipeline-view-for-other-server-code.md) and [SPEC-031](SPEC-031-a-status-screen-sees-every-item-queue-and-log.md) (the service `PipelineView`), [SPEC-050](SPEC-050-show-processing-and-the-note-in-the-web-app.md) (the Processing column's mapping, `POST /processing`, `GET /notes`) and [SPEC-051](SPEC-051-a-file-uploaded-in-the-app-is-processed.md) (the state `not_watched`). Decision: [DEC-061](../decisions/DEC-061-mcp-reads-notes-by-content-in-byte-pages-without-the-feed.md) (what the tools name, how a note is paged, why the feed is not exposed). The owner chose the screen and MCP as the readers of the status ([Q-044](../../OWNER.md)). Paths are relative to the repository root.
+Task: [T-079](../../tasks/done/T-079-agents-read-processing-and-the-note-over-mcp.md). Builds on [SPEC-030](SPEC-030-a-pipeline-view-for-other-server-code.md) and [SPEC-031](SPEC-031-a-status-screen-sees-every-item-queue-and-log.md) (the service `PipelineView`), [SPEC-050](SPEC-050-show-processing-and-the-note-in-the-web-app.md) (the Processing column's mapping, `POST /processing`, `GET /notes`) and [SPEC-051](SPEC-051-a-file-uploaded-in-the-app-is-processed.md) (the state `not_watched`). Decision: [DEC-061](../decisions/DEC-061-mcp-reads-notes-by-content-in-byte-pages-without-the-feed.md) (what the tools name, how a note is paged, why the feed is not exposed). The owner chose the screen and MCP as the readers of the status ([Q-044](../archive/OWNER.md)). Paths are relative to the repository root.
 
 ## Current state (checked in the code on 2026-11-30 at `2e01b19`)
 

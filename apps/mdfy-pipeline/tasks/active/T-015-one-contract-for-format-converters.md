@@ -57,4 +57,4 @@ A registry of two functions exists in the module (`routes.py`, `FormatRoute`) an
 - 2026-11-26 · Orchestrator. The direct format routes are published in `main`. The converter
   contract remains a separate refactor. DOCX enrichment shipped through the shared text route; the
   full contract and the remaining PPTX and spreadsheet description work are still open. [Publication
-  and checks](../../docs/STATE.md#published-in-main).
+  and checks](../../docs/archive/STATE.md#published-in-main).

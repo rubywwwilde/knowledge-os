@@ -21,7 +21,7 @@ The PDF route delivers a note that a reader can navigate by concept. Each sectio
 
 For a long text or conversation, a reader should be able to tell what it covers, what matters and where the source supports it. The reader follows topics through a short contents list. A downstream consumer can recover finer source fragments for chunking. A working discussion may yield commitments, an interview may yield one speaker’s account, and a lecture may yield an explanation. The document itself determines what belongs in the header.
 
-One self-contained Markdown should answer four questions: where the original exchange is, which topics recur, what each exchange establishes, and what the reader should take away from the whole conversation. A reader should reach the brief and topics at the beginning. A program should recover the eligible source passage for a claim, participant, or due phrase by reference, offline. The normalized source appears once. See the [single-note direction](../OWNER.md#q-005--decision--closed--commission-a-compact-single-note-conversation-slice).
+One self-contained Markdown should answer four questions: where the original exchange is, which topics recur, what each exchange establishes, and what the reader should take away from the whole conversation. A reader should reach the brief and topics at the beginning. A program should recover the eligible source passage for a claim, participant, or due phrase by reference, offline. The normalized source appears once. See the [single-note direction](OWNER.md#q-005--decision--closed--commission-a-compact-single-note-conversation-slice).
 
 ## Non-goals
 

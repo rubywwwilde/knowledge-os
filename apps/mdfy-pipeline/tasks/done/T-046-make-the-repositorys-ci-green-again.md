@@ -9,7 +9,7 @@ updated: 2026-11-24
 
 ## Goal
 
-The repository's CI on `main` passes again. It has been red since the pipeline's first push: a supervisor test asserts restart delays measured on the wall clock and fails on the slow runner, and every web e2e test server starts the pipeline child on a runner without `uv`, which loops failed environment syncs and makes timing-sensitive e2e tests fail. The owner chose to land the fix as its own commit ([Q-045](../../OWNER.md#q-045--decision--closed--land-the-ci-fix-as-its-own-commit)).
+The repository's CI on `main` passes again. It has been red since the pipeline's first push: a supervisor test asserts restart delays measured on the wall clock and fails on the slow runner, and every web e2e test server starts the pipeline child on a runner without `uv`, which loops failed environment syncs and makes timing-sensitive e2e tests fail. The owner chose to land the fix as its own commit ([Q-045](../../docs/archive/OWNER.md#q-045--decision--closed--land-the-ci-fix-as-its-own-commit)).
 
 ## Acceptance criteria
 

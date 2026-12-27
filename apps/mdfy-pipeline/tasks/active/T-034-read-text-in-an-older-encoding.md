@@ -36,4 +36,4 @@ One decoding rule serves TXT, Markdown and CSV (owner, Q-047). It keeps the sour
 - 2026-11-24 · Orchestrator. SPEC-023 read by a Verifier (Opus) with 3 blocking and 10 non-blocking findings, answered and confirmed ready; it follows the owner's Q-038 (an ambiguous text is read as Windows-1251, basis `guessed`) and Q-039 (CSV on the same rule), and vetoes 1251 readings that look like Kazakh KZ-1048.
 - 2026-11-26 · Orchestrator. The ready SPEC-023 decoder is implemented and published in `main`. TXT,
   Markdown and CSV share it. Regression coverage includes `tests/test_text_decoding.py`. The
-  recorded acceptance criteria remain open here. [Publication and checks](../../docs/STATE.md#published-in-main).
+  recorded acceptance criteria remain open here. [Publication and checks](../../docs/archive/STATE.md#published-in-main).

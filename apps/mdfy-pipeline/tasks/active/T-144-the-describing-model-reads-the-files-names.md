@@ -16,7 +16,7 @@ such as `invest/qadam/dataroom-metrics.csv`, and the note says the summary rests
 `SOURCE`, and the check finds the summary's quote among them; every other value still needs a quote from the text
 ([SPEC-113](../../docs/specs/SPEC-113-the-describing-model-reads-the-files-names-beside-its-text.md), ready). The owner
 chose on 2026-12-15 that the names go wherever the file's text already goes
-([Q-070](../../OWNER.md#q-070--decision--closed--may-a-files-names-go-to-the-describing-model-with-its-text)). The
+([Q-070](../../docs/archive/OWNER.md#q-070--decision--closed--may-a-files-names-go-to-the-describing-model-with-its-text)). The
 door's schema is version 10, after a parallel line's 9. Parts 1 to 5 are built on top of that line's change,
 which is on `main`.
 AC-1's forget clause and AC-10 need the forget itself, built in T-133 and T-134 (which list them); this task stays

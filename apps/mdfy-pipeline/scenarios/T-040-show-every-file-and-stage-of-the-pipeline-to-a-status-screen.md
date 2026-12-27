@@ -21,7 +21,7 @@ On a real Door (the module's own `running` helper) with `ENDED_LIMIT` set to 3: 
 
 ## Repeat the run
 
-Suites: module `uv run --locked pytest -q -rs` (and with `MDFY_REFERENCE_SRC` naming a copy of the module's `src/` from before SPEC-020), `pnpm check`, `CI=1 pnpm test` alone (no other Playwright run in the tree) and `python3 methodology/gm.py check .` in the module. AC-1 to AC-7 are the tests in `tests/test_status_routes.py`, `apps/server/src/PipelineView.test.ts` and `PipelineProcess.test.ts`. The AC-8 run takes about 15 minutes at a 20 s stub delay.
+Suites: module `uv run --locked pytest -q -rs` (and with `MDFY_REFERENCE_SRC` naming a copy of the module's `src/` from before SPEC-020), `pnpm check` and `CI=1 pnpm test` alone (no other Playwright run in the tree). AC-1 to AC-7 are the tests in `tests/test_status_routes.py`, `apps/server/src/PipelineView.test.ts` and `PipelineProcess.test.ts`. The AC-8 run takes about 15 minutes at a 20 s stub delay.
 
 ## Observed on 2026-11-24
 

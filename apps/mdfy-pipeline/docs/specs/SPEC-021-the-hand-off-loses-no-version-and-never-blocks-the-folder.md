@@ -43,7 +43,7 @@ Not checked: whether any real input makes a step raise outside the catch lists t
 
 ## What this specification replaces in SPEC-003 and the T-003 scenario
 
-[SPEC-003](SPEC-003-run-the-pipeline-from-knowledge-os.md) (ready, its task done) stays in force except for the parts below, which this specification replaces. SPEC-003 carries a one-line pointer to this list, written in place: without it the built code would depart from a ready specification ([08-specification.md](../../methodology/08-specification.md), "Changing a ready specification"; [README](../../methodology/README.md), "Starting a session", step 4).
+[SPEC-003](SPEC-003-run-the-pipeline-from-knowledge-os.md) (ready, its task done) stays in force except for the parts below, which this specification replaces. SPEC-003 carries a one-line pointer to this list, written in place: without it the built code would depart from a ready specification.
 
 | SPEC-003 | Replaced by |
 |---|---|

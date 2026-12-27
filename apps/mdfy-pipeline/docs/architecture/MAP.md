@@ -1,16 +1,12 @@
----
-roots: src, tests
----
-
 # Map: mdfy-pipeline
 
 ## Parts
 
 | Path | Responsible for | Entry point | Depends on |
 |---|---|---|---|
-| `methodology/` | Project workflow and checks | `methodology/gm.py` | Python 3 |
-| `docs/` | Product intent, roadmap, current state and design | [State](../STATE.md) | Owner review and verification evidence |
-| `tasks/` | Backlog, active and finished work | [Roadmap](../ROADMAP.md) | Approved outcomes |
+| `docs/` | [Product](../PRODUCT.md), [plan](../PLAN.md) and [acceptance](../ACCEPTANCE.md) | [State](../STATE.md) | Evidence from this module |
+| `docs/architecture/` | [Settings and commands](OPERATIONS.md), [logging](LOGGING.md) | [Design](DESIGN.md) | Host and child contracts |
+| `tasks/` | Historical work logs and evidence | [Archive](../archive/README.md) | Scenario references |
 | `src/memory_os/` | Open and verify the host source, inspect its pages, and render the note | `memory_os.read_host_pdf` | Local filesystem, PDFium, PyYAML |
 | `src/memory_os/cli.py` | Lock the instance, start the loopback listener and coordinate shutdown; with `MEMORY_OS_EXIT_WITH_HOST=1` (set by the host, which keeps a pipe on the child's stdin) the end of stdin logs `HOST_GONE` and stops like SIGTERM, so the service ends with its host (`tests/test_host_gone.py`) | `uv run --locked memory-os serve --instance INSTANCE` | Instance directory, process token, HTTP server and Door |
 | `src/memory_os/door_http.py` | Authenticate, validate, route and correlate HTTP calls, including the four body-less reads (`items`, `lookup`, `queue`, `log`) and the quiet header `X-Log: failures` | `DoorServer` | Loopback HTTP and Door |

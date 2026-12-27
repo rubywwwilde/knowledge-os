@@ -208,7 +208,7 @@ seed-8 screenshot, the A4 and A3 one-line PDFs). Parts 2 and 3 change no note by
 chunks and supplement marks. Granite's reading (but for 1.6), the page model, the raster limits, the Harness, search, the server and
 the web app are untouched. Office, HTML, EPUB and CSV receipts change only by part 3, where it applies.
 
-**Logs** (07-ldd).
+**[Logs](../architecture/LOGGING.md)**.
 
 - New `DOCLING_TABLE_TEXT_RECOVERED`, importance 8 (a recovered problem), once per conversion when at least one line
   was recovered or one word is left (1.7), after the worker's reply and before `DOCLING_COMPARISON_HANDOFF`: `kind`

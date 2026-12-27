@@ -8,7 +8,7 @@ decided_by: architect
 
 ## Context
 
-Standalone images and scans are the first format of the owner's order ([Q-013](../../OWNER.md)). [SPEC-014](../specs/SPEC-014-standalone-pictures-and-scans.md) specifies them. Its picture input is shared with the DOCX and PPTX specifications. Code will live with five choices: the decoder, where it runs, how text in a picture is recognized, how the page model is asked, and how the eligible text is bound to the source version.
+Standalone images and scans are the first format of the owner's order ([Q-013](../archive/OWNER.md)). [SPEC-014](../specs/SPEC-014-standalone-pictures-and-scans.md) specifies them. Its picture input is shared with the DOCX and PPTX specifications. Code will live with five choices: the decoder, where it runs, how text in a picture is recognized, how the page model is asked, and how the eligible text is bound to the source version.
 
 The owner's standing preferences set the criteria. He wants one general mechanism, ready-made libraries where they fit, and local processing where possible. Development runs on cloud models, with small local models only where they are needed. Untrusted input must refuse with stable reasons.
 
@@ -19,7 +19,7 @@ The measurements below were made on 2026-11-23 in a scratch environment outside 
 ## Options
 
 **Decoder.**
-1. **Pillow with the pillow-heif plugin (chosen; for HEIC by the owner's answer to [Q-020](../../OWNER.md): "pillow-heif").** One library decodes PNG, JPEG, TIFF (multi-page; Group 4 and LZW measured), WebP, GIF, BMP, AVIF and HEIC from memory. It gives EXIF and orientation, a decompression-bomb guard, and a way to limit decoding to named formats, which keeps EPS's Ghostscript call out of reach. It is cross-platform. Measured:
+1. **Pillow with the pillow-heif plugin (chosen; for HEIC by the owner's answer to [Q-020](../archive/OWNER.md): "pillow-heif").** One library decodes PNG, JPEG, TIFF (multi-page; Group 4 and LZW measured), WebP, GIF, BMP, AVIF and HEIC from memory. It gives EXIF and orientation, a decompression-bomb guard, and a way to limit decoding to named formats, which keeps EPS's Ghostscript call out of reach. It is cross-platform. Measured:
    - output is identical across processes for the same bytes;
    - a 20,000 × 20,000 PNG bomb is refused at open;
    - a truncated JPEG fails at decode;

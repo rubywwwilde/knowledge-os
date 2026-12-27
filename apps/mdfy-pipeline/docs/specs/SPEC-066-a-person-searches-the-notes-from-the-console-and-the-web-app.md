@@ -302,8 +302,8 @@ The **words-only stand** is a server started from the change with the search chi
 
 ### AC-13 · The repository's checks pass
 
-- **Verified by:** `pnpm install --frozen-lockfile`, `pnpm check`, `pnpm test:ci`, `pnpm build` from the root; `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`.
-- **Passes when:** all four exit 0 with no Effect language-service error or warning; the new server tests (route, equality, example, console's argument parsing and rendering) and the new web tests (`search.test.ts`, `notePassage.test.ts`) run in them; the e2e `search.spec.ts` runs in `pnpm test`; `gm.py check` reports no error.
+- **Verified by:** `pnpm install --frozen-lockfile`, `pnpm check`, `pnpm test:ci`, `pnpm build` from the root.
+- **Passes when:** all four exit 0 with no Effect language-service error or warning; the new server tests (route, equality, example, console's argument parsing and rendering) and the new web tests (`search.test.ts`, `notePassage.test.ts`) run in them; the e2e `search.spec.ts` runs in `pnpm test`.
 
 ### AC-14 · Repeated console runs leave no MCP session behind
 

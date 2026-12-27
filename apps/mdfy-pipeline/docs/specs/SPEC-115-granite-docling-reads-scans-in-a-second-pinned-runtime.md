@@ -516,7 +516,7 @@ Every per-unit line carries the unit's digest, epoch, unit and operation like th
 a path, a word of the document or a weight digest beyond the receipt's. Every key and value fits the host's relay
 (block names of at most 32 capitals and underscores, codes of at most 30 characters without a dash); new keys are added
 to `tests/fixtures/host_vocabulary.json` and to the host's key forms. A Granite failure is a recovered problem (the
-pages keep their OCR text), so its lines are at importance 8, not 10 (`methodology/07-ldd.md`).
+pages keep their OCR text), so its lines are at importance 8, not 10 ([logging rules](../architecture/LOGGING.md)).
 
 | Block | Importance | When | Keys |
 |---|---|---|---|
@@ -533,7 +533,7 @@ and `granite_reason` (the form of `docling_reason`). Granite's codes: `granite_m
 `granite_weights_unavailable`, `granite_weights_mismatch`, `granite_runtime_unavailable`, `granite_worker_timeout`,
 `granite_worker_failed`, `granite_reply_invalid`, `granite_binding_invalid` (a reply page whose digest is not the one
 sent), `granite_no_time`. With `granite_worker_failed` the key `class` carries the worker's own code, so the stage,
-the reason and the error class are named once (`methodology/07-ldd.md`, Amendment 2): `load_failed`, `input_invalid`,
+the reason and the error class are named once ([logging rules](../architecture/LOGGING.md), Amendment 2): `load_failed`, `input_invalid`,
 `no_logprobs`, `os_error` (an OS error on the call other than a missing or unrunnable interpreter, part 4) or
 `worker_<Class>` (the error class's name, cut to fit the relay's 30 characters); elsewhere `class=-`. New keys of
 Amendment 2: `unaligned` (a counter) and `class`. A file read in several calls (part 3 step 3) still writes one
@@ -890,7 +890,7 @@ Verifier who did not build the change, on invented files only:
 - **Verified by:** `uv run --locked pytest` in the module, with the Docling runtime and, for the worker's own tests,
   the Granite runtime; the host's `PipelineProcess` tests under the repository's rules (`pnpm check`, `pnpm test`);
   `harness_structured.load_receipt`, `publication_map` and `_duplicate_readings` on the AC-4 and AC-5 receipts and on
-  unit receipts; `python3 methodology/gm.py check .`.
+  unit receipts.
 - **Passes when:** no new failure against the baseline recorded before the build; the worker tests skip, and say so,
   where the Granite runtime is absent; `load_receipt` accepts the receipts and their items; `publication_map` gives each
   Granite item of a PDF a top-left box in points; `_duplicate_readings` masks the label and uncertain-words items on
@@ -1013,7 +1013,7 @@ Corrected in the text:
   repository is restated), N19 the worker's environment (part 4), N20 AC-9 warm and cold.
 - Non-blocking, taken in part: N9 importance. The inverted rule is gone, but `GRANITE_READ_FINISHED` stays at 8 for
   every outcome rather than 9 for a failure: a Granite failure is a recovered problem (the pages keep their OCR text),
-  which `methodology/07-ldd.md` puts at 7 to 8; the runtime turned off is a decision and stays at 9 on
+  which the [logging rules](../architecture/LOGGING.md) put at 7 to 8; the runtime turned off is a decision and stays at 9 on
   `GRANITE_RUNTIME_CHECKED`.
 
 ### After reading 1 · 2026-12-15 · the product session's additions
@@ -1373,7 +1373,7 @@ worker's reasons, the fallback), part 5 (points 2, 3 and 4), parts 6 and 7, AC-4
    since there is no evidence either way. Elsewhere it is listed only when the cross-check disagrees. `unaligned` is
    logged on `GRANITE_PAGE_READ`.
 5. **Log reasons.** The worker's failure classes reach the log as `granite_reason=granite_worker_failed` plus
-   `class=<code>`, as `methodology/07-ldd.md` asks: `load_failed`, `input_invalid`, `no_logprobs`, `os_error` or
+   `class=<code>`, as the [logging rules](../architecture/LOGGING.md) require: `load_failed`, `input_invalid`, `no_logprobs`, `os_error` or
    `worker_<Class>`. A worker that reports a missing module (`ModuleNotFoundError` in the runtime) is
    `granite_runtime_unavailable` and turns Granite off.
 6. **A failure on one page.** The page is marked `invalid` and the worker goes on to the next page. Only missing

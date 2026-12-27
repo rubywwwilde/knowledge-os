@@ -10,7 +10,7 @@ updated: 2026-11-30
 
 ## Goal
 
-An agent connected to the app's own `/mcp` endpoint can ask where the pipeline stands with given files or contents, and read the finished note of a file's current version or of a given content. Both tools read through `PipelineView`, the same service the web app's routes use, and add no pipeline logic of their own. Their contract names files and contents, not the pipeline's storage, so the note's storage can later move (the owner's open question about where the finished note lives) without changing the tools. This is the MCP half of R-05 and the first slice of R-02's MCP parity ([T-006](../backlog/T-006-scope-mcp-parity.md)); the owner chose the screen and MCP as the readers of the status ([Q-044](../../OWNER.md)).
+An agent connected to the app's own `/mcp` endpoint can ask where the pipeline stands with given files or contents, and read the finished note of a file's current version or of a given content. Both tools read through `PipelineView`, the same service the web app's routes use, and add no pipeline logic of their own. Their contract names files and contents, not the pipeline's storage, so the note's storage can later move (the owner's open question about where the finished note lives) without changing the tools. This is the MCP half of R-05 and the first slice of R-02's MCP parity ([T-006](../backlog/T-006-scope-mcp-parity.md)); the owner chose the screen and MCP as the readers of the status ([Q-044](../../docs/archive/OWNER.md)).
 
 ## Acceptance criteria
 

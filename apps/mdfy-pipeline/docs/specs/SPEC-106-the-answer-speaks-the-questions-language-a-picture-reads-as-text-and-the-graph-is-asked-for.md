@@ -653,7 +653,7 @@ and `apps/mdfy-pipeline`, `pnpm check` and `pnpm test` at the root, `apps/web/e2
 ### AC-17 · The suites pass
 
 - **Verified by:** `uv run --locked pytest` in `apps/search` and `apps/mdfy-pipeline`; `pnpm check` and `pnpm test`; the
-  web's e2e `search.spec.ts`; `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`.
+  web's e2e `search.spec.ts`.
 - **Passes when:** all pass, SPEC-105's tests changed only where this specification changes them, with the new cases of AC-2
   to AC-13 and AC-16.
 - **Trace:** none.
@@ -1355,7 +1355,7 @@ as a question its only word that is not a name is the English «Owner». The ans
 ### AC-20 · The tests and checks pass, and only Amendment 5's scope changed
 
 - **Verified by:** `uv run --locked pytest` in `apps/search`; `pnpm check` and `pnpm test` at the root;
-  `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`; `git diff --stat` against `01d6b88`.
+  `git diff --stat` against `01d6b88`.
 - **Passes when:** all pass; the answer's side of `script_of`, `QUOTED`, `without_quotes`, `PROMPT_VERSION`,
   `CHECK_VERSION`, the prompt's text, the retry, `other_script`'s inputs, the log's fields and every request and answer shape
   of the child and the tools are unchanged; no dependency or lock file changed; only the code and the records of Amendment
@@ -1670,7 +1670,7 @@ owner's subscription and is reported apart at list price).
 ### AC-24 · The tests and checks pass, and only Amendment 6's scope changed
 
 - **Verified by:** `uv run --locked pytest` in `apps/search`; `pnpm check` and `pnpm test` at the root;
-  `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`; `git diff --stat` against `a0102a2`.
+  `git diff --stat` against `a0102a2`.
 - **Passes when:** all pass; the diff holds only the files of the scope below; no dependency or lock file changed.
 - **Trace:** `git diff --stat`.
 
@@ -2156,7 +2156,6 @@ list price.
 - **Verified by:**
   - `uv run --locked pytest` in `apps/search`;
   - `pnpm check` and `pnpm test` at the root;
-  - `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`;
   - `git diff --stat` against the `a7` commit that holds Amendment 6's build, and against `a0102a2`.
 - **Passes when:**
   - all pass, and no dependency or lock file changed;
@@ -2406,7 +2405,6 @@ On all three `a8` asks, X2 and M25 meet this, by the measurement's own reading.
 - **Verified by:**
   - `uv run --locked pytest` in `apps/search`;
   - `pnpm check` and `pnpm test` at the root;
-  - `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`;
   - `git diff --stat` against `b0f5a1a`, the WIP commit holding Amendment 7's build, and against `a0102a2` for the whole
     task.
 - **Passes when:**

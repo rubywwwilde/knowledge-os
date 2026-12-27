@@ -79,7 +79,7 @@ Keep the existing Python import path, `src/memory_os/`. The table describes the 
 | `door.py`, `door_http.py` | The first implements the server operations and worker lifecycle. The second listens on loopback and connects HTTP and MCP requests to those operations. |
 | Outside the package | Put tests and runnable scenarios at module level. Keep scripts for standalone tasks and reusable processing logic in the package. |
 
-**File size limit.** Each hand-maintained product code file, including tests, scenarios and scripts, may contain at most 1,000 physical lines, counting blank lines and comments. Vendored methodology tooling such as `methodology/gm.py` is outside this limit. When a file needs splitting, extract a responsibility a reader can name, such as schema migrations from `db.py`. Keep unrelated helpers with their callers instead of collecting them in a generic utilities module.
+**File size limit.** Each hand-maintained product code file, including tests, scenarios and scripts, may contain at most 1,000 physical lines, counting blank lines and comments. When a file needs splitting, extract a responsibility a reader can name, such as schema migrations from `db.py`. Keep unrelated helpers with their callers instead of collecting them in a generic utilities module.
 
 ## Operating and storage boundaries
 

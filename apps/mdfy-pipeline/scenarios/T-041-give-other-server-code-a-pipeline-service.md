@@ -19,7 +19,7 @@ Other server code reads the pipeline through the Effect service `PipelineView` (
 
 ## Repeat the run
 
-Suites: `pnpm check` and `CI=1 pnpm test` at the repository root (alone, so that no other browser run shares `apps/web/test-results`), `uv run --locked pytest -q -rs` and `python3 methodology/gm.py check .` in the module. AC-1 to AC-8 are the tests in `apps/server/src/PipelineView.test.ts` and `PipelineProcess.test.ts`. The live run takes about 50 minutes at a 60 s stub delay, since the module converts one version a minute.
+Suites: `pnpm check` and `CI=1 pnpm test` at the repository root (alone, so that no other browser run shares `apps/web/test-results`), `uv run --locked pytest -q -rs` in the module. AC-1 to AC-8 are the tests in `apps/server/src/PipelineView.test.ts` and `PipelineProcess.test.ts`. The live run takes about 50 minutes at a 60 s stub delay, since the module converts one version a minute.
 
 ## Observed on 2026-11-24
 

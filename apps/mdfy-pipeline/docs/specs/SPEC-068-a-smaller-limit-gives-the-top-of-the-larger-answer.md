@@ -362,7 +362,7 @@ The criterion rests on f5's recorded place: 15th of 29 in the fused order of eve
 
 ### AC-20 · The tests and checks pass, and only the scope changed
 
-- **Verified by:** `uv run --locked pytest` in `apps/search`; `pnpm check` and `pnpm test` at the root, with the load average recorded beside the result; `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`; `git diff --stat` against `0c5ce62`.
+- **Verified by:** `uv run --locked pytest` in `apps/search`; `pnpm check` and `pnpm test` at the root, with the load average recorded beside the result; `git diff --stat` against `0c5ce62`.
 - **Passes when:** all pass; AC-2 and AC-4's tests pass unchanged; AC-1 and AC-9's test in `test_rank_limit.py` changes only as "Acceptance criteria of Amendment 1" reads them (the candidate list from the answers at `units_per_note` 10, 20 documents at `units_per_note` 1) and passes; AC-3's tests are replaced by AC-12's; the work log names each changed assertion; `QUERY_ANSWERED` carries `rerank_notes` and `beyond_cap` and the server relays a line with both (its test); `apps/search/pyproject.toml`, `apps/search/uv.lock`, `pnpm-lock.yaml`, the request and answer shapes of the tools, the routes and the child are unchanged; only the files of "Scope of change of Amendment 1" changed.
 
 ### Scope of change of Amendment 1
@@ -543,7 +543,7 @@ question whose answer changed, the passages each side sent.
 ### AC-26 · The tests and checks pass, and only Amendment 2's scope changed
 
 - **Verified by:** `uv run --locked pytest` in `apps/search`; `pnpm check` and `pnpm test` at the root;
-  `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`; `git diff` of Amendment 2's change.
+  `git diff` of Amendment 2's change.
 - **Passes when:** all pass; `answer.py` only gains the `ANSWER_PASSAGES` call; `rank.py` only gains the `QUERY_UNITS` lines
   and the entry helper; `graph_compare.py` changes only in `shape_record`, `fill_from_answer`, where it reads the search body and
   `ANSWER_WRITTEN`'s `requests`, and the docstring's list of record fields; `QUERY_ANSWERED`, `ANSWER_WRITTEN`,
@@ -877,7 +877,7 @@ Amendment 1's and AC-1's and AC-9's test does not move; in general "the same doc
 ### AC-33 · The tests and checks pass, and only Amendment 3's scope changed
 
 - **Verified by:** `uv run --locked pytest` in `apps/search`; `pnpm check` and `pnpm test` at the root, with the load
-  average recorded beside the result; `python3 methodology/gm.py check .` in `apps/mdfy-pipeline`; `git diff --stat`
+  average recorded beside the result; `git diff --stat`
   against `c0d734e`.
 - **Passes when:** all pass; the tests this amendment names as unchanged pass unchanged; AC-12 (a)'s test changes only as
   read above, and the work log names each changed assertion; `record_rank_answers.py` and the two

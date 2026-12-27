@@ -2366,7 +2366,7 @@ below and the text further down differ, this paragraph wins and the lines it nam
       from the press until the answer says no run is in hand, and while `available` is false (with the reason in
       words). A `409 already_running` shows the run in hand, not an error. A failed request shows "Can't tell now"
       and is asked again after 10 s. Every code the page does not know is shown as itself, never dropped.
-    - **The log** (07-ldd; function `GraphRun`, through `pipelineTrace`; every event carries `operation_id`, the run's
+    - **The log** ([logging](../architecture/LOGGING.md), function `GraphRun`, through `pipelineTrace`; every event carries `operation_id`, the run's
       own, which the child's relayed lines carry too, so one run reads as one story):
 
       | Event | Imp. | Fields |

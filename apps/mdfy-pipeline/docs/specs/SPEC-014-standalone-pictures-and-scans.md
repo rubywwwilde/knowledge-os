@@ -9,7 +9,7 @@ updated: 2026-11-25
 
 ## What we build
 
-A photo, screenshot or scan (one picture, or a multi-page TIFF) becomes a note: the picture's dimensions and capture date, the page model's transcription of its text, the page model's description of what it shows, and evidence that points into those readings. Without a page role the note holds the local part alone. This is the first format of [Q-013](../../OWNER.md) built on the converter contract of [SPEC-013](SPEC-013-one-registration-per-format.md) and [DEC-013](../decisions/DEC-013-a-format-is-a-registration.md). The choices behind it are [DEC-014](../decisions/DEC-014-pictures-decoded-locally-and-read-by-the-page-model.md). HEIC is decoded with pillow-heif by the owner's answer to [Q-020](../../OWNER.md); the macOS decoder is the recorded fallback if a conflicting licence is ever named.
+A photo, screenshot or scan (one picture, or a multi-page TIFF) becomes a note: the picture's dimensions and capture date, the page model's transcription of its text, the page model's description of what it shows, and evidence that points into those readings. Without a page role the note holds the local part alone. This is the first format of [Q-013](../archive/OWNER.md) built on the converter contract of [SPEC-013](SPEC-013-one-registration-per-format.md) and [DEC-013](../decisions/DEC-013-a-format-is-a-registration.md). The choices behind it are [DEC-014](../decisions/DEC-014-pictures-decoded-locally-and-read-by-the-page-model.md). HEIC is decoded with pillow-heif by the owner's answer to [Q-020](../archive/OWNER.md); the macOS decoder is the recorded fallback if a conflicting licence is ever named.
 
 The code was read as of 2026-11-23: `model_roles.py` (`Role.ask`, `ModelRoles.from_env`, `page_reader`, `authorized_text_role`), `converters/pdf_text.py` (`_png`, `_visual_answer`, the loop in `extract_text`), `visual_evidence.py`, `provenance.py`, `notes.py`, `reader.py`, `routes.py`, `door_steps.py` (`convert`, `_page_header`, `_verified_body`, `describe`) and `scenarios/section_egress_audit.py` (`install`). Other lines were not checked. Library behaviour was measured on 2026-11-23 with Pillow 13.0.0, pillow-heif 1.8.1 and PyYAML 6.0.3, on invented bytes only; see DEC-014.
 
@@ -237,7 +237,7 @@ The sample is `tests/fixtures/trace_samples/image.txt`: one line per block, in t
 
 ### Amended after real files, 2026-11-23
 
-The first runs on owner-supplied files, used under his recorded consent ([Q-023](../../OWNER.md); files and notes outside version control), found two defects in the shared picture input.
+The first runs on owner-supplied files, used under his recorded consent ([Q-023](../archive/OWNER.md); files and notes outside version control), found two defects in the shared picture input.
 
 **R-1 · A labelled diagram lost its description.** On a real box-and-arrow diagram with many labels:
 - the transcription was accepted with every label and 15 claims;
@@ -275,7 +275,7 @@ On this side:
 
 ### Amended for picture kinds (Q-024), 2026-11-23
 
-The owner decided that each kind of picture gets its own form in the note ([Q-024](../../OWNER.md)); the choices are [DEC-018](../decisions/DEC-018-picture-kinds-as-checked-structure-rendered-by-code.md). On his real pictures (outside version control):
+The owner decided that each kind of picture gets its own form in the note ([Q-024](../archive/OWNER.md)); the choices are [DEC-018](../decisions/DEC-018-picture-kinds-as-checked-structure-rendered-by-code.md). On his real pictures (outside version control):
 - a box-and-arrow diagram got its connections right, but as long prose;
 - a labelled illustration with numbered callouts got a transcription that began with a grid of bare numbers, and a description that repeated the whole legend, so the legend appeared twice;
 - wordless drawings were well served by prose.
@@ -1286,7 +1286,7 @@ It must not change prompts, schemas, budgets, egress rules or the bytes of any r
 - **Resolved 2026-11-25, standalone OCR eligibility.** The owner authorized the standalone transcription route described above. The decision covers standalone pictures and scans.
 - [non-blocking] **For the owner, local recognition.** Apple Vision OCR (pyobjc) read 60 of 60 lines of an invented clean English page exactly, the same in two runs, in 0.5 s. The donor engine measured that it has no Kazakh and fails table and noisy scans (evidence about the donor only). Recommendation: not now. Add it later as one local reading route for PDF scans and pictures, when the customer's local mode is specified.
 - [non-blocking] **Cost.** Two requests per picture means a file reads at most 16 transcriptions and, for short files, their descriptions. Recommendation: accept for the first release; the per-conversion budget is SPEC-013's.
-- The owner's question on HEIC decoding was answered on 2026-11-23 ([Q-020](../../OWNER.md)): pillow-heif. It is removed from this list.
+- The owner's question on HEIC decoding was answered on 2026-11-23 ([Q-020](../archive/OWNER.md)): pillow-heif. It is removed from this list.
 - [non-blocking] **Wording.** In the reuse key under "Arguments", `unit` means the unit's number, as in `normalize_picture(…, unit=…)`, not the unit name that `read_visual` takes; the Implementer takes that reading.
 - Read 2026-11-23 by a Verifier (Opus), against the code of that day, with Pillow 13.0.0 and pillow-heif 1.8.1 measured on invented bytes in scratch. The reading raised 18 findings (9 blocking), and its confirmation found 1 more, which was blocking: reuse of identical pictures bypassed the decode bound. All 19 (10 blocking) were answered in the text and in DEC-014, and the answers were checked against the code and the measurements. The owner's answer to Q-020 closed the Architect's own blocking HEIC question. The confirmation left one label in AC-5 that the records check could not read; the Orchestrator corrected that label only (no change of meaning) and set the status to `ready` on 2026-11-23, as the Verifier stated it could be without another reading.
 - Amendment read 2026-11-23 by a Verifier (Opus): the section "Amended after real files", the lines it points from, AC-6, AC-13, AC-14 and DEC-014's amendment, read against `pdf_text._visual_answer` (`pdf_text.py:186-205`) and the built `visual_input.read_visual`. It was corrected by 3 findings (1 blocking): the repetition rule now counts every occurrence without overlap, giving 40%, 75% and 360/362 for AC-13's cases (a), (b) and (c) (checked by computation). `PAGE_MODEL_STARTED` carries `language`. The code goes to each `read(…, language=None)` call, so one session keeps one budget. The language forwarding depends on SPEC-013's provisional ruling and was not judged here. Status set to `ready`.

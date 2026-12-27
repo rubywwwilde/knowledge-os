@@ -20,4 +20,4 @@ Owner's words (translated): “I would choose `apps/mdfy-pipeline`.” On the or
 
 ## Consequences
 
-The module uses galaxica-m locally, under the rules of the host repository. The initial deliverable is the project baseline for review. The directory name is settled. The runtime contract keeps its existing identifier; a folder name alone does not change the wire protocol.
+The original local workflow has been retired. The [repository rules](../../../../AGENTS.md) still apply. The initial deliverable is the project baseline for review. The directory name is settled. The runtime contract keeps its existing identifier; a folder name alone does not change the wire protocol.

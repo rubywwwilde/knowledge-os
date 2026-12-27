@@ -1,4 +1,4 @@
-"""A missing value in a trace line is `-`, never the word `None` (methodology/07-ldd.md; seen as `provider=None` in
+"""A missing value in a trace line is `-`, never the word `None` (docs/architecture/LOGGING.md, seen as `provider=None` in
 HARNESS_MODEL_OUTCOME on the stand). The Door's trace is the one formatter of those lines."""
 import logging
 

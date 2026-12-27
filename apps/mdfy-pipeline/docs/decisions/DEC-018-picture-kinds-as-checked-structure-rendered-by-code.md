@@ -8,7 +8,7 @@ decided_by: owner
 
 ## Context
 
-The first runs on the owner's real pictures showed one prose description fitting some pictures badly. A box-and-arrow diagram's connections came out as long prose. A labelled illustration's legend appeared twice, after a grid of bare callout numbers. Wordless drawings were well served by prose. The owner chose a form for each kind of picture: [Q-024](../../OWNER.md), answer (translated) "Yes, hand it over." [SPEC-014](../specs/SPEC-014-standalone-pictures-and-scans.md), section "Amended for picture kinds", specifies it.
+The first runs on the owner's real pictures showed one prose description fitting some pictures badly. A box-and-arrow diagram's connections came out as long prose. A labelled illustration's legend appeared twice, after a grid of bare callout numbers. Wordless drawings were well served by prose. The owner chose a form for each kind of picture: [Q-024](../archive/OWNER.md), answer (translated) "Yes, hand it over." [SPEC-014](../specs/SPEC-014-standalone-pictures-and-scans.md), section "Amended for picture kinds", specifies it.
 
 ## Options
 

@@ -25,7 +25,7 @@ At the end of every run the driver checks that the host dropped no relayed servi
 
 ## Repeat the run
 
-Suites: `pnpm check` and `CI=1 pnpm test` at the repository root, `uv run --locked pytest -q` and `python3 methodology/gm.py check .` in the module. The existing drivers that SPEC-022 AC-11 names run unchanged except for the assertions of the filtering they had: `check_host_pipeline.py NEW --only versions`, `check_watched_text.py`, `check_text_host_versions.py`, `check_http_service.py`, `check_mixed_pdf_host.py`, `check_watched_speech.py NEW SOURCE interrupt`, `check_speech_formats.py` and `check_pipeline_view.mjs`.
+Suites: `pnpm check` and `CI=1 pnpm test` at the repository root, `uv run --locked pytest -q` in the module. The existing drivers that SPEC-022 AC-11 names run unchanged except for the assertions of the filtering they had: `check_host_pipeline.py NEW --only versions`, `check_watched_text.py`, `check_text_host_versions.py`, `check_http_service.py`, `check_mixed_pdf_host.py`, `check_watched_speech.py NEW SOURCE interrupt`, `check_speech_formats.py` and `check_pipeline_view.mjs`.
 
 ## Observed results (independent Verifier, commit 0d8a6e2, 2026-11-24)
 

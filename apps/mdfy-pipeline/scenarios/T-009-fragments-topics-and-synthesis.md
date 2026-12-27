@@ -35,7 +35,8 @@ fragment and computes the unmarked digest. It parses the Markdown with
 Markdown-it, checks every chapter row against its fragment anchors and verifies
 every native coordinate against the source. It compares the note and rendered
 body digests with the Host, Door, SQLite, publication events and result trace.
-Before live dispatch, the [transport observer](semantic_text_audit.py) checks the
+The historical transport observer `semantic_text_audit.py` was available in this directory at
+revision `eb873f8` and retired in `1ee59a0`. Before live dispatch, it checked the
 recipient, role, local metadata exclusion, complete ordered discovery text,
 synthesis fragment ranges, and the origin of compact evidence references. It
 writes aggregate counts, leaving the transport packet and credentials in memory.

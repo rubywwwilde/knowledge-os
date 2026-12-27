@@ -27,7 +27,7 @@ assignment may narrow it.
   owner's word (SPEC-081, amendment 11). A kept Harness diagnostics file is opened only on the owner's word for that
   named file, given in the conversation and recorded in the task (date, file, purpose) before it is read; what is read
   is copied into no record, repository or evidence
-  ([SPEC-081](docs/specs/SPEC-081-enrich-with-the-harness-and-check-the-note-against-the-source.md), amendment 12, part
+  ([SPEC-081](../specs/SPEC-081-enrich-with-the-harness-and-check-the-note-against-the-source.md), amendment 12, part
   5).
 - **Stop:** when authority for a step ends or is unclear, the affected work stops and the question comes here
   (`methodology/05-owner.md`).
@@ -35,7 +35,7 @@ assignment may narrow it.
 ## Q-001 · decision · closed · Adopt the project baseline for the first implementation
 
 - **Created:** 2026-11-20
-- **What is needed:** Review the [vision](docs/VISION.md), [target architecture](docs/architecture/DESIGN.md) and [roadmap](docs/ROADMAP.md) as one baseline for the module.
+- **What is needed:** Review the [vision](VISION.md), [target architecture](../architecture/DESIGN.md) and [roadmap](ROADMAP.md) as one baseline for the module.
 - **Options:** Adopt the draft and scope the first host-to-pipeline file conversion, or name the change to the boundary, contract or first outcome that should be made before implementation.
 - **Recommendation:** Start with a real caller submitting a fictional PDF, following its events, reading the Markdown and restarting the same file. Use the host-owned original throughout the first integration, as settled in DEC-002.
 - **Blocks:** The first implementation task.
@@ -58,46 +58,46 @@ assignment may narrow it.
 - **Recommendation:** Choose ordinary examples you would actually put into the watched folder, so the results can be judged against your use case.
 - **Blocks:** Only the corresponding private acceptance run. The specification, development and fictional acceptance can proceed.
 - **Owner's answer:** 2026-11-20, in conversation (translated): The answer is recorded outside the repository.
-- **Done after the answer:** Both privately authorized examples were processed and exported. The raw TXT was refused as invalid UTF-8 before any model request. Its one legacy-encoded copyright character was transcoded in a staging file outside the repository. Reverse conversion reproduced the original bytes. The exported TXT note identifies the staged UTF-8 version. See the [acceptance evidence](scenarios/T-008-watched-text-and-markdown.md).
+- **Done after the answer:** Both privately authorized examples were processed and exported. The raw TXT was refused as invalid UTF-8 before any model request. Its one legacy-encoded copyright character was transcoded in a staging file outside the repository. Reverse conversion reproduced the original bytes. The exported TXT note identifies the staged UTF-8 version. See the [acceptance evidence](../../scenarios/T-008-watched-text-and-markdown.md).
 
 ## Q-004 · decision · closed · Prioritize meaningful navigation and synthesis for text
 
 - **Created:** 2026-11-20
 - **What is needed:** Select the next outcome after the private TXT and Markdown runs.
 - **Owner's answer:** 2026-11-20, in conversation (translated): “Record this in the project documents and prepare the next slice specification under galaxica-m: fragments for chunking, thematic contents and a header that captures the meaning. Include different types of conversations and our transcript in acceptance.”
-- **Done after the answer:** Recorded the direction in the vision and the [roadmap](docs/ROADMAP.md). The [specification](docs/specs/SPEC-008-fragments-topics-and-synthesis.md) is checked on fictional conversations and on a real transcript outside version control. This decision commissions preparation of the slice. Source-specific model access for the transcript remains limited to its existing grant.
+- **Done after the answer:** Recorded the direction in the vision and the [roadmap](ROADMAP.md). The [specification](../specs/SPEC-008-fragments-topics-and-synthesis.md) is checked on fictional conversations and on a real transcript outside version control. This decision commissions preparation of the slice. Source-specific model access for the transcript remains limited to its existing grant.
 
 ## Q-005 · decision · closed · Commission a compact single-note conversation slice
 
 - **Created:** 2026-11-21
 - **What is needed:** Decide how readers and downstream consumers receive the conversation guide and source evidence.
 - **Owner's answer:** 2026-11-21, in conversation (translated): “Record this in the project documents and prepare the next slice specification under galaxica-m. The output is one compact Markdown without duplicate quotes. Include different types of conversations and our transcript with the same six questions in acceptance.”
-- **Done after the answer:** Recorded the single-file direction and commissioned [the compact text specification](docs/specs/SPEC-009-compact-source-linked-markdown.md). The earlier source and provider scope (recorded outside the repository) and its frozen evaluation remain applicable. Development and integration are separate from this planning request.
+- **Done after the answer:** Recorded the single-file direction and commissioned [the compact text specification](../specs/SPEC-009-compact-source-linked-markdown.md). The earlier source and provider scope (recorded outside the repository) and its frozen evaluation remain applicable. Development and integration are separate from this planning request.
 
 ## Q-006 · decision · closed · Specify speech from watched audio and video
 
 - **Created:** 2026-11-21
 - **What is needed:** Choose the next format slice and its end-to-end acceptance examples.
 - **Owner's answer:** 2026-11-21, in conversation (translated): “Prepare the next slice specification under galaxica-m: audio and the audio track of video from the Knowledge OS folder to compact Markdown with timecodes. Include a WhatsApp voice note, a long call and video in acceptance. Leave frames for later.” The owner requested log-driven validation and isolated responsibilities in manageable files.
-- **Done after the answer:** Commissioned the [watched speech specification](docs/specs/SPEC-010-watched-speech-to-timed-markdown.md). This is planning authorization. Implementation, private recording access and integration retain their respective gates.
+- **Done after the answer:** Commissioned the [watched speech specification](../specs/SPEC-010-watched-speech-to-timed-markdown.md). This is planning authorization. Implementation, private recording access and integration retain their respective gates.
 
 ## Q-007 · decision · closed · Develop and run the watched speech slice
 
 - **Decision needed:** Proceed with the reviewed speech route and run the watched examples.
 - **Owner's answer:** 2026-11-21, in conversation (translated): “Pass it to development. Run the whole route from the Knowledge OS folder on a WhatsApp voice message, a long call and a video. Show the resulting Markdown, check the timestamps, and use the logs to establish where processing resumed after the failure on the long call.” Consent for the recording is recorded outside the repository.
-- **Done after the answer:** Started implementation and private local acceptance under [T-011](tasks/active/T-011-watched-speech-to-timed-markdown.md). The meeting and video fixtures contain fictional speech. Integration remains a separate owner decision.
+- **Done after the answer:** Started implementation and private local acceptance under [T-011](../../tasks/active/T-011-watched-speech-to-timed-markdown.md). The meeting and video fixtures contain fictional speech. Integration remains a separate owner decision.
 
 ## Q-008 · decision · closed · Adopt the roadmap to complete file-to-Markdown delivery
 
 - **Created:** 2026-11-23
 - **What is needed:** Agree on the remaining work for high-quality Markdown and transfer continuation to Claude Code.
 - **Owner's answer:** 2026-11-23, in conversation (translated): “Yes, let's record this in the roadmap and hand the work over to Claude.”
-- **Done after the answer:** Recorded the [completion roadmap](docs/ROADMAP.md) and the [first task](tasks/active/T-012-improve-timed-note-reading.md). Improve speech guidance on fixed recognition output first. Coordinate version-specific result retrieval with the host maintainer in parallel. Select the exact format list before claiming first-release coverage. Use the note contract to establish downstream readiness.
+- **Done after the answer:** Recorded the [completion roadmap](ROADMAP.md) and the [first task](../../tasks/active/T-012-improve-timed-note-reading.md). Improve speech guidance on fixed recognition output first. Coordinate version-specific result retrieval with the host maintainer in parallel. Select the exact format list before claiming first-release coverage. Use the note contract to establish downstream readiness.
 
 ## Q-009 · decision · closed · Choose what a visible timecode says
 
 - **Created:** 2026-11-23
-- **What is needed:** In the new speech guide each entry shows one to three playback timecodes in place of dozens of `§N` links. Choose what the reader sees on each one. The [draft specification](docs/specs/SPEC-011-readable-timed-speech-guide.md) is written for the first option.
+- **What is needed:** In the new speech guide each entry shows one to three playback timecodes in place of dozens of `§N` links. Choose what the reader sees on each one. The [draft specification](../specs/SPEC-011-readable-timed-speech-guide.md) is written for the first option.
 - **Options:** (a) The playback range alone, such as `0:41:07–0:41:52`; the entry's own sentence says what is heard there. Code derives it from the evidence, any reader can recompute it, and no new model text is added. (b) The range and a fixed word chosen by code that says why this place is shown, such as the main passage, a later return, or where the deadline is named. Still no model text; one more rule for the reader to check. (c) The range and a short phrase written by the model. The most readable, and it adds text that needs its own evidence check and cannot be recomputed by a reader.
 - **Recommendation:** (a) from the Architect: it keeps the guide exact and small. If two or three timecodes on one entry prove hard to tell apart in the comparison, (b) adds the distinction without a model.
 - **Blocks:** The specification becoming ready, if the answer is (b) or (c): the rendering and the reader's check change.
@@ -117,13 +117,13 @@ assignment may narrow it.
 ## Q-011 · decision · closed · Pass the readable speech guide to development
 
 - **Created:** 2026-11-23
-- **What is needed:** Your word to build from the [reviewed specification](docs/specs/SPEC-011-readable-timed-speech-guide.md), and your view of the pass mark it proposes for the comparison on the private multi-speaker recording.
+- **What is needed:** Your word to build from the [reviewed specification](../specs/SPEC-011-readable-timed-speech-guide.md), and your view of the pass mark it proposes for the comparison on the private multi-speaker recording.
 - **Options:** (a) Build it as written, the guide first and the repeated description of a stored recording last; the invented recordings are accepted first, the private multi-speaker recording once Q-010 is answered. (b) Build only the guide now and leave the repeated description for later; the comparison on the private multi-speaker recording then waits with it. (c) Name what to change first.
 - **The proposed pass mark for the private multi-speaker recording:** four of the six questions are answered completely from the Brief and Contents alone. The other two ask who said or owns something; without speaker labels they may stay incomplete only in that. Each entry shows a median of at most two timecodes, and the note is smaller than today's.
 - **Recommendation:** (a). The repeated description is also what lets every recording already processed get the new guide without being recognized again.
 - **Blocks:** Development of T-012.
 - **Owner's answer:** 2026-11-23, in conversation, to the question "Pass the specification to development — yes, or changes first?" (translated): "Yes, pass it on."
-- **Done after the answer:** Development started under [T-012](tasks/active/T-012-improve-timed-note-reading.md) in the recommended order: the guide on invented recordings first, the repeated description of a stored recording last ([T-013](tasks/done/T-013-describe-a-stored-recording-again.md)). The owner named no change to the proposed pass mark for the private multi-speaker recording; the Orchestrator reads the answer as leaving it as proposed and will show the measured result against it. Integration and the commit remain the owner's separate word.
+- **Done after the answer:** Development started under [T-012](../../tasks/active/T-012-improve-timed-note-reading.md) in the recommended order: the guide on invented recordings first, the repeated description of a stored recording last ([T-013](../../tasks/done/T-013-describe-a-stored-recording-again.md)). The owner named no change to the proposed pass mark for the private multi-speaker recording; the Orchestrator reads the answer as leaving it as proposed and will show the measured result against it. Integration and the commit remain the owner's separate word.
 
 
 ## Q-012 · decision · closed · Decide how the guide treats an instruction spoken in a recording
@@ -134,7 +134,7 @@ assignment may narrow it.
 - **Recommendation:** (a) from the Architect: it leaves the Brief room for promises, proposals and open questions, and keeps "task" for work somebody actually owns.
 - **Blocks:** Nothing now. The acceptance of the meeting does not forbid these tasks today; the answer changes the instruction given to the model and one expectation of the acceptance.
 - **Owner's answer:** 2026-11-23, in conversation, to the question "Show an instruction spoken in a recording as an instruction, not as a task?" (translated): "Yes, as an instruction."
-- **Done after the answer:** Option (a) stands. The Architect writes it into the [speech guide specification](docs/specs/SPEC-011-readable-timed-speech-guide.md): a task is listed only for work someone accepts or that is assigned to a named person or role; an instruction spoken to others is described in the Brief and Contents. The instruction to the model and the meeting's expectation in the acceptance follow from that text.
+- **Done after the answer:** Option (a) stands. The Architect writes it into the [speech guide specification](../specs/SPEC-011-readable-timed-speech-guide.md): a task is listed only for work someone accepts or that is assigned to a named person or role; an instruction spoken to others is described in the Brief and Contents. The instruction to the model and the meeting's expectation in the acceptance follow from that text.
 
 ## Q-013 · decision · closed · Choose the order of the next input formats
 
@@ -144,12 +144,12 @@ assignment may narrow it.
 - **Recommendation:** (a): images and scans reuse the page reading already built for PDF; DOCX and PPTX reuse the text description path.
 - **Blocks:** The start of the format work.
 - **Owner's answer:** 2026-11-23, in conversation, to the question "Which formats first — images and scans plus DOCX and PPTX as the roadmap says, or another order?" (translated): "As in the roadmap: images and scans, then DOCX and PPTX."
-- **Done after the answer:** Recorded in the [roadmap](docs/ROADMAP.md) under the first-release formats. A read-only reconnaissance maps how a format is added today and which files every format touches; from it an Architect writes the contract a format converter must meet, so that each format is built in its own working copy. The start waits for the commit of the current work, which is the owner's separate word. Visual evidence from video, and whether CSV, HTML, calendar and chat exports are needed, stay undecided.
+- **Done after the answer:** Recorded in the [roadmap](ROADMAP.md) under the first-release formats. A read-only reconnaissance maps how a format is added today and which files every format touches; from it an Architect writes the contract a format converter must meet, so that each format is built in its own working copy. The start waits for the commit of the current work, which is the owner's separate word. Visual evidence from video, and whether CSV, HTML, calendar and chat exports are needed, stay undecided.
 
 ## Q-014 · decision · closed · Ask the host maintainer for one table of formats in the server
 
 - **Created:** 2026-11-23
-- **What is needed:** Today every new format edits five pipeline files of the server by hand: the folder watcher, the queue, the client, the result check and the log filter. The reviewed [converter contract](docs/specs/SPEC-013-one-registration-per-format.md) proposes to change those five files once so that each reads one table of formats; a later format then adds its own file and one line in that table and no longer edits the maintainer's files. The log filter keeps dropping unknown fields. Those files are the host maintainer's code, so the change needs his agreement. Please relay the question or say how you want it put to him.
+- **What is needed:** Today every new format edits five pipeline files of the server by hand: the folder watcher, the queue, the client, the result check and the log filter. The reviewed [converter contract](../specs/SPEC-013-one-registration-per-format.md) proposes to change those five files once so that each reads one table of formats; a later format then adds its own file and one line in that table and no longer edits the maintainer's files. The log filter keeps dropping unknown fields. Those files are the host maintainer's code, so the change needs his agreement. Please relay the question or say how you want it put to him.
 - **Options:** (a) He agrees: the table is built as the last slice of the contract, after the module side. (b) He declines or wants it later: that slice is dropped, and each format edits his five files under his review; formats still build side by side on the module side, and their host edits are known merge points.
 - **Recommendation:** (a) from the Architect: it is what lets formats be built at the same time without touching the same lines of the server.
 - **Blocks:** Only the last slice of the contract. The first four slices change nothing in the server and can start once the current work is committed.
@@ -159,22 +159,22 @@ assignment may narrow it.
 ## Q-015 · decision · closed · Measure today's enrichment on kinds of content not yet measured
 
 - **Created:** 2026-11-23
-- **What is needed:** The study of how enrichment should adapt to content ([T-016](tasks/active/T-016-decide-how-enrichment-adapts-to-content.md)) ends with a recommendation to measure before building: run today's flow, unchanged, on about eighteen invented materials of kinds never measured — a contract, a specification, a report with figures, fiction, a reference manual, a chat, an email thread, a to-do list, a daily note and others — plus one book-length text, with questions and expected items fixed before any run. About 450 to 550 model requests on invented material, by estimate.
+- **What is needed:** The study of how enrichment should adapt to content ([T-016](../../tasks/active/T-016-decide-how-enrichment-adapts-to-content.md)) ends with a recommendation to measure before building: run today's flow, unchanged, on about eighteen invented materials of kinds never measured — a contract, a specification, a report with figures, fiction, a reference manual, a chat, an email thread, a to-do list, a daily note and others — plus one book-length text, with questions and expected items fixed before any run. About 450 to 550 model requests on invented material, by estimate.
 - **Options:** (a) Run the measurement now. (b) Read the study first.
 - **Recommendation:** (a): it changes no code and tells which gaps are real before anything is built.
 - **Blocks:** The choice of what to build for enrichment.
 - **Owner's answer:** 2026-11-23, in conversation, to the question "Start the measurement of today's flow on 18 invented materials?" (translated): "Yes, start it."
-- **Done after the answer:** Started as [T-020](tasks/active/T-020-measure-enrichment-across-kinds-of-content.md). The four principles the study proposes (faithfulness as a gate, one header skeleton for all sources, adaptation kept apart from formats, no router yet) were not put to the owner as a decision and are not decided by this answer.
+- **Done after the answer:** Started as [T-020](../../tasks/active/T-020-measure-enrichment-across-kinds-of-content.md). The four principles the study proposes (faithfulness as a gate, one header skeleton for all sources, adaptation kept apart from formats, no router yet) were not put to the owner as a decision and are not decided by this answer.
 
 ## Q-017 · decision · closed · Choose which kinds of facts the header learns to keep first
 
 - **Created:** 2026-11-23
-- **What is needed:** The measurement of today's enrichment ([T-020](tasks/active/T-020-measure-enrichment-across-kinds-of-content.md)) on 18 invented kinds of content: 2 pass as the protocol is written (a stand-up, a commercial proposal), 4 under the alternative reading (plus a to-do list and an email thread); 15 were needed for "the general flow is enough". Three controls and four very short inputs pass. Most failures are facts the header has no place for. Four kinds of fact are each missed on two to five different kinds of content: an event with its date ("the supplier corrected the invoice on 12 March"), a quantity ("EUR 14,200", "500 requests per minute"), the force of a requirement ("must", "should", "may") and a navigation target with its value ("the default timeout is 30 s, in section 4"). The protocol's rule for adding a fact type has two readings: counted per kind of content, no type qualifies; counted across kinds, these four qualify.
+- **What is needed:** The measurement of today's enrichment ([T-020](../../tasks/active/T-020-measure-enrichment-across-kinds-of-content.md)) on 18 invented kinds of content: 2 pass as the protocol is written (a stand-up, a commercial proposal), 4 under the alternative reading (plus a to-do list and an email thread); 15 were needed for "the general flow is enough". Three controls and four very short inputs pass. Most failures are facts the header has no place for. Four kinds of fact are each missed on two to five different kinds of content: an event with its date ("the supplier corrected the invoice on 12 March"), a quantity ("EUR 14,200", "500 requests per minute"), the force of a requirement ("must", "should", "may") and a navigation target with its value ("the default timeout is 30 s, in section 4"). The protocol's rule for adding a fact type has two readings: counted per kind of content, no type qualifies; counted across kinds, these four qualify.
 - **Options:** (a) Teach the general header these four kinds of fact in one change for all content, then repeat the same measurement on the same materials. (b) Add nothing yet; first fix the other causes the measurement found (which Brief rows are emphasised, instruction wording, cookie and site text taken as content). (c) As (a), plus the other gaps seen on one kind each: document identity (title, author, date, period), parties and defined terms of a contract, steps of a procedure.
 - **Recommendation:** (a), from the Orchestrator: the four are general kinds of fact, not genres, so one change of the shared header serves every kind of content, which is the one-mechanism rule; the repeat measurement costs about 540 requests and shows whether the change helps without lowering what passes now. (c) widens the change before the first four are proven.
 - **Blocks:** The specification of the next change to enrichment.
 - **Owner's answer:** 2026-11-23, in conversation, to the question "What should the header learn first?" with the choices (a) four kinds of fact, (b) other causes first, (c) four kinds plus document identity, parties, terms and steps (translated): "Four kinds of fact."
-- **Done after the answer:** Opened [T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md): one change of the shared header for all content — an event with its date, a quantity, the force of a requirement, a navigation target with its value — specified by an Architect, then built, then the same measurement repeated on the same materials. Options (b) and (c) are not chosen; their gaps stay recorded in T-020's report.
+- **Done after the answer:** Opened [T-026](../../tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md): one change of the shared header for all content — an event with its date, a quantity, the force of a requirement, a navigation target with its value — specified by an Architect, then built, then the same measurement repeated on the same materials. Options (b) and (c) are not chosen; their gaps stay recorded in T-020's report.
 
 ## Q-018 · decision · closed · Keep "an event with its date" or take the document's identity instead
 
@@ -182,24 +182,24 @@ assignment may narrow it.
 - **What is needed:** The choice in Q-017 rested on the Orchestrator's statement that events with their dates were lost on five kinds of content. A Verifier read every item the measurement had labelled "event" against its gold card: none of the 7 items (34 run-item pairs) is a dated event. Three ask for the document's identity or scope (a book's title and author; a diary's period and number of entries), one for the sides of an email thread, one for who asks and who answers, one for a contract's parties and the date it was made, one for a greeting. The label was wrong in the measurement's scoring and was not caught by the figure checks, which checked counts, not labels. Real dated events do appear in the materials (a council vote on 18 March, a meeting at 15:00, a contract's longstop date), but they were not what failed. Requirements, quantities and navigation targets are unaffected.
 - **Options:** (a) Keep the four kinds as chosen; events are judged on the few dated events the materials hold. (b) Replace "event with its date" by the document's identity: title, author, date or period, and the sides or parties. (c) Five kinds: the four chosen plus the document's identity.
 - **Recommendation:** (c), from the Orchestrator: identity is the gap the measurement actually shows on five kinds of content, and it is one general kind of fact, not a genre; dated events stay because they are real and cheap to keep once the mechanism exists. (b) if the header should stay smaller.
-- **Blocks:** The scope of the header change ([T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md)); its specification is being corrected meanwhile on points that do not depend on this answer.
+- **Blocks:** The scope of the header change ([T-026](../../tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md)); its specification is being corrected meanwhile on points that do not depend on this answer.
 - **Owner's answer:** 2026-11-23, in conversation, to the question "What should the header keep instead of 'an event with its date'?" with the choices (a) the four kinds as chosen, (b) replace events by the document's identity, (c) five kinds: the four plus the document's identity (translated): "Five kinds of fact."
-- **Done after the answer:** [T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md) now covers five kinds of fact: an event with its date, a quantity, the force of a requirement, a navigation target with its value, and the document's identity (title, author, date or period, sides or parties). Its Architect specifies the identity kind in SPEC-020.
+- **Done after the answer:** [T-026](../../tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md) now covers five kinds of fact: an event with its date, a quantity, the force of a requirement, a navigation target with its value, and the document's identity (title, author, date or period, sides or parties). Its Architect specifies the identity kind in SPEC-020.
 
 ## Q-019 · decision · closed · Let the header facts change the host's reader of speech notes
 
 - **Created:** 2026-11-23
-- **What is needed:** The header change the owner chose ([Q-017](#q-017--decision--closed--choose-which-kinds-of-facts-the-header-learns-to-keep-first), [Q-018](#q-018--decision--closed--keep-an-event-with-its-date-or-take-the-documents-identity-instead); [SPEC-020](docs/specs/SPEC-020-the-header-keeps-five-kinds-of-fact.md)) shows the facts in recordings too, as a new version of the speech guide (3). The Knowledge OS server checks every speech note it receives against the versions it knows (1 and 2), so it must learn version 3 — a change in the server's speech reader and its tests, the same kind of change the speech guide version 2 made earlier today. The server is the host maintainer's code.
+- **What is needed:** The header change the owner chose ([Q-017](#q-017--decision--closed--choose-which-kinds-of-facts-the-header-learns-to-keep-first), [Q-018](#q-018--decision--closed--keep-an-event-with-its-date-or-take-the-documents-identity-instead); [SPEC-020](../specs/SPEC-020-the-header-keeps-five-kinds-of-fact.md)) shows the facts in recordings too, as a new version of the speech guide (3). The Knowledge OS server checks every speech note it receives against the versions it knows (1 and 2), so it must learn version 3 — a change in the server's speech reader and its tests, the same kind of change the speech guide version 2 made earlier today. The server is the host maintainer's code.
 - **Options:** (a) Change the server's speech reader as for version 2; recordings get the facts with text and PDF. (b) Leave the server as it is for now; text and PDF get the facts, recordings later, after the host maintainer agrees.
 - **Recommendation:** (a), from the Architect and the Orchestrator: it is the same files and tests as the version-2 change, and recordings are where requirements lose their force today.
-- **Blocks:** Only the speech part of [T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md); the module side and text and PDF are built meanwhile.
+- **Blocks:** Only the speech part of [T-026](../../tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md); the module side and text and PDF are built meanwhile.
 - **Owner's answer:** 2026-11-23, in conversation, to the question "Change the server's check of speech notes so recordings get the facts too?" with the choices (a) yes, change it, (b) later, text and PDF first (translated): "Yes, change it."
-- **Done after the answer:** The host's speech reader learns speech guide version 3 with fact rows as part of [T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md), in the same files and tests as the version-2 change.
+- **Done after the answer:** The host's speech reader learns speech guide version 3 with fact rows as part of [T-026](../../tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md), in the same files and tests as the version-2 change.
 
 ## Q-020 · decision · closed · Choose how HEIC photos are decoded
 
 - **Created:** 2026-11-23
-- **What is needed:** The [images specification](docs/specs/SPEC-014-standalone-pictures-and-scans.md) decodes pictures with Pillow. HEIC photos need pillow-heif, whose binary wheels are GPLv2 because they bundle the x265 codec; Knowledge OS names no licence yet.
+- **What is needed:** The [images specification](../specs/SPEC-014-standalone-pictures-and-scans.md) decodes pictures with Pillow. HEIC photos need pillow-heif, whose binary wheels are GPLv2 because they bundle the x265 codec; Knowledge OS names no licence yet.
 - **Options:** (a) pillow-heif. (b) The decoder built into macOS through pyobjc, MIT-compatible, about 30 more lines, macOS only. (c) No HEIC for now, with a stable refusal.
 - **Recommendation:** (a), unless Knowledge OS is to be distributed on terms that conflict with GPLv2; then (b).
 - **Blocks:** Only the HEIC decoder of the images format.
@@ -209,7 +209,7 @@ assignment may narrow it.
 ## Q-021 · decision · closed · Send speaker notes and hidden slides to the text model
 
 - **Created:** 2026-11-23
-- **What is needed:** The [PPTX specification](docs/specs/SPEC-016-read-pptx-slides-from-their-xml.md) keeps speaker notes and hidden slides in the note. Whether they also go to the text model for the Brief, Contents and keywords.
+- **What is needed:** The [PPTX specification](../specs/SPEC-016-read-pptx-slides-from-their-xml.md) keeps speaker notes and hidden slides in the note. Whether they also go to the text model for the Brief, Contents and keywords.
 - **Options:** (a) Yes, together with the slide text. (b) Only visible slide text goes to the model; notes and hidden slides stay in the note only.
 - **Recommendation:** (a): speaker notes often carry the meaning of a slide.
 - **Blocks:** The eligibility rule of the PPTX note.
@@ -219,7 +219,7 @@ assignment may narrow it.
 ## Q-022 · decision · closed · Leave Word comments, headers, footers and author names out of the note
 
 - **Created:** 2026-11-23
-- **What is needed:** The [DOCX specification](docs/specs/SPEC-015-docx-to-source-linked-markdown.md) proposes that reviewers' comments, headers and footers are not in the body and are only counted in the header, that author and last-editor names are never stored, and that tracked changes are shown as accepted text.
+- **What is needed:** The [DOCX specification](../specs/SPEC-015-docx-to-source-linked-markdown.md) proposes that reviewers' comments, headers and footers are not in the body and are only counted in the header, that author and last-editor names are never stored, and that tracked changes are shown as accepted text.
 - **Options:** (a) As proposed. (b) Also keep comments, as a separate block.
 - **Recommendation:** (a): the note holds the document's own text and no personal data from file properties.
 - **Blocks:** The DOCX body rules.
@@ -269,7 +269,7 @@ assignment may narrow it.
 ## Q-026 · decision · closed · Show large spreadsheet sheets and read Windows-1251 CSV
 
 - **Created:** 2026-11-23
-- **What is needed:** Two choices from the [spreadsheet specification](docs/specs/SPEC-019-read-xlsx-and-csv-into-addressed-sheet-tables.md). (1) How a large sheet appears (a sheet stays whole while it is at most about 250,000 bytes, about 1,600 rows of 10 columns): (A) always the whole table — description fails from about 50,000 rows and no note at about 100,000; (B) a summary only (shape, column profile, rows 1–50 and the last 5), about 10 KB; (C) the summary followed by every row, kept in the note but not sent to the text model, up to 12 MiB — nothing lost until about 80,000 rows. (2) CSV saved by Russian-locale Excel in Windows-1251: refuse, or read it as Windows-1251.
+- **What is needed:** Two choices from the [spreadsheet specification](../specs/SPEC-019-read-xlsx-and-csv-into-addressed-sheet-tables.md). (1) How a large sheet appears (a sheet stays whole while it is at most about 250,000 bytes, about 1,600 rows of 10 columns): (A) always the whole table — description fails from about 50,000 rows and no note at about 100,000; (B) a summary only (shape, column profile, rows 1–50 and the last 5), about 10 KB; (C) the summary followed by every row, kept in the note but not sent to the text model, up to 12 MiB — nothing lost until about 80,000 rows. (2) CSV saved by Russian-locale Excel in Windows-1251: refuse, or read it as Windows-1251.
 - **Options:** as above; for (2): read as Windows-1251 when the file is neither valid UTF-8 nor has a byte-order mark, as an instance setting on by default and marked in the note header; or refuse with a stable reason.
 - **Recommendation:** (C) and reading Windows-1251.
 - **Blocks:** The large-sheet rule of the specification.
@@ -279,7 +279,7 @@ assignment may narrow it.
 ## Q-027 · decision · closed · Show spreadsheet numbers as Excel displays them
 
 - **Created:** 2026-11-23
-- **What is needed:** On an example workbook a cell formatted `0.0%` showed `68.8188223748111%` in the note, because the [spreadsheet specification](docs/specs/SPEC-019-read-xlsx-and-csv-into-addressed-sheet-tables.md) writes the exact stored value (15 significant digits) rather than what Excel displays (`68.8%`).
+- **What is needed:** On an example workbook a cell formatted `0.0%` showed `68.8188223748111%` in the note, because the [spreadsheet specification](../specs/SPEC-019-read-xlsx-and-csv-into-addressed-sheet-tables.md) writes the exact stored value (15 significant digits) rather than what Excel displays (`68.8%`).
 - **Options:** (a) Show the value as the cell's number format displays it. (b) Keep the full stored precision.
 - **Recommendation:** (a) for readability.
 - **Blocks:** The value rule of the spreadsheet format.
@@ -289,7 +289,7 @@ assignment may narrow it.
 ## Q-028 · decision · closed · Commit the module's work now, with the header facts still in acceptance
 
 - **Created:** 2026-11-24
-- **What is needed:** The owner's word to commit was given. The header-facts code ([T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md)) is interleaved with accepted tasks (language hint, long-paragraph cuts, retry of a rejected answer) and cannot be committed apart from them.
+- **What is needed:** The owner's word to commit was given. The header-facts code ([T-026](../../tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md)) is interleaved with accepted tasks (language hint, long-paragraph cuts, retry of a rejected answer) and cannot be committed apart from them.
 - **Options:** (a) Commit everything now, the header facts marked as in acceptance. (b) Commit after T-026 is accepted. (c) Commit now without pushing.
 - **Owner's answer:** 2026-11-24, in conversation (translated): "Everything now."
 - **Done after the answer:** Committed on `main`, rebased onto the shared remote. Their push is the subject of [Q-029](#q-029--decision--closed--review-and-check-before-the-push).
@@ -308,7 +308,7 @@ assignment may narrow it.
 - **What is needed:** The reviews found that new files wait for conversions before they appear, that a version can be lost when the worker exits, waits too long or the host restarts, that one unexpected error stops the worker for good, and that the note is shown nowhere to a person (roadmap R-05).
 - **Options:** (a) Fix everything that breaks before the push; the note's delivery, retries of provider errors and the host adapter's rewrite in Effect's style follow as separate tasks. (b) Only records and small items before the push. (c) Everything, including the note's delivery.
 - **Owner's answer:** 2026-11-24, in conversation (translated): "Everything that breaks."
-- **Done after the answer:** [T-032](tasks/done/T-032-the-hand-off-loses-no-file-and-never-blocks-the-folder.md) with [SPEC-021](docs/specs/SPEC-021-the-hand-off-loses-no-version-and-never-blocks-the-folder.md); the records were rewritten to the general version the repository rule requires.
+- **Done after the answer:** [T-032](../../tasks/done/T-032-the-hand-off-loses-no-file-and-never-blocks-the-folder.md) with [SPEC-021](../specs/SPEC-021-the-hand-off-loses-no-version-and-never-blocks-the-folder.md); the records were rewritten to the general version the repository rule requires.
 
 ## Q-031 · decision · closed · One narrow round on the header facts, then acceptance
 
@@ -329,7 +329,7 @@ assignment may narrow it.
 ## Q-033 · decision · closed · Take web pages, calendars and Telegram exports now?
 
 - **Created:** 2026-11-24
-- **What is needed:** The roadmap's release formats (R-06) leave open whether CSV, HTML, calendar and Telegram exports are required. CSV is built with the spreadsheets ([T-025](tasks/active/T-025-convert-spreadsheets.md)); nobody builds web pages, calendars or Telegram exports. The format work was waiting for the shared code to be published and could start them meanwhile.
+- **What is needed:** The roadmap's release formats (R-06) leave open whether CSV, HTML, calendar and Telegram exports are required. CSV is built with the spreadsheets ([T-025](../../tasks/active/T-025-convert-spreadsheets.md)); nobody builds web pages, calendars or Telegram exports. The format work was waiting for the shared code to be published and could start them meanwhile.
 - **Options:** (a) Start them now, beside the other formats. (b) Put them off.
 - **Owner's answer:** 2026-11-24, in conversation: «Веб-страницы, календари и Telegram я бы, честно говоря, пока отложил, потому что это довольно нечастый кейс по сравнению с просто текстом, маркдаунами готовыми и прочим, что мы уже обработали.» (Translated: put web pages, calendars and Telegram off for now; they are rare next to plain text, ready Markdown and what is already handled.)
 - **Done after the answer:** Not started. R-06's open question is answered for HTML, calendar and Telegram exports: not now; CSV stays in the spreadsheet task. The roadmap line is updated by its writer.
@@ -390,7 +390,7 @@ assignment may narrow it.
 ## Q-040 · decision · closed · When to build the pipeline's contract for a status screen
 
 - **Created:** 2026-11-24
-- **What is needed:** The owner's direction (2026-11-24) is to provide the app's developer the pipeline's contracts, so a screen can show a folder's files, their stages, what is done and what waits. That needs [T-040](tasks/done/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md) and [T-041](tasks/done/T-041-give-other-server-code-a-pipeline-service.md).
+- **What is needed:** The owner's direction (2026-11-24) is to provide the app's developer the pipeline's contracts, so a screen can show a folder's files, their stages, what is done and what waits. That needs [T-040](../../tasks/done/T-040-show-every-file-and-stage-of-the-pipeline-to-a-status-screen.md) and [T-041](../../tasks/done/T-041-give-other-server-code-a-pipeline-service.md).
 - **Options:** (a) Right after the push of the current work (header facts and hand-off fixes); the formats continue in parallel; MCP (T-006) next. (b) Specification now, code after the push. (c) After the formats are connected to the folder.
 - **Owner's answer:** 2026-11-24, in conversation (translated): "Right after the push."
 - **Done after the answer:** T-040 and T-041 start after the push.
@@ -398,7 +398,7 @@ assignment may narrow it.
 ## Q-041 · decision · closed · Push without waiting for the header facts' acceptance
 
 - **Created:** 2026-11-24
-- **What is needed:** The formats' contract slices and the status-screen contract ([Q-040](#q-040--decision--closed--when-to-build-the-pipelines-contract-for-a-status-screen)) start from the pushed tree; the header facts ([T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md)) are in their last run.
+- **What is needed:** The formats' contract slices and the status-screen contract ([Q-040](#q-040--decision--closed--when-to-build-the-pipelines-contract-for-a-status-screen)) start from the pushed tree; the header facts ([T-026](../../tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md)) are in their last run.
 - **Options:** (a) Push now: the hand-off fixes and the header facts as built, marked as in acceptance, after the two reviewers re-read the change. (b) Push after the header facts are accepted.
 - **Owner's answer:** 2026-11-24, first given ("Yes, push"), then confirmed in conversation to the question with the order "include T-032 and the current header facts marked in acceptance → re-review by two models → push" (translated): "Yes, that way."
 - **Done after the answer:** The unpushed work is committed as one change, re-reviewed and pushed; the header facts' acceptance follows in a later commit.
@@ -417,15 +417,15 @@ assignment may narrow it.
 - **What is needed:** After the narrow round ([Q-031](#q-031--decision--closed--one-narrow-round-on-the-header-facts-then-acceptance)) the fourth run was scored, re-scored and its figures re-derived by a separate checker. Met: requirements keep their force (text and speech 5 of 5), events keep their dates (5 of 5), the parties of a contract in text (5 of 5); no unstated trend or comparison remains; 259 of 271 run-1 fact rows are supported by their quotes. Not met, as known limits: some values (API defaults at 4 of 5 runs for 1 lookup of 5, M15's tables, the PDF contract's limits), parties in the PDF and the e-mail thread (1–2 of 5), a reading position (2 of 5), a story's spoken promise shown as an action (5 of 5), four questions below the first measurement, one model refusal in 111 descriptions.
 - **Options:** (a) Accept with these limits recorded; improvements later as a separate task. (b) One more round.
 - **Owner's answer:** 2026-11-24, in conversation (translated): "Accept with the limits."
-- **Done after the answer:** [T-026](tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md) is closed with the limits and their figures in its Evidence and in SPEC-020's "Known limits for the owner's acceptance".
+- **Done after the answer:** [T-026](../../tasks/done/T-026-the-header-keeps-events-quantities-requirements-and-targets.md) is closed with the limits and their figures in its Evidence and in SPEC-020's "Known limits for the owner's acceptance".
 
 ## Q-044 · decision · closed · Who reads the status "over an API"
 
 - **Created:** 2026-11-24
-- **What is needed:** The owner wants the pipeline's status and errors shown and given "over an API". Today two server routes serve the Knowledge OS screen (local only), and MCP tools for agents are planned ([T-006](tasks/backlog/T-006-scope-mcp-parity.md)); an HTTP API for another program would need network access and authentication.
+- **What is needed:** The owner wants the pipeline's status and errors shown and given "over an API". Today two server routes serve the Knowledge OS screen (local only), and MCP tools for agents are planned ([T-006](../../tasks/backlog/T-006-scope-mcp-parity.md)); an HTTP API for another program would need network access and authentication.
 - **Options:** (a) The screen through its routes plus MCP for agents; no third API. (b) A separate HTTP API for another program. (c) All three.
 - **Owner's answer:** 2026-11-24, in conversation (translated): "Screen plus MCP."
-- **Done after the answer:** [SPEC-031](docs/specs/SPEC-031-a-status-screen-sees-every-item-queue-and-log.md) adds no new HTTP API; MCP follows as T-006.
+- **Done after the answer:** [SPEC-031](../specs/SPEC-031-a-status-screen-sees-every-item-queue-and-log.md) adds no new HTTP API; MCP follows as T-006.
 
 ## Q-060 · decision · closed · Commit the app side of the visible run
 
@@ -451,7 +451,7 @@ assignment may narrow it.
 - **What is needed:** Files added with the app's "Upload file" button are in no watched folder, so the pipeline never sees them and the app shows them as not supported.
 - **Options:** (a) Hand uploaded files of a kind the pipeline reads to it, with the same stages and note, picked up again after a restart. (b) Keep processing to watched folders only.
 - **Owner's answer:** 2026-11-24, to the question "Make files uploaded with the button processed too?" (translated): "Yes, process them." The answer was given in the product-level conversation and relayed here.
-- **Done after the answer:** The pipeline side is [T-047](tasks/active/T-047-hand-uploaded-files-to-the-pipeline.md); the app's upload path and labels are the app's own task.
+- **Done after the answer:** The pipeline side is [T-047](../../tasks/active/T-047-hand-uploaded-files-to-the-pipeline.md); the app's upload path and labels are the app's own task.
 
 ## Q-046 · decision · closed · Build uploads before the format converters' hand-off rule
 
@@ -488,12 +488,12 @@ assignment may narrow it.
   (b) Read files beside the page: needs rules for which files may be opened (inside the watched folder, kinds, size)
   and their checks.
 - **Recommendation:** (a) now; (b) as its own decision when saved web pages matter.
-- **Blocks:** [T-125](tasks/done/T-125-a-picture-beside-an-html-page-is-read-or-said.md).
+- **Blocks:** [T-125](../../tasks/done/T-125-a-picture-beside-an-html-page-is-read-or-said.md).
 - **Owner's answer:** 2026-12-14, to a structured question asked by the product session: "Not yet, say it clearly."
   Scope: the service keeps opening only the file it is given, names the reason, and counts unread pictures in the
   status and the web app. Source: the product session's decision record of the four parallel lines.
-- **Done after the answer:** [SPEC-110](docs/specs/SPEC-110-a-picture-beside-a-local-html-page-is-named-and-counted.md)
-  and [SPEC-111](docs/specs/SPEC-111-the-web-app-says-when-a-pictures-text-was-left-out-and-when-the-key-was-refused.md)
+- **Done after the answer:** [SPEC-110](../specs/SPEC-110-a-picture-beside-a-local-html-page-is-named-and-counted.md)
+  and [SPEC-111](../specs/SPEC-111-the-web-app-says-when-a-pictures-text-was-left-out-and-when-the-key-was-refused.md)
   written and read; built in T-125 and T-126.
 
 ## Q-065 · decision · closed · The graph in the answer: its spend cap, its default and its breadth
@@ -537,7 +537,7 @@ assignment may narrow it.
   watch can't tell a deletion from a move out of the folder or a folder restored from a backup, so a moved file would
   lose its copies.
 - **Recommendation:** (a).
-- **Blocks:** [T-130](tasks/active/T-130-forget-a-file.md).
+- **Blocks:** [T-130](../../tasks/active/T-130-forget-a-file.md).
 - **Owner's answer:** 2026-12-15, to a structured question asked by the product session: "Add 'Forget file'." Scope as
   relayed: "gone" stays history; "Forget file" is explicit, irreversible, confirmed, and erases the blob, the note, the
   passages, the vectors, the words and the graph's facts and drafts that no one else holds, then cleans the stores. The
@@ -560,9 +560,9 @@ assignment may narrow it.
 - **Options:** for the graph's objects: move them to the trash with existing operations, without a new sync event, or
   leave them. For the confirmation: build it now and name the limit on the request page, or wait for sign-in.
 - **Recommendation:** move them to the trash; build the confirmation now and name the limit.
-- **Blocks:** [T-138](tasks/backlog/T-138-a-person-forgets-a-file-in-the-web-app-and-answers-an-agents-request.md),
+- **Blocks:** [T-138](../../tasks/backlog/T-138-a-person-forgets-a-file-in-the-web-app-and-answers-an-agents-request.md),
   the person's way in (the web action and the agent's request), for the confirmation; the trash step is a task of its
-  own, [T-139](tasks/backlog/T-139-the-graphs-lake-objects-of-a-forgotten-content-go-to-the-trash.md).
+  own, [T-139](../../tasks/backlog/T-139-the-graphs-lake-objects-of-a-forgotten-content-go-to-the-trash.md).
 - **Owner's answer:** 2026-12-15, to structured questions asked by the product session, relayed here. The graph's Lake
   objects made only from forgotten content: "Move to trash". The confirmation in the web app without sign-in: "Yes,
   name the limit".
@@ -611,7 +611,7 @@ assignment may narrow it.
   summary reaches search, the graph and the note. The cost: folder names, which may name a client, a person or a
   project the file never names, go to the describing model with the text; and a summary built from them goes wherever
   the note goes, to search's and the graph's models and to every copy of the file in another folder.
-- **Blocks:** [T-144](tasks/active/T-144-the-describing-model-reads-the-files-names.md).
+- **Blocks:** [T-144](../../tasks/active/T-144-the-describing-model-reads-the-files-names.md).
 - **Owner's answer:** 2026-12-15, to a structured question asked by the product session, relayed here: "Yes, with the
   text" (option (a)).
 - **Done after the answer:** the specification of this change (SPEC-113) was edited for option (a), its clauses for
@@ -624,7 +624,7 @@ assignment may narrow it.
 - **What is needed:** On a fresh store, a chat note whose Enrich header is format 1 (the default today) does not mark the speaker of an assistant's turns as a product, so the graph can keep one extra Task to the owner from an assistant's turn. Format 2 marks it from the note's own typed mentions.
 - **Options:** (A) Accept the gap and rely on format 2; no list of assistant names goes into code. (B) Keep a list of assistant names in code, with its upkeep and the risk of taking a person with such a name for an assistant.
 - **Owner's answer:** 2026-12-14, in a structured question relayed by the product session: "A: accept, format 2".
-- **Done after the answer:** Recorded in [DEC-089](docs/decisions/DEC-089-an-assistant-in-a-chat-is-known-by-the-note-not-by-a-list-of-names.md) and SPEC-103's Q3; built in [T-116](tasks/active/T-116-graph-objects-and-the-inbox-made-trustworthy.md).
+- **Done after the answer:** Recorded in [DEC-089](../decisions/DEC-089-an-assistant-in-a-chat-is-known-by-the-note-not-by-a-list-of-names.md) and SPEC-103's Q3; built in [T-116](../../tasks/active/T-116-graph-objects-and-the-inbox-made-trustworthy.md).
 
 ## Q-064 · decision · closed · May the graph's Harness route read a recording the Harness described, when a transcripts rule allows it?
 
@@ -632,7 +632,7 @@ assignment may narrow it.
 - **What is needed:** A note the Harness described from a recording was read by the graph as text. Read as a transcript, it would be refused on the Harness route before any request (SPEC-089: "the first profile sends text only"), so recordings would get a graph only on the direct route.
 - **Options:** (A) Keep the refusal on the Harness route. (B) The Harness route asks the egress question with material `transcripts` and runs when a rule allows it, as Harness Enrich does.
 - **Owner's answer:** 2026-12-14, in a structured question relayed by the orchestrating session: "B: yes, by the rule".
-- **Done after the answer:** Recorded in [DEC-090](docs/decisions/DEC-090-a-recording-the-harness-described-goes-to-the-graph-by-the-transcripts-rule.md) as an amendment of SPEC-089's choice; built in [T-117](tasks/done/T-117-recordings-by-consent-publications-take-effect-and-a-pass-without-progress-stops.md) (SPEC-104 part A).
+- **Done after the answer:** Recorded in [DEC-090](../decisions/DEC-090-a-recording-the-harness-described-goes-to-the-graph-by-the-transcripts-rule.md) as an amendment of SPEC-089's choice; built in [T-117](../../tasks/done/T-117-recordings-by-consent-publications-take-effect-and-a-pass-without-progress-stops.md) (SPEC-104 part A).
 
 ## Q-071 · decision · closed · A second pinned runtime for Granite Docling V2: its lock and its install
 

@@ -31,7 +31,7 @@ Option 1, with these rules, all specified in SPEC-015:
 - What the body leaves out is counted in the header, each count by a stated rule: comments, tracked insertions and deletions (the body shows the accepted text), header and footer parts, hidden runs, embedded objects, alternative-format chunks, charts, SmartArt diagrams, equations, numbered paragraphs whose labels are lost, remote pictures and other external relationships, pictures that were not read, and mammoth's warnings.
 - EMF, WMF and any other picture the shared picture input of [SPEC-014](../specs/SPEC-014-standalone-pictures-and-scans.md) refuses (`picture_unsupported`) are not converted: no decoder it allows renders them, and the module does not depend on an office renderer such as LibreOffice. They stay unread with a count and the refusal's reason, as PDF's unread illustrations do. An SVG is read through the PNG fallback that Word stores beside it.
 - Of the core properties, the note keeps the title and the created and modified times; the author and last editor names are not kept.
-- The owner confirmed the points on comments, headers and footers, author names and accepted changes in [Q-022](../../OWNER.md) on 2026-11-23 (translated): "Yes, like that."
+- The owner confirmed the points on comments, headers and footers, author names and accepted changes in [Q-022](../archive/OWNER.md) on 2026-11-23 (translated): "Yes, like that."
 - Pictures follow SPEC-014's picture input: a reading is admitted before anything is decoded, decoding runs in its child process, and a picture that breaks is unread, not a failed conversion.
 
 ## Consequences

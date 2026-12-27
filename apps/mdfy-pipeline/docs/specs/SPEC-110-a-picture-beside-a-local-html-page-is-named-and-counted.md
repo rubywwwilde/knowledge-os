@@ -9,7 +9,7 @@ updated: 2026-12-14
 
 Task [T-125](../../tasks/done/T-125-a-picture-beside-an-html-page-is-read-or-said.md). The owner decided on 2026-12-14,
 through the product session, not to read files beside the page ("Not yet, say it clearly";
-[Q-062](../../OWNER.md#q-062--decision--closed--a-picture-stored-beside-a-local-html-page-read-it-or-say-clearly-that-it-is-not-read)): the reader keeps opening
+[Q-062](../archive/OWNER.md#q-062--decision--closed--a-picture-stored-beside-a-local-html-page-read-it-or-say-clearly-that-it-is-not-read)): the reader keeps opening
 only the file it is given; the reason is named, counted in the file's status and shown in the web app.
 
 ## The current state

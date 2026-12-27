@@ -57,4 +57,4 @@ From [SPEC-051](../../docs/specs/SPEC-051-a-file-uploaded-in-the-app-is-processe
 - 2026-11-26 · Orchestrator. The upload button and its real hand-off are published in `main`. In the
   final Chrome checks, two names for the same bytes kept polling while the typed copy converted and
   both opened one note without reloading the page. The task keeps its remaining acceptance criteria.
-  [Publication and checks](../../docs/STATE.md#published-in-main).
+  [Publication and checks](../../docs/archive/STATE.md#published-in-main).

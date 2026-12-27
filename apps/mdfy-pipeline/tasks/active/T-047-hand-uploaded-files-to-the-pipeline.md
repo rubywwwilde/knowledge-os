@@ -10,7 +10,7 @@ updated: 2026-11-26
 
 ## Goal
 
-A file added with the app's "Upload file" button is processed like a file of a watched folder when its kind is one the pipeline reads: it is handed over, shows the same stages, gets its note, and is picked up again after a server restart (owner, [Q-061](../../OWNER.md#q-061--decision--closed--process-files-uploaded-in-the-app)). Before this change, reconciliation looked only at folders and the view answered `not_watched` for uploads.
+A file added with the app's "Upload file" button is processed like a file of a watched folder when its kind is one the pipeline reads: it is handed over, shows the same stages, gets its note, and is picked up again after a server restart (owner, [Q-061](../../docs/archive/OWNER.md#q-061--decision--closed--process-files-uploaded-in-the-app)). Before this change, reconciliation looked only at folders and the view answered `not_watched` for uploads.
 
 ## Acceptance criteria
 
@@ -49,4 +49,4 @@ The criteria are those of [SPEC-032](../../docs/specs/SPEC-032-uploaded-files-ar
   `main`. The service decides the route; reconciliation uses the recorded upload name when present.
   Live results from the integration include the deferred copy and the renamed WAV at worker start.
   The original criteria and their amendments remain the acceptance record. [Publication and
-  checks](../../docs/STATE.md#published-in-main).
+  checks](../../docs/archive/STATE.md#published-in-main).
