@@ -23,6 +23,7 @@ import {
   stageWords,
   stateSentence,
   stateWords,
+  waitingLines,
   wordsOf
 } from "./models.ts"
 
@@ -55,6 +56,50 @@ describe("the Models page's words", () => {
       "key from the environment: checked at start"
     ])
     assert.strictEqual(view.muted, false)
+  })
+
+  it("says where a missing key is expected, which jobs wait and how they go on, and nothing when no key is missing", () => {
+    assert.deepStrictEqual(waitingLines(answer()), [])
+    const jobs = ["read_pages", "harness_generate", "extract_graph"]
+    const place = { source: "file", path: "/invented/keys/c.env", name: "C_KEY" }
+    const entry = { source: "keychain", service: "SVC", account: "ACC" }
+    const said = waitingLines(answer({ waitingKeys: [
+      { provider: "cloudy", reason: "key_missing", jobs, place: { source: "file", path: "/invented/keys/models.env", name: "INVENTED_KEY" } },
+      { provider: "other", reason: "key_file_unsafe", jobs: ["answer"], place: { source: "file", path: "/invented/keys/b.env", name: "B_KEY" } },
+      { provider: "third", reason: "key_missing", jobs: ["embed"], place: entry },
+      { provider: "fourth", reason: "key_missing", jobs: ["rerank"], place: { source: "env", name: "VAR_KEY" } },
+      { provider: "fifth", reason: "models_file_changed", jobs: ["read_pages"], place },
+      { provider: "sixth", reason: "key_unreadable", jobs: ["harness_generate"], place: entry },
+      { provider: "seventh", reason: "key_refused", jobs: ["harness_generate"], place },
+      { provider: "eighth", reason: "key_refused", jobs: ["harness_generate"], place: entry },
+      { provider: "ninth", reason: "key_missing", jobs: ["extract_graph"], place }
+    ] }))
+    assert.deepStrictEqual(said, [
+      "Some jobs wait for a key. Everything that needs no key goes on: notes, new files and search by words.",
+      "Key of cloudy: not there. It is expected in the file /invented/keys/models.env, under the name INVENTED_KEY. Jobs that wait: read_pages, harness_generate, extract_graph. They go on by themselves within a minute after that, but not the graph: start it again yourself. Files already described keep their unread pictures until Retry now.",
+      "Key of other: it is in the file /invented/keys/b.env, under the name B_KEY. The key's file is not used: it must be an ordinary file, not a link, that belongs to you and that only you can read (chmod 600). Jobs that wait: answer. They go on by themselves within a minute after that.",
+      "Key of third: not there. It is expected in the Keychain entry SVC, account ACC. Jobs that wait: embed. They go on by themselves within a minute after that.",
+      "Key of fourth: not there. It is expected in the variable VAR_KEY. Jobs that wait: rerank. Set it for the app, then start the app again.",
+      "Key of fifth: not used, because the models file changed after the app started. Jobs that wait: read_pages. Start the app again: they then go by the file as it is now.",
+      "Key of sixth: the Keychain entry SVC, account ACC, is there, but the app may not read it. Jobs that wait: harness_generate. Unlock the Keychain or let /usr/bin/security read the entry, then start the app again.",
+      "Key of seventh: the provider did not accept it. It is in the file /invented/keys/c.env, under the name C_KEY. Jobs that wait: harness_generate. Put the right key there. They go on by themselves within a minute after that. Files already tried with a refused key may wait for Retry now. If this key is right by now, start the app again.",
+      "Key of eighth: the provider did not accept it. It is in the Keychain entry SVC, account ACC. Jobs that wait: harness_generate. Put the right key there, then start the app again. Files already tried with a refused key may wait for Retry now.",
+      "Key of ninth: not there. It is expected in the file /invented/keys/c.env, under the name C_KEY. Jobs that wait: extract_graph. Start the graph again after that."
+    ])
+    // A key that comes now is not taken before the next start, so nothing else is promised.
+    const edited = waitingLines({ ...answer({ waitingKeys: [
+      { provider: "cloudy", reason: "key_missing", jobs, place },
+      { provider: "other", reason: "key_refused", jobs: ["harness_generate"], place },
+      // The graph and search take a key by the file as it is at each run: no start of the app is asked for them.
+      { provider: "third", reason: "key_missing", jobs: ["extract_graph"], place },
+      { provider: "fourth", reason: "key_missing", jobs: ["answer", "extract_graph"], place }
+    ] }), file: { origin: "file", sha256: null, changedSinceCheck: true } })
+    assert.deepStrictEqual(edited.slice(1), [
+      "Key of cloudy: not there. It is expected in the file /invented/keys/c.env, under the name C_KEY. Jobs that wait: read_pages, harness_generate, extract_graph. After that start the app again, because the models file changed after it started. They then go on by themselves, but not the graph: start it again yourself. Files already described keep their unread pictures until Retry now.",
+      "Key of other: the provider did not accept it. It is in the file /invented/keys/c.env, under the name C_KEY. Jobs that wait: harness_generate. Put the right key there. After that start the app again, because the models file changed after it started. They then go on by themselves. Files already tried with a refused key may wait for Retry now.",
+      "Key of third: not there. It is expected in the file /invented/keys/c.env, under the name C_KEY. Jobs that wait: extract_graph. Start the graph again after that.",
+      "Key of fourth: not there. It is expected in the file /invented/keys/c.env, under the name C_KEY. Jobs that wait: answer, extract_graph. They go on by themselves within a minute after that, but not the graph: start it again yourself."
+    ])
   })
 
   it("greys a job that is not in use and says so", () => {
@@ -120,7 +165,7 @@ describe("the Models page's words", () => {
       [localityWords, ["local", "cloud", "undeclared"]],
       [egressWords, ["all", "listed", "local", "none", "unrestricted"]],
       [materialWords, ["pages", "text", "transcripts", "queries"]],
-      [keyWords, ["found", "missing", "deferred", "unsafe", "none"]],
+      [keyWords, ["found", "missing", "deferred", "unsafe", "waiting", "none"]],
       [keySourceWords, ["env", "file", "keychain"]],
       [layerWords, ["synthetic", "owner", "customer"]],
       [stageWords, ["page_reading", "speech_recognition", "enrich", "graph", "search", "answer", "other"]]

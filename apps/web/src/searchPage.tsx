@@ -13,6 +13,7 @@ import { Search } from "lucide-solid"
 import { createEffect, createMemo, createSignal, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 import { nameOf, objectById } from "./objects.ts"
 import { objectPath, passagePath, searchPath } from "./paths.ts"
+import { SameContentLine } from "./sameContent.tsx"
 import {
   type Answer,
   type Destination,
@@ -20,6 +21,7 @@ import {
   ask,
   type Hit,
   announcementOf,
+  documentsOf,
   askAnswer,
   askStatus,
   checkFailedWords,
@@ -521,7 +523,7 @@ function WrittenText(props: {
         <p class="kos-hint">{checkFailedWords}</p>
       </Show>
       <Show when={props.written.answer.statements.length > 0}>
-        <p class="kos-hint">{sourcesWords(props.written.answer.passages.length, linksOf(props.written))}</p>
+        <p class="kos-hint">{sourcesWords(props.written.answer.passages.length, documentsOf(props.written), linksOf(props.written))}</p>
         <Show when={speakerUnmarked(props.written)}><p class="kos-hint">{showsLines(props.written) ? linesWords : speakerWords}</p></Show>
       </Show>
       <Show when={indexWords(props.written)}>{(line) => <p class="kos-hint">{line()}</p>}</Show>
@@ -560,7 +562,6 @@ function NoteGroup(props: { readonly hit: Hit; readonly marked: string | undefin
     if (topic !== undefined && topic !== heading()) parts.push(topic)
     parts.push(props.hit.kind)
     if (props.hit.docType !== null) parts.push(props.hit.docType)
-    if (props.hit.fileIds.length > 1) parts.push(`also in ${props.hit.fileIds.length - 1} other files`)
     if (!props.hit.current) parts.push("earlier version")
     return parts.join(" · ")
   }
@@ -572,6 +573,7 @@ function NoteGroup(props: { readonly hit: Hit; readonly marked: string | undefin
         </Show>
       </h2>
       <p class="kos-hint kos-search-meta">{details()}</p>
+      <SameContentLine fileId={fileId()} contentId={props.hit.contentId} />
       <ol class="kos-search-units">
         <For each={props.hit.units}>{(unit) => <Passage hit={props.hit} unit={unit} marked={props.marked} />}</For>
       </ol>

@@ -11,7 +11,8 @@ export class Unreadable extends Schema.TaggedError<Unreadable>()("Unreadable", {
 const notAllowed = "The server isn't allowed to read it."
 const reasons: Record<string, string> = {
   EACCES: notAllowed,
-  EPERM: notAllowed,
+  // On a Mac this is what a refusal in its privacy settings gives.
+  EPERM: `${notAllowed} On a Mac, allow it in System Settings › Privacy & Security, under Files & Folders or Full Disk Access.`,
   ENAMETOOLONG: "Its path is too long to open.",
   ENOENT: "It isn't there.",
   ENOTDIR: "It isn't a folder.",

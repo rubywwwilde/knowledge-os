@@ -23,12 +23,14 @@ import { randomUUID } from "node:crypto"
 import { BlobStore } from "./BlobStore.ts"
 import { admitRoot, CantWatch, recordAdmission } from "./FolderAdmission.ts"
 import * as FolderWatch from "./FolderWatch.ts"
+import { notOpened, opens } from "./FolderWatchAccess.ts"
 import { checkStorage } from "./FolderWatchStorage.ts"
 import { isInside } from "./Inside.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 import type { Unreadable } from "./Unreadable.ts"
 import { WatchedFiles } from "./WatchedFiles.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
 
 export { CantWatch } from "./FolderAdmission.ts"
 
@@ -54,9 +56,9 @@ export const FolderState = Schema.Struct({
   watched: Schema.Boolean,
   // Null until the first pass, and for a folder that isn't watched.
   lastPass: Schema.NullOr(LastPass),
-  // Why the watch couldn't make its latest pass, such as a disk that isn't plugged in or a store
-  // error, or, for a watch whose fiber ended on its own, that it stopped. Null when the latest
-  // pass was made.
+  // What holds the watch up now, such as a disk that doesn't answer. Or else why it couldn't make
+  // its latest pass, such as a disk that isn't plugged in or a store error, or, for a watch whose
+  // fiber ended on its own, that it stopped. Null when the latest pass was made.
   problem: Schema.NullOr(Schema.String)
 })
 export interface FolderState extends Schema.Schema.Type<typeof FolderState> {}
@@ -65,6 +67,7 @@ interface Running {
   readonly folderId: string
   readonly lastPass: typeof LastPass.Type | null
   readonly problem: string | null
+  readonly held: string | null
   // The watch's fiber ended on its own: the folder is still asked for, and adding it starts a new watch.
   readonly ended: boolean
 }
@@ -105,8 +108,14 @@ export class FolderWatches extends Context.Service<FolderWatches, {
             return was === undefined ? all : new Map(all).set(root, change(was))
           })
 
-        const start = Effect.fnUntraced(function*(root: string, folderId: string, resumed = false, problem: string | null = null) {
-          yield* Ref.update(running, (all) => new Map(all).set(root, { folderId, lastPass: null, problem, ended: false }))
+        const start = Effect.fnUntraced(function*(
+          root: string,
+          folderId: string,
+          resumed = false,
+          problem: string | null = null,
+          held: string | null = null
+        ) {
+          yield* Ref.update(running, (all) => new Map(all).set(root, { folderId, lastPass: null, problem, held, ended: false }))
           yield* FiberMap.run(
             watches,
             root,
@@ -124,6 +133,7 @@ export class FolderWatches extends Context.Service<FolderWatches, {
                   problem: null
                 })),
               failed: (reason) => put(root, (was) => ({ ...was, problem: reason })),
+              held: (reason) => put(root, (was) => ({ ...was, held: reason })),
               recovered: Effect.flatMap(FolderWatch.PipelineReoffer, (reoffer) => reoffer(folderId))
             }, resumed).pipe(
               Effect.provideContext(context),
@@ -142,7 +152,7 @@ export class FolderWatches extends Context.Service<FolderWatches, {
                   Effect.andThen(
                     put(root, (was) => was.folderId !== folderId || was.ended
                       ? was
-                      : { ...was, ended: true, problem: `The watch of this folder stopped (${errorClass}).` })
+                      : { ...was, ended: true, held: null, problem: `The watch of this folder stopped (${errorClass}).` })
                   )
                 )
               })
@@ -159,11 +169,17 @@ export class FolderWatches extends Context.Service<FolderWatches, {
           })
         })
 
-        // Whether one of the two folders is the other or is inside it. Each must be there.
-        const overlap = (a: string, b: string) =>
-          Effect.zipWith(isInside(a, b), isInside(b, a), (inside, holds) => inside || holds).pipe(
+        // Whether the folder at `root` is the watched one at `other` or is inside it, or holds it. Each must be there. While
+        // the disk of the watched one doesn't answer, its path says it: both are real paths.
+        const overlap = Effect.fnUntraced(function*(root: string, other: string, answers: boolean) {
+          if (!answers) {
+            const within = (path: string, folder: string) => path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`)
+            return within(root, other) || within(other, root)
+          }
+          return yield* Effect.zipWith(isInside(root, other), isInside(other, root), (inside, holds) => inside || holds).pipe(
             Effect.orElseSucceed(() => false)
           )
+        })
 
         const list = Effect.gen(function*() {
           const entries = yield* folders.list
@@ -173,7 +189,7 @@ export class FolderWatches extends Context.Service<FolderWatches, {
             path: root,
             watched: true,
             lastPass: state.lastPass,
-            problem: state.problem
+            problem: state.held ?? state.problem
           }))
           const rest = entries
             .filter((entry) => !watched.some((state) => state.folderId === entry.folderId))
@@ -206,8 +222,14 @@ export class FolderWatches extends Context.Service<FolderWatches, {
             return { state: yield* stateOf(root), decision: "restarted" as const }
           }
           if (known !== undefined) return { state: yield* stateOf(root), decision: "already_running" as const }
-          for (const other of now.keys()) {
-            if (yield* overlap(root, other)) {
+          // The disks are asked all at once, so those that don't answer are waited for together, and once.
+          const others = yield* Effect.forEach(
+            now.keys(),
+            (other) => Effect.map(opens(other, 0), (answers) => [other, answers] as const),
+            { concurrency: "unbounded" }
+          )
+          for (const [other, answers] of others) {
+            if (yield* overlap(root, other, answers)) {
               return yield* new CantWatch({
                 reason: "nested_watch", step: "nesting",
                 message: `The server already watches ${other}. A folder and a folder inside it can't both be watched: ` +
@@ -233,8 +255,16 @@ export class FolderWatches extends Context.Service<FolderWatches, {
 
         const add = Effect.fn("FolderWatches.add")(function*(directory: string, operationId?: string) {
           const run = operationId ?? randomUUID()
-          return yield* register(directory, run).pipe(
-            one.withPermit,
+          // Before its turn, so that a folder that doesn't open holds up no other. One that the workspace doesn't take is
+          // refused unopened.
+          const isRefused = !!(yield* CurrentWorkspace).checkInput?.(directory)
+          return yield* (isRefused ? Effect.succeed(true) : opens(directory, 1)).pipe(
+            Effect.filterOrFail((isOpen) => isOpen, () =>
+              new CantWatch({
+                message: `The server can't watch ${directory} yet. ${notOpened} Then add the folder again.`,
+                reason: "not_opened", step: "open"
+              })),
+            Effect.andThen(one.withPermit(register(directory, run))),
             Effect.onExit((exit) => recordAdmission(run, exit)),
             Effect.map(({ state }) => state)
           )
@@ -258,7 +288,13 @@ export class FolderWatches extends Context.Service<FolderWatches, {
             Effect.as(Effect.logWarning(`Folder watch: ${error.reason} No folder is watched.`), [])
           )
         )
-        for (const entry of asked) {
+        // A disk that doesn't answer must not keep the server from starting. The watch of a folder on it waits for it.
+        const there = yield* Effect.forEach(asked, (entry) => opens(entry.path, 0), { concurrency: "unbounded" })
+        for (const [at, entry] of asked.entries()) {
+          if (!there[at]) {
+            yield* start(entry.path, entry.folderId, true, null, notOpened)
+            continue
+          }
           const check = yield* checkStorage(entry.path, entry.folderId, "resume")
           if (check.state !== "skipped") yield* start(entry.path, entry.folderId, true, check.problem)
         }

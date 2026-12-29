@@ -1,6 +1,6 @@
 """One note run, from the note's bytes to the claim batch (SPEC-069, steps 3 to 13), and what follows the hand-off.
 
-Phase A builds everything that touches no Lake: `process_note` ends with the batch ready to hand to SPEC-070's
+Phase A makes no Lake writes: `process_note` ends with the batch ready to hand to SPEC-070's
 `enter_batches(store, writer, registry, [batch], today, run)`; `complete_handoff` records what the entry answered. The
 reading of the note over MCP (`read_note`, `processing`, `get_object`) and the hand-off itself are the caller's.
 """
@@ -18,13 +18,13 @@ from dataclasses import dataclass, field
 from kos_graph import widening as widening_mod
 from kos_graph import retype as retype_mod
 from kos_graph import fault, log
-from kos_graph.errors import LakeError
+from kos_graph.errors import LakeError, LakeNoteUnavailable
 from kos_graph.extraction import EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, extractor_version as route_version, batch as batch_mod, draft as draft_mod, matching, conceptbar, nickname
 from kos_graph.extraction import egress as egress_mod, model as model_mod, repeats as repeats_mod, secondlook, stage_blocks, stages as stages_mod
 from kos_graph.inbox import place as inbox_place
 from kos_graph.extraction import linklook, note as note_mod, evidence, persist, prompt as prompt_mod, quotes, reference as reference_mod, taskcheck, tasknames, givenname
 from kos_graph.extraction.index import ObjectIndex
-from kos_graph.extraction import normalize
+from kos_graph.extraction import continuity, normalize
 from kos_graph.extraction.normalize import normalise, sentences
 from kos_graph.extraction.registry_view import ModelView
 from kos_graph.harness import inputs as inputs_mod
@@ -61,7 +61,7 @@ class Outcome:
     counts: dict = field(default_factory=dict)
     file: str | None = None
     started: float | None = None
-    identity_error: LakeError | None = None
+    identity_error: LakeError | None = None      # the failed check that ends the command; not set for one note's own (`LakeNoteUnavailable`)
     quota: object | None = None       # the QuotaExhausted that ended the run (SPEC-074 Amendment 3), else None
     refused: object | None = None     # the ProviderRefused that ended the run (SPEC-069 amendment 26), else None
 
@@ -192,7 +192,7 @@ def transcript_is_blocked(params: Params, content_id: str, data: bytes) -> bool:
 
 def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, file: str | None = None, modified_at=None,
                  again: bool = False, expected_note_content_id: str | None = None, pages: int = 1, state: str = "ready",
-                 final: bool = True, file_name: str | None = None, current=None) -> Outcome:
+                 final: bool = True, file_name: str | None = None, current=None, get_object=None) -> Outcome:
     """Steps 3 to 13 for one content whose note is `final` and `ready`. `file` is the app's file ID the modification time was
     read from (else the producer's key `content:<content ID>`), `modified_at` that file version's `modifiedAt`, `file_name` that
     file's name as the app shows it, which names the content's object (SPEC-069 amendment 35)."""
@@ -250,7 +250,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
                         return _skip(params, run, "version_changed", started)
                 except LakeError as failure:
                     failed = _not_done(params, run, "identity_unavailable", started, [])
-                    failed.identity_error = failure
+                    failed.identity_error = None if isinstance(failure, LakeNoteUnavailable) else failure
                     return failed
             with store.tx():
                 index.add_rendering(content_id, note_content_id, epoch, run)
@@ -301,8 +301,8 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
         recorded = {"date": seeds.date.value if seeds.date else None, "parties": [[p.value, p.role] for p in seeds.parties]}
 
     # step 7: candidates
-    block = matching.build_candidates(index, mentions, normalise(read.eligible.text), refs.meeting_date,
-                                      sentences=sentences(read.eligible.text),
+    block = matching.build_candidates(index, mentions, normalise(normalize.beside(read.eligible.for_names)), refs.meeting_date,
+                                      sentences=sentences(read.eligible.for_names),
                                       line=stage_blocks.candidate_line(view) if staged else None, allowance=allowance)
     log.event(6, "match", "CANDIDATES_FOUND", run=run, mentions=block.mentions, candidates=block.count,
               rule_hits=block.rule_hits, near=block.near)
@@ -440,7 +440,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
     checked_tasks = taskcheck.check(items, ranges=ranges, registry=params.registry, labels=block.labels, index=index, eligible=read.eligible,
                                      mentions=mentions)
     taskcheck.apply(items, checked_tasks)
-    tasks_dropped = taskcheck.log_checked(log, run, checked_tasks, items)["tasks_dropped"]
+    taskcheck.log_checked(log, run, checked_tasks, items)
     if conceptbar.ROOT in params.registry.object_types:      # SPEC-074 Amendment 5: a Concept below the bar stays a candidate
         conceptbar.log_counts(log, run, conceptbar.apply(items, conceptbar.unit_texts(read.eligible, read.fragments), params.registry))
 
@@ -463,7 +463,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
     round1: list = []
     causes1: dict = {}
     decisions = matching.decide(live, block, index, has_meeting=read.records_meeting, registry=params.registry, compat=staged,
-                                refusals=round1, causes=causes1, text=read.eligible.text, content_id=content_id)
+                                refusals=round1, causes=causes1, text=read.eligible.for_names, content_id=content_id)
     if round1:
         try:
             looked = secondlook.look(params, run=run, read=read, content_id=content_id, refusals=round1,
@@ -484,10 +484,9 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
         got.calls.extend(looked.calls)
         round2: list = []
         decisions = matching.decide(live, block, index, has_meeting=read.records_meeting, registry=params.registry, compat=staged,
-                                    confirmed=looked.confirmed, refusals=round2, text=read.eligible.text, content_id=content_id)
+                                    confirmed=looked.confirmed, refusals=round2, text=read.eligible.for_names, content_id=content_id)
         sl_counts, sl_stat = secondlook.finish(looked, {draft_mod.ikey(i): i for i in live}, decisions, round2, run=run)
     owner_dropped = matching.strip_owner_aliases(items, decisions, index)     # the owner's forms are no other object's alias (step 11)
-    new_ids = {}
     for item in items:
         if item.get("dropped"):
             continue
@@ -512,11 +511,9 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
             item["merge_refused"] = {"object_id": d.merge_refused, "reason": d.cause or "merge_unquoted"}
         if d.given_refused:                          # amendment 38
             item["given_name_refused"] = d.given_refused
-        if d.decision in ("new", "unsure"):
-            new_ids[d.object_id] = item
     repeats_mod.resolve(items)
     kept_total, script_refused, taken, unseen = 0, 0, {}, 0
-    note_text = unicodedata.normalize("NFC", read.eligible.text).casefold()
+    note_text = unicodedata.normalize("NFC", normalize.beside(read.eligible.for_names)).casefold()
     for item in items:
         d = decisions.get(draft_mod.ikey(item))
         if d is not None and item["kind"] == "object":
@@ -557,10 +554,13 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
     tasknames.log_count(log, run, named_doer)
 
     # Check after all extraction requests, including a second look, and before the first publication write.
-    if current is not None:
+    recovered = {}
+    if current is not None or (file and get_object):
         error = None
         try:
-            valid = current("publish", run)
+            if file and get_object:
+                recovered = continuity.recover(index, file, content_id, items, read.eligible, get_object, run)
+            valid = current is None or current("publish", run)
         except LakeError as failure:
             error, valid = failure, False
         if not valid:
@@ -571,13 +571,13 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
                 stats["second_look"] = sl_stat
             reason = "identity_unavailable" if error is not None else "version_changed"
             failed = _not_done(params, run, reason, started, got.calls, stats)
-            failed.identity_error = error
+            failed.identity_error = None if isinstance(error, LakeNoteUnavailable) else error
             return failed
 
     # step 12: the draft and the index rows of the new objects, in one transaction
     placing = (lambda: inbox_place.place(store, run, items, proposals)) if staged else None
     refs = reference_mod.complete(refs, items)
-    meeting_id, draft, draft_id, placed = _store_step(params, run, read, refs, seeds, items, decisions, new_ids, content_id, note_content_id,
+    meeting_id, draft, draft_id, placed = _store_step(params, run, read, refs, seeds, items, decisions, recovered, content_id, note_content_id,
                              epoch, view, block, lambda its, fails: make_draft(its, fails, proposals), got, placing,
                              file_name=file_name)
     if placed is not None:
@@ -603,7 +603,7 @@ def process_note(params: Params, *, content_id: str, note: bytes, epoch: int, fi
               "form_weak": sum(1 for d in decisions.values() if d.unquoted and d.cause == "form_weak"),
               "repeats": len(repeated), "key_ungrounded": sum(1 for d in decisions.values() if d.key_ungrounded), **sl_counts,
               "possibly_same": len(built.pair_claims), "owner_aliases_dropped": owner_dropped, **_calls_totals(got.calls),
-              "task_names_with_doer": named_doer, "tasks_dropped": tasks_dropped,
+              "task_names_with_doer": named_doer, "tasks_dropped": taskcheck.tasks_dropped(items),
               "by_given_name": sum(1 for d in decisions.values() if d.decision in ("enriched", "retyped") and d.layer == "given_name"),
               "given_name_refused": sum(1 for d in decisions.values() if d.given_refused is not None),
               "retyped": sum(1 for i in items if i.get("decision") == "retyped"), **held_counts}      # SPEC-104 B9: the retypes written
@@ -647,7 +647,7 @@ def _not_done(params: Params, run: str, reason: str, started: float, calls: list
     return Outcome(run, "not_done", reason, counts=counts)
 
 
-def _store_step(params, run, read, refs, seeds, items, decisions, new_ids, content_id, note_content_id, epoch, view, block,
+def _store_step(params, run, read, refs, seeds, items, decisions, recovered, content_id, note_content_id, epoch, view, block,
                 make_draft, got, placing=None, file_name=None):
     store, index = params.store, params.index
     meeting_id = None
@@ -657,6 +657,13 @@ def _store_step(params, run, read, refs, seeds, items, decisions, new_ids, conte
         # new objects, in answer order
         for item in items:
             if item["kind"] == "object" and item.get("decision") in ("new", "unsure"):
+                key = draft_mod.ikey(item)
+                if key in recovered:
+                    ref, lake_id, name = recovered[key]
+                    index.add_object(item["type"], name, run=run, object_id=item["object_id"], ref=ref, lake_id=lake_id)
+                    item["decision"] = decisions[key].decision = "enriched"
+                    item["layer"] = decisions[key].layer = "entered_ref"
+                    continue
                 index.add_object(item["type"], item["name"], item.get("alias_forms", []), run=run, object_id=item["object_id"])
                 index.set_given(item["object_id"], givenname.given_key_of(item))         # amendment 38
                 item["lake_id"] = None
@@ -686,6 +693,7 @@ def _store_step(params, run, read, refs, seeds, items, decisions, new_ids, conte
                 for target in item["pairs"]:
                     if target:
                         index.add_pair(item["object_id"], target, run)
+        _leave_bare_tasks(index, run, read, refs, seeds, items, decisions, content_id, note_content_id, epoch, view, block.labels, meeting_id)
         placed = placing() if placing is not None else None       # the inbox, in the same transaction (SPEC-074)
         draft = make_draft(items, got.failures)
         draft_id = persist.put_draft(store, draft, "complete")
@@ -700,6 +708,35 @@ def _store_step(params, run, read, refs, seeds, items, decisions, new_ids, conte
                   date=sum(1 for i in items if i["kind"] == "date"),
                   type_proposal=sum(1 for i in items if i["kind"] == "type_proposal"), failures=len(got.failures))
     return meeting_id, draft, draft_id, placed
+
+
+def _leave_bare_tasks(index, run, read, refs, seeds, items, decisions, content_id, note_content_id, epoch, view, labels, meeting_id) -> None:
+    """SPEC-326 B4: a Task kept without a doer is marked, and the mark stands on its facts. A new one that no stored fact is about would enter
+    the graph with nothing to show the mark on, so it stays in the draft only: no object, no `mentioned_in`, no pair. What is a stored fact is
+    asked of the batch itself, so a link the range check refused or a date no rule stores is none."""
+    unnamed: dict = {}
+    for item in items:
+        if item["kind"] == "object" and item.get("object_id") and not item.get("dropped"):
+            unnamed.setdefault(item["object_id"], []).append(item)
+    unnamed = {object_id: own for object_id, own in unnamed.items() if all(i.get("doer_not_named") for i in own)
+               and any(i.get("decision") in ("new", "unsure") for i in own)}
+    if not unnamed:
+        return
+    facts = batch_mod.NoteFacts(f"content:{content_id}", content_id, epoch, note_content_id, refs, seeds, read.records_meeting, meeting_id)
+    stated = evidence.stated_ends(batch_mod.build(facts, {"items": items, "given": {"labels": labels}}, index, view, stated_only=True), facts, read)
+    bare = {object_id: own for object_id, own in unnamed.items() if index.get(object_id).ref not in stated}
+    for object_id, own in bare.items():
+        index.drop_object(object_id)
+        for item in own:
+            item["dropped"] = taskcheck.WITHOUT_DOER
+            for name in ("decision", "object_id", "lake_id", "pairs"):
+                item.pop(name, None)
+            decisions.pop(draft_mod.ikey(item), None)
+    for item in items:
+        if item.get("pairs"):
+            item["pairs"] = [target for target in item["pairs"] if target not in bare]
+    if bare:
+        log.event(7, "extract", "TASKS_LEFT_IN_DRAFT", run=run, count=len(bare))
 
 
 def _rename_hashed_meeting(index, run, meeting_id, content_id, seeds, file_name) -> None:
@@ -797,7 +834,8 @@ def scheduled_exhausted(params: Params, content_id: str, note_content_id: str | 
 
 
 def record_skip(params: Params, *, content_id: str, reason: str, file: str | None = None, note_content_id: str | None = None, epoch: int | None = None) -> Outcome:
-    """A note run the caller ends before the note is read: `no_note`, `not_final`, `not_enriched`.
+    """A note run the caller ends before the note is read: `no_note`, `not_watched`, `not_final`, `not_enriched`, `version_changed`; and
+    `identity_unavailable`, which says nothing of the note and so is `not_done`, not skipped.
 
     `no_note` (the pipeline holds no note for the content, a mistyped `--content-id` among them) is logged and counted but
     leaves no row in `run_runs`: with no note there is no note run to keep, and SPEC-069 AC-2 asks no write of it. A note
@@ -818,6 +856,8 @@ def record_skip(params: Params, *, content_id: str, reason: str, file: str | Non
                               route=route_of(params))
     log.event(6, "extract", "NOTE_RUN_STARTED", run=run, trigger=params.trigger, content_id=content_id,
               file_id=log.holder(file), note_sha256=(note_content_id or "-").split(":")[-1], epoch=epoch if epoch is not None else 0, model="none", route=route_of(params))
+    if reason == "identity_unavailable":
+        return _not_done(params, run, reason, started, [])
     return _skip(params, run, reason, started, stored=stored)
 
 

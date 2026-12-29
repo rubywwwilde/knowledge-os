@@ -6,8 +6,10 @@ import { Operation } from "./PipelineResult.ts"
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 // Every code of the one class table (SPEC-324) and every check code of the container runtime crosses as it is; `step_failed` stands
-// only for a code that is in neither, so a known reason is never lost on its way to the status (Amendment 1, C3).
-export const checkCodes = ["docker_unavailable", "docker_timeout", "docker_missing", "context_not_local", "image_missing", "image_mismatch"] as const
+// only for a code that is in neither, so a known reason is never lost on its way to the status (Amendment 1, C3). The last two
+// checks say why a local reread of a file was refused. The worker keeps the same list (`CHECK_CODES`); `WorkspaceHealth.test.ts` compares the two.
+export const checkCodes = ["docker_unavailable", "docker_timeout", "docker_missing", "context_not_local", "image_missing", "image_mismatch",
+  "page_model_text_would_be_lost", "text_would_be_lost"] as const
 const ErrorCode = Schema.Literals([
   ...new Set([...Object.values(failureClasses).flat(), ...checkCodes,
     "unsupported", "conversion_failed", "description_failed", "model_not_configured", "step_failed"])

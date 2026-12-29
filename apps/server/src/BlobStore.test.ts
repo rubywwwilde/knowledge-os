@@ -8,12 +8,13 @@ import { contentId } from "@knowledge-os/lake/File"
 import { Effect, Fiber, FileSystem, Layer, Logger, Result, type Scope } from "effect"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, lstatSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs"
 import { chmod, lstat, open as openFile, readFile, rename, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { BlobStore, type CloneLibrary } from "./BlobStore.ts"
+import { Intake } from "./Intake.ts"
 import * as Look from "./Look.ts"
 
 type Needs = BlobStore | FileSystem.FileSystem | Scope.Scope
@@ -682,5 +683,30 @@ describe("Intake verification", () => {
     afterOpen(async (path) => {
       await writeFile(path + ".new", "# Notes")
       await rename(path + ".new", path)
+    }))
+})
+
+describe("A large file that is read part by part", () => {
+  const large = 130 * 1024 * 1024
+  withStore("isn't stored when a program wrote to it between two parts", (folder) =>
+    Effect.gen(function*() {
+      const store = yield* BlobStore
+      const file = `${folder}/film.mov`
+      writeFileSync(file, "film")
+      truncateSync(file, large)
+      const op = new Intake()
+      let rests = 0
+      op.between = async () => {
+        rests += 1
+        if (rests === 1) appendFileSync(file, "more")
+      }
+      const listed = Look.of(lstatSync(file, { bigint: true }))
+      const refused = yield* Effect.flip(store.put(file, listed, op))
+      assert.strictEqual(refused._tag, "Changed")
+      assert.isAtLeast(rests, 1)
+      // Read whole once nobody writes to it: the source, the copy and the blob, with two rests in each.
+      rests = 1
+      yield* store.put(file, Look.of(lstatSync(file, { bigint: true })), op)
+      assert.strictEqual(rests, 7)
     }))
 })

@@ -287,6 +287,8 @@ describe("availability", () => {
     ["off", { check: Effect.succeed(row({ state: "off", reason: "off" })) }],
     ["key_by_variable", { check: Effect.succeed(row({ keySource: "env" })) }],
     ["key_missing", { check: Effect.succeed(row({ key: "missing" })) }],
+    ["key_file_unsafe", { check: Effect.succeed(row({ key: "unsafe" })) }],
+    ["key_missing", { check: Effect.succeed(row({ key: "waiting" })) }],
     ["egress_none", { check: Effect.succeed(row({ egress: "none" })) }]
   ]
   for (const [reason, setup] of cases) {
@@ -718,6 +720,15 @@ describe("the end of a run", () => {
     expect(await run(withNoNote, [skip(1, "no_note")])).toMatchObject({ outcome: "not_done" })   // two skips, one explained: the rest is unknown
   })
 
+  it("counts a file that is not in a watched folder by its own reason and does not end the run incomplete for it", async () => {
+    const gone = [skip(1, "not_watched"), finishSkip(1, "not_watched")]
+    const line = { ...empty, notes: 2, done: 1, skipped: 1 }
+    expect(await run(line, gone)).toMatchObject({ outcome: "done", skippedReasons: { not_watched: 1 }, counts: { skipped: 1, deferred: 0 } })
+    expect(blocks("GRAPH_RUN_FINISHED").at(-1)).toMatchObject({ skipped_not_watched: 1, outcome: "done" })
+    const waits = [...gone, skip(2, "not_final"), finishSkip(2, "not_final")]
+    expect(await run({ ...line, done: 0, skipped: 2 }, waits)).toMatchObject({ outcome: "not_done", skippedReasons: { not_watched: 1, not_final: 1 } })
+  })
+
   it("separates failed notes and refused claims from waiting and unstarted notes", async () => {
     const mixed = { notes: 4, done: 1, unchanged: 1, skipped: 1, not_done: 1, claims_refused: 2 }
     const events = [skip(3, "epoch_updated"), skip(4, "not_final"), event("NOTE_RUN_FINISHED", 5, "result=not_done reason=model_not_configured")]
@@ -1002,6 +1013,8 @@ describe("the Harness route (SPEC-089, Amendment 1)", () => {
       ["harness_not_configured", { state: "not_configured", reason: "model_not_configured" }, {}],
       ["harness_key_by_variable", { keySource: "env" }, {}],
       ["harness_key_missing", { key: "missing" }, {}],
+      ["key_file_unsafe", { key: "unsafe" }, {}],
+      ["harness_key_missing", { key: "waiting" }, {}],
       ["harness_egress_none", { egress: "none" }, {}],
       ["harness_profile_refused", {}, { layer: "customer" }],
       ["harness_profile_refused", {}, { layer: undefined }],

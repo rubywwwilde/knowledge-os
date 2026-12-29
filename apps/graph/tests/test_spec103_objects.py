@@ -12,6 +12,7 @@ from kos_graph.extraction import batch as batch_mod, matching, model as model_mo
 from kos_graph.extraction.index import ObjectIndex
 from kos_graph.extraction.normalize import spelling_variant
 from kos_graph.extraction.note import EligibleText, Segment
+from kos_graph.extraction.reference import References
 from kos_graph.inbox import fill as fill_mod
 from kos_graph.inbox.service import _default_key
 
@@ -614,9 +615,7 @@ def test_a_recorded_meeting_is_the_mention_target_and_a_note_with_no_name_has_no
 def test_a_fill_or_backfill_batch_makes_no_file_claim(env):
     reader = StubReader()
     run_meeting(env, reader)
-    facts = batch_mod.NoteFacts("F", CID, 1, None, SimpleNamespace(as_batch=lambda: {"document_date": None, "meeting_date": None,
-                                                                                       "modified_at": None}, document_date=None,
-                                                                    meeting_date=None, modified_at=None),
+    facts = batch_mod.NoteFacts("F", CID, 1, None, References(None, None, None, None, None),
                                 SimpleNamespace(title=None, date=None, parties=[]), False, None,
                                 file_mentions=[("fl1", ("u", (0, 3), "abc"))])
     outcome = run_meeting(env, reader, epoch=2, again=True, hand_off=False)

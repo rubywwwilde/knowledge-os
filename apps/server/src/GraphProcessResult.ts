@@ -11,7 +11,8 @@ export const countNames = {
 } as const
 
 const skipCodes = new Set([
-  "version_changed", "not_final", "not_enriched", "no_note", "reader_not_supported", "source_content_mismatch", "transcripts_not_allowed",
+  "version_changed", "not_final", "not_enriched", "no_note", "not_watched", "reader_not_supported", "source_content_mismatch",
+  "transcripts_not_allowed",
   "attempts_exhausted"   // SPEC-324, Amendment 1, C2: a scheduled run leaves a note with three failures of its own
 ])
 const stops = new Set([
@@ -23,7 +24,8 @@ const failures = new Set([
   ...stops, "version_changed", "identity_unavailable", "model_not_configured", "model_unavailable", "model_unreachable", "egress_not_allowed", "job_without_egress", "off",
   "key_missing", "key_by_variable", "note_too_long", "schema_failed", "stopped", "answer_cut", "part_invalid", "none_kept",
   "check_failed", "harness_failed", "harness_cancelled", "harness_material_refused", "harness_request_limit",
-  "harness_input_limit", "harness_route_refused", "harness_repeat", "harness_timeout", "harness_worker_exit"
+  "harness_input_limit", "harness_route_refused", "harness_repeat", "harness_timeout", "harness_worker_exit",
+  "harness_no_progress", "harness_reply_cut"   // SPEC-104: the module names them when every pass of the note ended so
 ])
 const unchanged = (reason: unknown) => reason === "unchanged" || reason === "epoch_updated"
 
@@ -130,8 +132,9 @@ export class ProcessEvidence {
     const issue = skippedReasons.unknown === undefined ? undefined : "skip_details_unavailable"
     if (issue === undefined) counts.deferred = skippedReasons.not_final ?? 0
     // A file that has no note (`no_note`: unreadable, or not converted yet) is skipped in every run and waits for nothing a later run adds
-    // (T-419): it is counted, and the card says how many, but it does not make the run incomplete.
-    const waiting = counts.skipped! - (skippedReasons.no_note ?? 0)
+    // (T-419): it is counted, and the card says how many, but it does not make the run incomplete. So is a file that is not in a watched
+    // folder (`not_watched`): what was read from it stays, and no run takes it until the file is back.
+    const waiting = counts.skipped! - (skippedReasons.no_note ?? 0) - (skippedReasons.not_watched ?? 0)
     const incomplete = waiting > 0 || counts.notDone! > 0 || stopped !== undefined || this.incomplete || line?.incomplete
     let outcome = exit
     if (success && incomplete) outcome = "not_done"

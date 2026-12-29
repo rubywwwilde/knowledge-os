@@ -1212,6 +1212,22 @@ describe("reprocess is bounded in time", () => {
     expect(await quick.reprocess(contentOf(2), "full")).toEqual({ ok: true, baseline: 4, epoch: 1 })
   })
 
+  it("tells the client which restart belongs to a renewal", async () => {
+    const time = new Time()
+    const asked: Array<unknown> = []
+    const queue = makePipelineQueue(() => "/fictional/blob", false, { clock: time.clock, timer: time.timer, makeClient: () => ({
+      ...fakeClient(time, {}).client, again: async (ctx, step) => {
+        asked.push([step, ctx.renewal])
+        ctx.acknowledged?.({ baseline: 4, epoch: 1 })
+        return Object.assign(async () => ok(ctx.digest), {}) as never
+      } }) })
+    queue.ready(connect)
+    await queue.reprocess(contentOf(1), "full")
+    await queue.reprocess(contentOf(2), "full", true)
+    await queue.reprocess(contentOf(3), "describe", true)
+    expect(asked).toEqual([["full", undefined], ["full", true], ["describe", true]])
+  })
+
   it("remembers a describe-only ask until the service acknowledges it, and not for a full restart or a refusal (SPEC-114)", async () => {
     const time = new Time()
     const fake = fakeClient(time, {})

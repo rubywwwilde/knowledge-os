@@ -42,7 +42,8 @@ add("GRAPH_RUN_FINISHED", "", "trigger outcome reason", """
     stopped evidence_issue counts_from ms notes done unchanged skipped notDone claimsRefused notStarted objectsCreated
     aliasesAdded claims refused assertionsWritten assertionsKnown withdrawn proposalsSuppressed proposalsExistingType
     costUsd costUnknown contradictions proposals proposalsNew skipped_version_changed skipped_not_final skipped_no_note
-    skipped_not_enriched skipped_reader_not_supported skipped_source_content_mismatch skipped_transcripts_not_allowed""")
+    skipped_not_watched skipped_not_enriched skipped_reader_not_supported skipped_source_content_mismatch
+    skipped_transcripts_not_allowed""")
 add("GRAPH_RUN_STATUS", "", "client available", "running last running_trigger last_trigger")
 add("GRAPH_HOLDER_OBSERVED", "run_id file_id content_id")
 note = "run_id run"
@@ -221,7 +222,7 @@ CODES = {
         model_not_configured model_budget source_not_authorized page_not_authorized visual_unit_not_authorized
         model_request_invalid model_timeout model_answer_truncated egress_not_allowed model_abstained
         native_text_repeated model_output_limit invalid_page_answer model_answer_invalid model_unreachable
-        model_response_limit receipt_missing receipt_invalid share size repeat worker_closed late_reply invalid_reply
+        model_response_limit receipt_missing receipt_invalid key_missing key_file_unsafe key_unreadable models_file_changed model_key_refused share size repeat worker_closed late_reply invalid_reply
         scheduled_local_required key interrupted length incomplete local_cancel unauthorized server_error bad_answer
         unreachable other held cap
     """.split()),

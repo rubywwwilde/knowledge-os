@@ -472,7 +472,7 @@ def test_a_content_with_neither_date_comes_last_and_ties_end_by_content_id():
 
 
 def test_the_fill_and_backfill_use_the_same_order():
-    d = lambda doc, weak: {"reference": {"document_date": {"resolved": doc}, "modified_at": {"resolved": weak}}}  # noqa: E731
+    d = lambda doc, weak: {"reference": {"document_date": {"as_written": doc, "resolved": doc}, "modified_at": {"resolved": weak}}}  # noqa: E731
     keys = {"no_doc": fill_mod.sort_key(d(None, "2026-11-24T08:00:00Z"), "n"), "doc": fill_mod.sort_key(d("2026-12-01", None), "m"),
             "weak_same_day": fill_mod.sort_key(d(None, "2026-12-01T20:00:00Z"), "a"), "none": fill_mod.sort_key(d(None, None), "z")}
     assert sorted(keys, key=keys.get) == ["no_doc", "doc", "weak_same_day", "none"]

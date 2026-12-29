@@ -642,7 +642,8 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     const harness = row.harness
     if (harness === undefined || !harness.decoded || harness.state !== "configured") return "harness_not_configured"
     if (harness.keySource === "env") return "harness_key_by_variable"
-    if (harness.key === "missing") return "harness_key_missing"
+    if (harness.key === "missing" || harness.key === "waiting") return "harness_key_missing"
+    if (harness.key === "unsafe") return "key_file_unsafe"
     if (harness.egress === "none") return "harness_egress_none"
     if (row.layer !== "synthetic" && row.layer !== "owner") return "harness_profile_refused"
     const cap = harness.appSpendCap
@@ -664,7 +665,8 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
       if (row === undefined) return "model_not_configured"
       if (row.state !== "configured") return row.reason ?? (row.state === "off" ? "off" : "model_not_configured")
       if (row.keySource === "env") return "key_by_variable"
-      if (row.key === "missing") return "key_missing"
+      if (row.key === "missing" || row.key === "waiting") return "key_missing"
+      if (row.key === "unsafe") return "key_file_unsafe"
       if (row.egress === "none") return "egress_none"
       if (route === "harness") {
         const refused = judgeHarness(row)

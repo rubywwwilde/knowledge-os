@@ -804,6 +804,11 @@ def test_5d_a_described_file_is_read_again_only_by_a_person(stand, monkeypatch, 
         sleep(0.5)
         assert stand.events("pages_reading_started") == [] and frozen(stand, digest) == before
         assert groups(service)[0]["count"] == 1 and rows_of(service, digest)["unread_pages"] == "person"
+        if not still_set_up:      # nothing would describe the file again: the press does not cost it its description
+            with pytest.raises(DoorError) as refused:
+                service.again(digest, 0, OPERATION)
+            assert refused.value.code == "model_not_configured" and frozen(stand, digest) == before
+            return
         service.again(digest, 0, OPERATION)
         wait_for(lambda: stand.read_whole(digest) and stand.row(digest)["describe"] == "done")
         assert groups(service) == [] and len(runs) == 2

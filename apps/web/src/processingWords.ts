@@ -34,7 +34,13 @@ export const ProcessingAnswer = Schema.Struct({
   notRead: Schema.optionalKey(Schema.Array(Schema.Struct({ job: Schema.String, reason: Schema.String, units: Schema.Number }))),
   // Present (true) while the pictures left out will be read by themselves when reading works again: the page model on this computer and Docling both up (SPEC-327 B2.6).
   readLater: Schema.optionalKey(Schema.Boolean),
-  // Present (true) only when the version's description failed or hit its spend cap and can be run again (SPEC-114).
+  // Present when the last whole start of the file failed, with its reason: its reading, or the new description of what it had read. The text
+  // is the one that stood before.
+  rereadFailed: Schema.optionalKey(Schema.String),
+  newDescriptionFailed: Schema.optionalKey(Schema.String),
+  // The same of its last renewal, which the Operations page offers.
+  renewalFailed: Schema.optionalKey(Schema.String),
+  // Present (true) when the server offers an explicit request from the stored base.
   enrichAgain: Schema.optionalKey(Schema.Boolean),
   // With `enrichAgain` on a capped description of a recording (SPEC-114): the tooltip does not promise a plain base.
   media: Schema.optionalKey(Schema.Boolean)
@@ -66,6 +72,8 @@ const reasonTable: Readonly<Record<string, string>> = {
   not_described: "enrichment is not set up on this server",
   no_eligible_text: "no text to enrich",
   speech_text_not_authorized: "the recording isn't approved for enrichment",
+  key_missing: "the model's key is not there or cannot be used now; Models says which",
+  key_file_unsafe: "the file with the model's key is not an ordinary file of your own that only you can read, so it is not used",
   model_refused: "the model refused",
   model_key_refused: "the model provider did not accept the key",
   model_allowance: "the subscription's allowance for this period is used up; it resets later",
@@ -131,7 +139,8 @@ const reasonTable: Readonly<Record<string, string>> = {
   no_audio_stream: "no sound track",
   no_speech: "no speech found",
   source_changed: "the file changed while it was read",
-  source_missing: "the file changed while it was read",
+  source_missing: "the original file could not be found",
+  section_map_unavailable: "the section data needed for enrichment was unavailable",
   attempts_exhausted: "it failed three times",
   unexpected: "an error in the pipeline",
   dispatch_failed: "the hand-off failed",
@@ -152,7 +161,7 @@ export interface Described {
   readonly label: string
   readonly title: string
   readonly tone: Tone
-  // The sentences about what was not read (SPEC-111 W3), when there are some: the Note panel's line for a ready note.
+  // The sentences about what was not read (SPEC-111 W3) and about a last reading that failed, when there are some: the Note panel's line for a ready note.
   readonly notRead?: string
 }
 
@@ -201,6 +210,9 @@ const pageWords: Readonly<Record<string, string>> = {
   model_timeout: "it took too long",
   model_unreachable: "the model couldn't be reached",
   model_unavailable: "the model was busy or failing",
+  key_missing: "the page model's key was not there or could not be used",
+  key_file_unsafe: "the file with the page model's key was not an ordinary file of your own that only you can read, so it was not used",
+  model_key_refused: "the provider did not accept the page model's key",
   no_ocr: "no text was recognised",
   image_not_kept: "its image is not kept in the note and no model read it",
   frame_limit: "the file has more than 16 pages",
@@ -282,6 +294,27 @@ const notReadSentences = (list: Processing["notRead"]): string | undefined => {
 
 const readLaterWords = "It will be read by itself when reading works again."
 
+// A renewal reads and describes the file again, so its reason may be of either: what only one of the two tables has, and what each says of
+// a file that has no text yet and not of one that would lose it.
+const renewalTable: Readonly<Record<string, string>> = {
+  model_not_configured: "no model was set up for it",
+  model_abstained: "the model found no text where there was one",
+  text_incomplete: "some of the text would be missing"
+}
+const renewalReasonWords = (code: string): string => renewalTable[code] ?? reasonTable[code] ?? pageWords[code] ?? code
+
+// The note stands though the last whole start of the file failed: without this the row would read as if that start had succeeded. After a
+// failed reading only the text is sure to be the earlier one: its description may have been made again since.
+const lastStartWords = ({ rereadFailed, newDescriptionFailed, renewalFailed }: Processing): readonly [label: string, sentences: string] | undefined =>
+  rereadFailed !== undefined
+    ? ["Reread failed", `The last reading of the file failed (${reasonWords(rereadFailed)}). The text from before it is kept. Retry now in Operations tries again.`]
+    : newDescriptionFailed !== undefined
+    ? ["New description failed", `The file was read again, and its new description failed (${reasonWords(newDescriptionFailed)}). ` +
+      "The text and the description from before are kept. Retry now in Operations tries again."]
+    : renewalFailed !== undefined
+    ? ["Not renewed", `The last renewal of the file brought no full note (${renewalReasonWords(renewalFailed)}). The note from before is kept. Renew these files in Operations tries again.`]
+    : undefined
+
 /** The sentences for a file whose description waits for its pictures (SPEC-327 B2.6), or undefined for any other. */
 const waitingForPictures = (processing: Processing): string | undefined =>
   processing.state !== "enriching" || processing.running === true || processing.readLater !== true ? undefined : [
@@ -303,14 +336,16 @@ export const describeProcessing = (processing: Processing, pipeline?: Availabili
   if (state !== "ready" && state !== "ready_base") return described
   const notRead = countable(processing.notRead)
   const listed = notReadSentences(notRead)
-  const sentences = listed !== undefined && processing.readLater === true ? `${listed} ${readLaterWords}` : listed
+  const missing = listed !== undefined && processing.readLater === true ? `${listed} ${readLaterWords}` : listed
+  const last = lastStartWords(processing)
+  const sentences = last === undefined ? missing : missing === undefined ? last[1] : `${last[1]} ${missing}`
   const partly = notRead?.some(isLoss) === true
   const keyRefused = state === "ready_base" && why === "model_key_refused"
   const title = keyRefused ? keyRefusedTitle : described.title
   return {
-    label: keyRefused ? "Key refused" : partly ? "Partly read" : described.label,
+    label: keyRefused ? "Key refused" : last !== undefined ? last[0] : partly ? "Partly read" : described.label,
     title: sentences === undefined ? title : `${title} ${sentences}`,
-    tone: keyRefused || partly ? "warn" : described.tone,
+    tone: keyRefused || partly || last !== undefined ? "warn" : described.tone,
     ...(sentences === undefined ? {} : { notRead: sentences })
   }
 }
@@ -408,6 +443,12 @@ const describeState = (processing: Processing, pipeline?: Availability): Describ
           ? { label: "Ready", title: "Enriched; the description may not be in the file's language.", tone: "done" }
           : { label: "Ready", title: "Converted and enriched.", tone: "done" }
     case "ready_base":
+      if (why === "section_map_unavailable" && processing.enrichAgain === true) {
+        return { label: "Not enriched", title: "Section data was unavailable. If the saved note is eligible, Enrich again in the Note panel may reread the original locally. If this happens again, check the cause in Operations before retrying.", tone: "muted" }
+      }
+      if (why === "model_not_configured" && processing.enrichAgain === true) {
+        return { label: "Not enriched", title: "Enrichment was skipped when this file was processed. Check the model settings and Operations before using Enrich again in the Note panel.", tone: "muted" }
+      }
       return { label: "Not enriched", title: notEnrichedTitle(why), tone: "muted" }
     case "not_read":
       return {
@@ -429,7 +470,10 @@ export const enrichAgainWaitingCell = "Waiting to be enriched again."
 export const enrichAgainTitle = (
   processing: { readonly state: string; readonly why?: string | undefined; readonly media?: boolean | undefined }
 ): string => {
-  const base = "Describe this file again from its stored base, with no new conversion. A repeat may cost up to USD 0.50 and may end the same way."
+  const reread = processing.state === "ready_base"
+    ? " If section data is missing, Knowledge OS may first reread the original DOCX, PDF or CSV locally."
+    : ""
+  const base = `Describe this file again from its stored base.${reread} A repeat may cost up to USD 0.50 and may end the same way.`
   return processing.state === "ready" && processing.why === "described_capped" && processing.media !== true
     ? `${base} The partial description is replaced by the plain base while the new one runs. A repeat that fails leaves the plain base.`
     : base

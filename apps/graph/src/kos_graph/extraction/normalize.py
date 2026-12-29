@@ -5,6 +5,8 @@ from __future__ import annotations
 import itertools
 import re
 import unicodedata
+from functools import lru_cache
+from html import unescape
 
 _APOSTROPHES = "'’ʼ`′"
 _RU = {"а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k",
@@ -28,6 +30,48 @@ def normalise(text: str) -> str:
             continue
         out.append(" " if unicodedata.category(ch).startswith("P") else ch)
     return _SPACES.sub(" ", "".join(out)).strip()
+
+
+# ---- a note's text as names are looked for in it. For reading only: no key and no stored text is made of it
+
+_ATTRIBUTES = r'(?:\s+[a-z-]+="[^"<>]*")*\s*/?'
+_CELL_TAG = re.compile(rf"(?<!\\)</?(?:table|caption|thead|tbody|tfoot|tr|th|td){_ATTRIBUTES}>", re.IGNORECASE)
+_ROW_EDGE = re.compile(rf"(?<!\\)(<tr{_ATTRIBUTES}>)|(?<!\\)</?(?:tr|table){_ATTRIBUTES}>", re.IGNORECASE)
+_LINE_TAG = re.compile(rf"(?<!\\)<br{_ATTRIBUTES}>", re.IGNORECASE)
+_ANCHOR_TAG = re.compile(rf"(?<!\\)</?a{_ATTRIBUTES}>", re.IGNORECASE)
+_REFERENCE = re.compile(r"&(?:amp|lt|gt|#\d{1,4});")
+_ESCAPED = re.compile(r"\\([!-/:-@\[-`{-~])")
+_SIGN = re.compile(r"(?<=[^\s<>|=~])[<>|=~]+|(?<![<>|=~])[<>|=~]+(?=[^\s<>|=~])")      # a run of signs that touches a word
+
+
+def apart(text: str) -> str:
+    """The text with the signs that the converters and the note's format write beside a word set apart from it. `normalise` keeps a symbol, so
+    `<td>` before a name makes another word of the name's first word. A tag of a table is a cell's border (` | `), `<br>` a line end, an
+    anchor's tag a space; then a reference is its character, an escaped mark the mark, and `<`, `>`, `|`, `=`, `~` stand by themselves. Text in
+    angle brackets that is no such tag stays text, and other symbols stay in their word (`C++`)."""
+    if not any(sign in text for sign in "<>|=~&\\"):
+        return text
+    text = _ANCHOR_TAG.sub(" ", _LINE_TAG.sub("\n", _CELL_TAG.sub(" | ", text)))
+    text = _ESCAPED.sub(r"\1", _REFERENCE.sub(lambda m: unescape(m[0]), text))
+    return _SIGN.sub(r" \g<0> ", text)
+
+
+def cells(text: str) -> list:
+    """`apart`'s text between cell borders. Empty when nothing had to be set apart."""
+    view = apart(text)
+    return [] if view == text else [cell for cell in view.split("|") if cell.strip()]
+
+
+def rows(text: str) -> list:
+    """The `cells` of each row of the tables written with tags. A row ends at the next edge of a row or a table."""
+    edges = list(_ROW_EDGE.finditer(text))
+    return [cells(text[edge.start():after.start() if after else len(text)]) for edge, after in itertools.zip_longest(edges, edges[1:]) if edge[1]]
+
+
+def beside(text: str) -> str:
+    """The text as written and, past a border, as `apart` reads it, when that differs: what is found in the text stays found."""
+    view = apart(text)
+    return text if view == text else f"{text}\n|\n{view}"
 
 
 def _loosen(word: str) -> str:
@@ -150,11 +194,16 @@ def word_keys(text: str) -> list:
     return [word_key(w) for w in normalise(text).split(" ") if w]
 
 
+@lru_cache(maxsize=8)
+def _keys_in(text: str) -> frozenset:
+    return frozenset(word_keys(beside(text)))
+
+
 def names_form(text: str, form: str) -> bool:
     """SPEC-326 B1: whether a text names a form (a name or an alias): the matched words `s` of the form's `k` words satisfy
     `s >= min(k, 2)` and `s / k >= 0.6`, a form word being matched by an equal word key of the text or by a prefix match."""
     mine = list(dict.fromkeys(word_keys(form)))
-    theirs = set(word_keys(text))
+    theirs = _keys_in(text)
     if not mine or not theirs:
         return False
     s = sum(1 for word in mine if word in theirs or any(prefix_match(word, other) for other in theirs))

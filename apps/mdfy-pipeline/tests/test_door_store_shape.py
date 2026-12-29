@@ -26,7 +26,7 @@ def test_the_store_has_the_shape_the_backup_names(tmp_path, made_by):
                 db.execute(statement)
             db.execute(f"PRAGMA user_version = {published['version']}")
             db.commit()
-            assert backup.shape(db) == published["shape"]
+            assert backup.shape(db) == published["shape"] == backup.EARLIER[DATABASE_NAME]
     DoorStore(tmp_path).close()
     with closing(sqlite3.connect(tmp_path / DATABASE_NAME)) as db:
         assert backup.shape(db) == backup.SCHEMAS[DATABASE_NAME]

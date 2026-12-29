@@ -16,7 +16,7 @@ from helpers import Env, lake_values
 TODAY = dt.date(2026, 11, 12)
 CID1, CID2 = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 
-BODY1 = ("# Планёрка по плану\n\nПланёрка 3 ноября. Участники: Берик Нурланов, Камила Нурланова.\n\n"
+BODY1 = ("# Планёрка по плану\n\nПланёрка 3 ноября 2026. Участники: Берик Нурланов, Камила Нурланова.\n\n"
          "Камила попросила Тимура отправить план до 6 ноября. Задача пока в работе.\n\nБюджет остаётся прежним.")
 Q_ASK = "Камила попросила Тимура отправить план до 6 ноября."
 BODY2 = ("# Планёрка, продолжение\n\nПланёрка 10 ноября. Kamila Nurlanova сообщила, что план отправлен.\n\n"
@@ -46,7 +46,7 @@ def hand_off(env, p, outcome):
 
 def first_note(env, reader):
     raw = make_note(reader, "one", BODY1, doc_type="meeting_notes", people=["Камила Нурланова", "Тимур"],
-                    title="Планёрка по плану", date="3 ноября", parties=[("Камила Нурланова", "участница"), ("Берик Нурланов", None)])
+                    title="Планёрка по плану", date="3 ноября 2026", parties=[("Камила Нурланова", "участница"), ("Берик Нурланов", None)])
     answers = [answer(
         obj("p1", "person", "Камила Нурланова", Q_ASK, aliases=["Камила"]),
         obj("p2", "person", "Тимур", Q_ASK),
@@ -54,8 +54,8 @@ def first_note(env, reader):
         link("l1", "assigned_to", "t1", "p2", Q_ASK),
         date("d1", "l1", "до 6 ноября", "ends", Q_ASK),
         value("v1", "t1", "state", "in progress", "Задача пока в работе."),
-        obj("m", "meeting", "Планёрка", "Планёрка 3 ноября.", match="M-REC"),
-        date("d2", "m", "3 ноября", "holds_at", "Планёрка 3 ноября."),
+        obj("m", "meeting", "Планёрка", "Планёрка 3 ноября 2026.", match="M-REC"),
+        date("d2", "m", "3 ноября 2026", "holds_at", "Планёрка 3 ноября 2026."),
         obj("x", "person", "Призрак", "Этого в заметке нет."),
     )]
     p, outcome = run_note(env, reader, raw, CID1, 1, answers, file="FILE-1")
@@ -100,7 +100,7 @@ def test_the_draft_keeps_every_item_its_quote_state_and_decision_and_the_blocks_
     assert items["p1"]["quote_found"] == 1 and items["p1"]["decision"] == "new" and items["p1"]["object_id"]
     assert items["m"]["decision"] == "recorded_meeting"
     draft = json.loads(drafts[0]["draft_json"])
-    assert draft["reference"]["document_date"] == {"as_written": "3 ноября", "resolved": "2026-11-03"}
+    assert draft["reference"]["document_date"] == {"as_written": "3 ноября 2026", "resolved": "2026-11-03"}
     date_item = next(i for i in draft["items"] if i["id"] == "d1")
     assert date_item["as_written"] == "до 6 ноября" and date_item["date_kind"] == "ends" and "resolved" not in json.dumps(date_item)
     blocks = {r["block"]: r for r in store.q("SELECT * FROM draft_blocks")}

@@ -20,7 +20,9 @@ import { makePace } from "./pace.ts"
 import { schema } from "./schema.ts"
 import { claimSession } from "./session.ts"
 import { isReplacedHistory } from "./restored.ts"
-import { whyFailed, whyStopped } from "./stopped.ts"
+import { whyFailed, whyStopped, whyWaiting } from "./stopped.ts"
+import { EVERY, makeWatch } from "./unsaved.ts"
+import { browserStore } from "../replica.ts"
 import { workspace } from "../workspace.ts"
 import { render, rendering } from "./updates.ts"
 import LakeWorker from "./worker.ts?worker"
@@ -55,8 +57,7 @@ const LakeLive = Layer.unwrap(Effect.promise(claimSession).pipe(Effect.map((sess
       schema,
       batchUpdates: pace.update,
       keepResults: pace.keeping,
-      storeId: workspace.storeId,
-      syncPayload: workspace.syncPayload
+      ...browserStore(workspace)
     }
   )
 )))
@@ -78,11 +79,13 @@ type LakeState =
   // window: LiveStore then keeps everything in memory, and a reload loses it.
   | { readonly state: "ready"; readonly persisted: boolean }
   | { readonly state: "failed"; readonly message: string }
-  // The store stopped after it opened, so changes made from now on aren't saved.
-  | { readonly state: "stopped"; readonly message: string }
+  // The store stopped after it opened, so the page takes no more changes. `unsaved` made before that weren't saved.
+  | { readonly state: "stopped"; readonly message: string; readonly unsaved: number }
 
 const [state, setState] = createSignal<LakeState>({ state: "starting" })
 const [replaced, setReplaced] = createSignal(false)
+// How many changes made on this page wait to be saved, once one of them has waited too long (unsaved.ts), otherwise 0.
+const [waiting, setWaiting] = createSignal(0)
 
 // Whether the tab stopped because the server's history was replaced, as a restore does (restored.ts).
 export const lakeReplaced = (): boolean => replaced()
@@ -104,6 +107,15 @@ export const lakeStopped = (): string | undefined => {
   return current.state === "stopped" ? current.message : undefined
 }
 
+// That changes made on this page still wait to be saved, while they do and the store runs; otherwise undefined.
+export const lakeWaiting = (): string | undefined => state().state === "ready" && waiting() > 0 ? whyWaiting(waiting()) : undefined
+
+// How many changes made on this page before the stop aren't saved in this browser.
+export const lakeUnsaved = (): number => {
+  const current = state()
+  return current.state === "stopped" ? current.unsaved : 0
+}
+
 // Whether this browser is getting the Lake from the server for the first time.
 export const lakeReceiving = (): boolean => state().state === "receiving"
 
@@ -122,6 +134,12 @@ export const lake = (): LakeStore.LakeStore["Service"] => {
 // workspace (src/index.tsx): a page of a workspace the server doesn't have opens nothing, so no
 // store is made for it in the browser's file system.
 export const openLake = (): void => {
+  // Only the page has text that was typed and not taken yet, so the browser asks before the page is left while a field or picker
+  // holds some (src/screen/typed.ts), whatever the store does. LiveStore asks while a change isn't saved in this browser, but no
+  // longer once it stopped. The page takes no change then, so an unsaved one can only be copied from it: it asks for those too.
+  window.addEventListener("beforeunload", (event) => {
+    if (lakeUnsaved() > 0 || document.querySelector("[data-typed]") !== null) event.preventDefault()
+  })
   void runtime.runPromise(Effect.gen(function*() {
     return yield* LakeStore.LakeStore
   })).then(
@@ -141,10 +159,14 @@ export const openLake = (): void => {
           queueMicrotask(() => stop?.())
         })
       }
+      const watch = makeWatch()
+      const watching = store.persisted ? setInterval(() => setWaiting(watch.look(store.unsavedChanges())), EVERY) : undefined
       void runtime.runPromise(store.stopped).then((stopped) => {
+        clearInterval(watching)
         console.error("The Lake stopped", stopped)
         setReplaced(isReplacedHistory(stopped))
-        setState({ state: "stopped", message: whyStopped(stopped) })
+        const unsaved = store.unsaved()
+        setState({ state: "stopped", message: whyStopped(stopped, unsaved), unsaved })
       })
     },
     (error: unknown) => {

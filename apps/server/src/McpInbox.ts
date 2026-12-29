@@ -3,7 +3,8 @@
 //
 // - A tool holds no inbox logic: it checks its input by the schema below, asks `GraphInbox` (one short-lived child of the module's own MCP
 //   server, GraphInbox.ts) and returns the answer. A refusal is the tool's failure with `{reason, entry?, field?}`: the module's reason as it
-//   gives it, `graph_busy` while a graph run is in hand, or the reason the module could not be asked.
+//   gives it, `graph_busy` while a graph run is in hand, `update_in_progress` while an update can still be undone, or the reason the
+//   module could not be asked.
 // - `by`, who decides, is the server's and is never the agent's: `owner's agent (MCP: <client>)`, the client's name as it gave it in
 //   `initialize`. `basis`, the reason in the agent's words, is required on every writing tool. `price_in`, `price_out` and `route` of the
 //   module's `types_preview` are not offered: the server's route is the one `GraphRun` reports (`auto` when it reports none: the module then

@@ -5,9 +5,10 @@
 // its current version's size, its media type and modification time. A row here looks as a
 // property's row does, with an icon and a name in the name column, but its name is plain text:
 // it can't be renamed, so it doesn't answer the pointer. A file that is gone from the folder
-// keeps its last folder and path, and says so. An uploaded file has neither. The media type is
-// what the file's name says of its bytes; "Modified" is the file's modification time when its
-// current version was first seen.
+// keeps its last folder and path, and says so. An uploaded file has neither. "Same content" names
+// the other files that have the same bytes, when there are any (src/sameContent.tsx). The media
+// type is what the file's name says of its bytes; "Modified" is the file's modification time when
+// its current version was first seen.
 //
 // `FileContent` is a panel of its own under the sheet, a framed surface, with the bytes of the
 // version shown: a bar with its title and the download icon, and under it the file itself when the
@@ -24,13 +25,14 @@ import {
   Clock,
   Download,
   File as FileIcon,
+  Files,
   Folder,
   FolderTree,
   HardDrive,
   Shapes,
   Trash2
 } from "lucide-solid"
-import { createResource, createSignal, type JSX, Match, Show, Switch } from "solid-js"
+import { createMemo, createResource, createSignal, type JSX, Match, Show, Switch } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import {
   contentAddress,
@@ -45,6 +47,7 @@ import { FileHistory } from "./fileHistory.tsx"
 import { live } from "./lake/live.ts"
 import { nameOf, objectById, shownTypeOf } from "./objects.ts"
 import { objectPath } from "./paths.ts"
+import { otherFiles, SameContentList } from "./sameContent.tsx"
 import { typeById } from "./schema.ts"
 import { ObjectTile, OpenTile } from "./typeMarks.tsx"
 
@@ -55,6 +58,10 @@ export function FileRows(props: { readonly id: string }): JSX.Element {
     const id = file()?.folderId
     return id === null || id === undefined ? undefined : objectById(id)
   }
+  const others = createMemo(() => {
+    const version = file()?.version
+    return version === null || version === undefined ? [] : otherFiles(props.id, version.contentId)
+  })
   return (
     <Show when={file()}>
       {(file) => (
@@ -76,6 +83,11 @@ export function FileRows(props: { readonly id: string }): JSX.Element {
           <Show when={file().gone}>
             <Row icon={CircleOff} name="In the folder">
               <span class="kos-sheet-text">Gone from the watched folder. Its data is kept.</span>
+            </Row>
+          </Show>
+          <Show when={others().length > 0}>
+            <Row icon={Files} name="Same content">
+              <SameContentList files={others()} />
             </Row>
           </Show>
           <Show when={file().version}>

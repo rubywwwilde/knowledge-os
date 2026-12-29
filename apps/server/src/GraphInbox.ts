@@ -16,6 +16,7 @@
 //   pipeline state is needed to read or decide.
 // - **While a graph run is in hand** a writing call is refused `graph_busy` before any child starts; a writing call the module answers
 //   `in_use` (a command typed in a shell holds the store's lock) is `graph_busy` too. Reading calls go on: they take no lock.
+// - **While an update can still be undone** (UpdatePause.ts) a writing call is refused `update_in_progress`, before anything else.
 // - **`by` is the server's**: the page's decisions are `owner (Inbox page)`, the app's MCP's `owner's agent (MCP: <client>)` (the name cleaned and cut to 60 characters). A request never
 //   carries it.
 // - The child's own log is relayed into the server's log through `pipelineStderr` with `graphFields`, as a run's is. Nothing here logs a name,
@@ -30,6 +31,7 @@ import * as DataDir from "./DataDir.ts"
 import { type ApplyWay, defaultGraphLaunch, graphFields, GraphRun, type GraphStatus, type StartJob } from "./GraphRun.ts"
 import { graphEnvironment } from "./PipelineEnvironment.ts"
 import { pipelineStderr, traceFor, type TraceFields } from "./PipelineProcess.ts"
+import { updatePaused } from "./UpdatePause.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 
 // ---- What the callers read ---------------------------------------------------------------------------------------------
@@ -561,7 +563,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphInboxDeps): Effect.fn
 
   const inSlot = <A, E>(options: SessionOptions, script: (ask: Ask) => Effect.Effect<A, E>) =>
     Effect.gen(function*() {
-      const why = yield* unavailable
+      const why = options.writes && updatePaused() ? "update_in_progress" : yield* unavailable
       if (why !== undefined) {
         yield* trace("GRAPH_INBOX_REFUSED", { operation_id: options.operationId, channel: options.channel, tool: "-", reason: why, entry: "-" }, 9)
         return yield* new GraphInboxRefused({ reason: why })

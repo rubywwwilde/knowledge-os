@@ -4,30 +4,35 @@
 // @effect-diagnostics anyUnknownInErrorContext:off
 // @effect-diagnostics unstableApiUsage:off
 import { NodeCrypto, NodeHttpServer, NodeServices } from "@effect/platform-node"
-import { assert, describe, it, vi } from "@effect/vitest"
+import { assert, describe, expect, it, vi } from "@effect/vitest"
 import { BlobStore } from "./BlobStore.ts"
+import { browserReplica, protectedReplica } from "./BrowserReplica.ts"
 import * as LakeStore from "@knowledge-os/lake/LakeStore"
 import { Objects } from "@knowledge-os/lake/operations"
 import { Reads } from "@knowledge-os/lake/queries"
 import { webApp } from "@knowledge-os/lake/testing"
 import { makeAdapter } from "@livestore/adapter-node"
-import { UnknownError } from "@livestore/common"
+import { BackendIdMismatchError, UnknownError } from "@livestore/common"
+import { EventSequenceNumber } from "@livestore/common/schema"
 import { makeWsSync } from "@livestore/sync-cf/client"
 import { ConfigProvider, Context, Effect, Exit, Layer, Option, Path, Schema, Scope, Stream } from "effect"
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { RpcTest } from "effect/rpc"
+import { createHash } from "node:crypto"
 import { subscribe, unsubscribe } from "node:diagnostics_channel"
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer, request as httpRequest } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { afterEach, beforeEach } from "vitest"
+import { afterEach, beforeEach, onTestFinished } from "vitest"
 import * as DataDir from "./DataDir.ts"
 import { GraphRun } from "./GraphRun.ts"
 import { PipelineView } from "./PipelineView.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncHandlers, SyncRpcs } from "./SyncServer.ts"
+import { updaterState } from "./testing.ts"
+import * as FolderWatch from "./FolderWatch.ts"
 import { FolderWatches } from "./FolderWatches.ts"
 import { CurrentWorkspace, type Workspace } from "./Workspace.ts"
 import * as Workspaces from "./Workspaces.ts"
@@ -775,6 +780,115 @@ describe("addresses and the creation route", () => {
   })
 })
 
+describe("browser installation identity", () => {
+  const install = "a".repeat(32)
+  const mark = (root: string, token: string) => {
+    writeFileSync(join(root, "knowledge-os-store.json"), JSON.stringify({ format: 1, role: "data", install: token }))
+  }
+
+  it("refuses a managed installation with an invalid or mismatched record", async () => {
+    const root = freshRoot()
+    mark(root, "bad")
+    await expect(serveOn("light", root)).rejects.toThrow()
+    mark(root, install)
+    const state = freshRoot()
+    writeFileSync(join(state, "setup.json"), JSON.stringify({ format: 1, install: "b".repeat(32) }))
+    await expect(serveOn("light", root, { KWIZ_UPDATER_STATE: state })).rejects.toThrow()
+    assert.lengthOf(blocks("WORKSPACES_INVALID").filter(row => row.reason === "installation_invalid"), 2)
+  })
+
+  it("keeps development and standalone starts distinct from a missing managed identity", async () => {
+    const root = freshRoot()
+    const state = freshRoot()
+    assert.isUndefined(await browserReplica(root, ""))
+    await expect(serveOn("light", root, { KWIZ_UPDATER_STATE: state })).rejects.toThrow()
+    assert.lengthOf(blocks("WORKSPACES_INVALID").filter(row => row.reason === "installation_invalid"), 1)
+    writeFileSync(join(state, "launcher-config.json"), JSON.stringify({ clone: "/app", plist: null }))
+    const launcher = await browserReplica(root, state)
+    assert.match(launcher!, /^[0-9a-f]{64}$/)
+    assert.strictEqual(await browserReplica(root, state), launcher)
+    // Kept over a restart of the Mac, which can give the same folder another device number.
+    const folder = statSync(state, { bigint: true })
+    assert.strictEqual(launcher, createHash("sha256").update(`browser:launcher:${folder.ino}:${folder.birthtimeNs}`).digest("hex"))
+    writeFileSync(join(state, "generation.json"), JSON.stringify({ kind: "ordinary", install }))
+    await expect(browserReplica(root, state)).rejects.toThrow()
+    writeFileSync(join(state, "setup.json"), JSON.stringify({ format: 1, install }))
+    await expect(browserReplica(root, state)).rejects.toThrow()
+    mark(root, install)
+    assert.notStrictEqual(await browserReplica(root, state), launcher)
+    assert.strictEqual(await browserReplica(root, state), await browserReplica(root, ""))
+  })
+
+  it("binds protected copies to the verified setup, which survives a restore", () => {
+    const profile = "00000000-0000-4000-8000-000000000001"
+    const other = "00000000-0000-4000-8000-000000000002"
+    assert.match(protectedReplica(profile), /^[0-9a-f]{64}$/)
+    assert.notStrictEqual(protectedReplica(profile), protectedReplica(other))
+    assert.throws(() => protectedReplica(undefined))
+    assert.throws(() => protectedReplica("broken"))
+  })
+
+  it("allows native MCP and refuses browser and stale clients at both addresses", async () => {
+    const root = freshRoot()
+    mark(root, install)
+    const { port } = await serveOn("app", root)
+    const origin = `http://127.0.0.1:${port}`
+    const header = "x-kwiz-replica"
+    const token = (await fetch(origin + "/workspaces")).headers.get(header)!
+    for (const path of ["/mcp", "/w/default/mcp"]) {
+      const client = await mcpAt(port, path)
+      assert.isAbove((await client.tools()).length, 0)
+      for (const browser of [{ origin }, { "sec-fetch-site": "same-origin" }, { "sec-fetch-dest": "empty" }]) {
+        assert.strictEqual((await send(port, "POST", path, { headers: { [header]: token, ...browser } })).status, 403)
+      }
+      assert.strictEqual((await send(port, "POST", path, { headers: { [header]: "b".repeat(64) } })).status, 409)
+    }
+  })
+
+  it("pins browser writes to the installation while serving native tools", async () => {
+    const root = freshRoot()
+    mark(root, install)
+    const { port } = await serveOn("light", root)
+    const origin = `http://127.0.0.1:${port}`
+    const header = "x-kwiz-replica"
+    const registry = await fetch(origin + "/workspaces")
+    const pinned = registry.headers.get(header)!
+    assert.match(pinned, /^[a-f0-9]{64}$/)
+    assert.strictEqual(registry.headers.get("cache-control"), "no-store")
+    const createWith = (token?: string) => send(port, "POST", "/workspaces", {
+      body: JSON.stringify({ id: "team", name: "Team" }),
+      headers: { origin, "content-type": "application/json", ...(token ? { [header]: token } : {}) }
+    })
+    assert.strictEqual((await createWith()).status, 409)
+    assert.strictEqual((await createWith("b".repeat(64))).status, 409)
+    assert.strictEqual((await createWith(pinned)).status, 201)
+    assert.strictEqual((await create(port, { id: "tools", name: "Tools" })).status, 201)
+    assert.lengthOf(blocks("BROWSER_WRITE_REFUSED"), 2)
+  })
+
+  it.effect("refuses a legacy or divergent sync session even with the same backend and cursor", () =>
+    Effect.gen(function*() {
+      const history = yield* SyncHistory
+      const client = yield* RpcTest.makeClient(SyncRpcs)
+      const storeId = "workspace-b"
+      const live = false
+      const backendId = yield* history.backendId(storeId)
+      const request = { storeId, live, cursor: Option.some({ backendId, eventSequenceNumber: EventSequenceNumber.Global.make(0) }) }
+      for (const payload of [{}, { replica: "b".repeat(64) }]) {
+        const pulled = yield* client["SyncWsRpc.Pull"]({ ...request, payload }).pipe(Stream.runCollect, Effect.flip)
+        assert.instanceOf(pulled, BackendIdMismatchError)
+        const pushed = yield* client["SyncWsRpc.Push"]({ storeId, batch: [], backendId: Option.some(backendId), payload }).pipe(Effect.flip)
+        assert.instanceOf(pushed, BackendIdMismatchError)
+      }
+      yield* client["SyncWsRpc.Pull"]({ ...request, payload: { replica: install } }).pipe(Stream.runCollect)
+      assert.strictEqual(yield* history.head(storeId), 0)
+      assert.lengthOf(blocks("SYNC_REFUSED").filter(row => row.reason === "installation_changed"), 4)
+    }).pipe(
+      Effect.provide(SyncHandlers.pipe(Layer.provideMerge(SyncHistory.layer(":memory:")), Layer.provide(NodeCrypto.layer))),
+      Effect.provideService(CurrentWorkspace, { ...workspaceNamed("b", "/data/workspaces/b"), replica: install })
+    ))
+})
+
 // ---- The sync route refuses another workspace's store (AC-5) ------------------------------------------------------------
 
 describe("a workspace's sync endpoint", () => {
@@ -949,6 +1063,47 @@ describe("one server with the default and two workspaces", () => {
     }
     assert.deepEqual(listing(root), before)
   })
+  // SPEC-348, AC-1: every route that answers for something stored, while the copy made before an update can still be returned.
+  it("stores nothing over HTTP while an update can still be undone, and still answers the update's own check", async () => {
+    const [root, library] = [freshRoot(), freshRoot()]
+    const update = updaterState()
+    try {
+      const { port } = await serveOn("app", root, { GRAPH_DATA_DIR: join(root, "graph") })
+      assert.strictEqual((await create(port, { id: "team", name: "Team" })).status, 201)
+      const json = { "content-type": "application/json" }
+      const contentId = `sha256:${"a".repeat(64)}`
+      const message = "The app is being updated. Try again in a few minutes."
+      // What each route answers now, and what the same request answers once the update is over.
+      const table: ReadonlyArray<readonly [path: string, headers: Record<string, string>, body: string, status: number, answer: object, after: number]> = [
+        ["/files?name=note.txt", {}, "note", 503, { message }, 200],
+        ["/folders", json, JSON.stringify({ path: library }), 503, { message }, 200],
+        ["/processing/enrich-again", json, JSON.stringify({ fileId: "none", contentId }), 503, { reason: "update_in_progress", message }, 404],
+        ["/graph/inbox/decision", json, JSON.stringify({ entry: "P-0001", action: "accept" }), 409, { reason: "update_in_progress" }, 409]
+      ]
+      const before = listing(root)
+      update.pause()
+      const created = await create(port, { id: "late", name: "Late" })
+      assert.deepStrictEqual([created.status, created.json], [503, { message }])
+      for (const base of ["", "/w/team"]) {
+        for (const [path, headers, body, status, answer] of table) {
+          const given = await send(port, "POST", base + path, { headers, body })
+          assert.deepStrictEqual([base + path, given.status, given.json], [base + path, status, answer])
+        }
+        assert.strictEqual((await send(port, "GET", `${base}/operations/status`)).status, 200)
+      }
+      assert.deepStrictEqual(listing(root), before)
+
+      update.resume()
+      assert.strictEqual((await create(port, { id: "late", name: "Late" })).status, 201)
+      for (const [path, headers, body, , answer, after] of table) {
+        const given = await send(port, "POST", path, { headers, body })
+        assert.strictEqual(given.status, after, path)
+        assert.notDeepEqual(given.json, answer, path)
+      }
+    } finally {
+      update.remove()
+    }
+  })
   it("keeps each workspace's Lake, files, folders and sync apart", async () => {
     const root = freshRoot()
     // The default's graph store outside the root: no other workspace may watch it or a folder that holds it.
@@ -1045,6 +1200,12 @@ describe("one server with the default and two workspaces", () => {
 
 describe("the history of a file in an ordinary workspace", () => {
   it("lists the versions over HTTP and MCP and opens an earlier original, in every workspace", async () => {
+    // The files change on the disk, and this test is about their history, not about the file system's reports, which
+    // macOS gives many seconds late, or never, on a busy machine: the watch looks again soon without one.
+    const { watch } = FolderWatch
+    const looking = vi.spyOn(FolderWatch, "watch").mockImplementation((folder, options, ...rest) =>
+      watch(folder, { ...options, recheck: "1 second" }, ...rest))
+    onTestFinished(() => looking.mockRestore())
     const root = freshRoot()
     const graph = freshRoot()
     const { port } = await serveOn("app", root, { GRAPH_DATA_DIR: graph })

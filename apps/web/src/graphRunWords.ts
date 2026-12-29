@@ -81,7 +81,7 @@ export const RefusedAnswer = Schema.Struct({ reason: Schema.String, operationId:
 const harnessReasons: Readonly<Record<string, string>> = {
   harness_not_configured: "The Harness route is chosen for the graph, but its job isn't set up.",
   harness_key_by_variable: "The Harness job's key is set by a variable; it must be named in a file or the Keychain.",
-  harness_key_missing: "The Harness job's key isn't found.",
+  harness_key_missing: "The Harness job's key isn't there or can't be used now: Models says what to do.",
   harness_egress_none: "No rule lets notes go to the Harness job's model.",
   harness_profile_refused: "The Harness runs only on an instance of invented data.",
   spend_cap_invalid: "The Harness spend cap for one run is out of range.",
@@ -99,6 +99,8 @@ const harnessReasons: Readonly<Record<string, string>> = {
   model_unavailable: "the model could not be reached",
   harness_request_limit: "the note is too large for one Harness reading",
   harness_repeat: "the agent repeated the same step, or the same few steps, over and over, so its reading was stopped before it wrote an answer that could be kept",
+  harness_no_progress: "the agent wrote nothing new for many requests in a row, so its reading was stopped before it wrote an answer that could be kept",
+  harness_reply_cut: "the model's replies were cut off at their limit more than once, so the reading was stopped before an answer that could be kept",
   harness_input_limit: "the note's files are too large for the Harness",
   note_too_long: "the note is too long for the graph to read",
   harness_staged_only: "the Harness route runs the staged passes only",
@@ -119,11 +121,13 @@ const unavailable: Readonly<Record<string, string>> = {
   off: "The graph's model is switched off.",
   job_without_egress: "The graph's model has no rule that lets notes go to it.",
   key_by_variable: "The graph's key is set by a variable; it must be named in a file or the Keychain.",
-  key_missing: "The graph's key isn't found.",
+  key_missing: "The graph's key isn't there or can't be used now: Models says what to do.",
+  key_file_unsafe: "The key's file is not used: it must be an ordinary file, not a link, that belongs to you and that only you can read (chmod 600). Models names the file.",
   egress_none: "No rule lets notes go to the graph's model.",
   graph_not_set_up: "The graph isn't set up for this workspace. Set it up with the four commands of the install guide, \"First start\", step 2; the files already here stay as they are.",
   already_running: "A graph run is in progress.",
-  host_shutdown: "The server is stopping."
+  host_shutdown: "The server is stopping.",
+  update_in_progress: "The app is being updated. Try again in a few minutes."
 }
 
 // Why a finished run ended as it did, or a note was not done: the module's own reasons and the server's.
@@ -137,6 +141,7 @@ const ended: Readonly<Record<string, string>> = {
   owner_missing: "no owner is recorded for this graph yet",
   store_in_use: "another graph run is using the store",
   no_marker: "the graph's mark was not found here: it was renamed or moved to the trash, or this graph store belongs to other data; see the install guide, \"First start\", step 2",
+  setup_incomplete: "an earlier write of the graph was cut off; run the command with --separate-user-types from the install guide's \"First start\", step 2, again: it finishes the write's check or says what to do; see also \"When a stage does not run\"",
   store_not_bound: "the set-up was begun and not finished; run the third command of the install guide's \"First start\", step 2, again",
   marker_mismatch: "the graph's mark was not found here: it was renamed or moved to the trash, or this graph store belongs to other data; see the install guide, \"First start\", step 2",
   flag_missing: "the run wasn't allowed to write",
@@ -232,12 +237,17 @@ export const runningLine = (run: Pick<RunningRun, "phase" | "notes" | "job">): s
 export const lastLine = (last: LastRun): string => {
   const counts = last.counts
   if (last.job !== "apply" && last.outcome === "done" && last.stopped === undefined && counts !== undefined) {
-    // A file that has no note is neither updated nor waiting (T-419): it counts with the unchanged ones here, and its own line says how many.
-    const noNote = last.skippedReasons?.["no_note"] ?? 0
-    if (counts.notes === 0 || (counts.notes !== undefined && counts.notes > 0 && counts.notes === noNote)) return "No notes to update"
-    if (counts.notes !== undefined && counts.notes > 0 && counts.notes === (counts.unchanged ?? 0) + noNote) return "All notes already up to date"
+    // A file that has no note is neither updated nor waiting (T-419), nor is one that is not in a watched folder: it counts with the
+    // unchanged ones here, and its own line says how many.
+    const nothing = (last.skippedReasons?.["no_note"] ?? 0) + (last.skippedReasons?.["not_watched"] ?? 0)
+    if (counts.notes === 0 || (counts.notes !== undefined && counts.notes > 0 && counts.notes === nothing)) return "No notes to update"
+    if (counts.notes !== undefined && counts.notes > 0 && counts.notes === (counts.unchanged ?? 0) + nothing) return "All notes already up to date"
   }
-  if (last.job !== "apply" && last.outcome === "not_done" && last.reason === undefined) return "Graph update incomplete"
+  if (last.job !== "apply" && last.outcome === "not_done" && last.reason === undefined) {
+    // Nothing failed and nothing was read: the lines below say why each note was skipped.
+    const allSkipped = last.stopped === undefined && counts?.["notes"] !== undefined && counts["notes"] > 0 && counts["skipped"] === counts["notes"]
+    return allSkipped ? "No note was read: every one was skipped" : "Graph update incomplete"
+  }
   const outcome = last.job === "apply" ? applyOutcomeWords(last.outcome) : outcomeWords(last.outcome)
   return last.reason === undefined ? outcome
     : `${outcome}: ${last.job === "apply" ? reasonWords(last.reason, last.route) : endedWords(last.reason, last.route, last)}`
@@ -283,7 +293,9 @@ export const countLines = (last: LastRun): ReadonlyArray<string> => {
   const unchanged = n("unchanged")
   if (unchanged !== undefined) lines.push(`${unchanged} already up to date`)
   const noNote = last.skippedReasons?.["no_note"] ?? 0
-  const skipped = n("skipped") === undefined ? undefined : n("skipped")! - noNote   // the files without a note are said on a line of their own
+  const notWatched = last.skippedReasons?.["not_watched"] ?? 0
+  // The files without a note and those not in a watched folder are said on lines of their own.
+  const skipped = n("skipped") === undefined ? undefined : n("skipped")! - noNote - notWatched
   if (skipped !== undefined && skipped > 0) lines.push(`${skipped} skipped`)
   if (skipped !== undefined && skipped > 0 && last.skippedReasons !== undefined) {
     const deferred = n("deferred")
@@ -291,7 +303,7 @@ export const countLines = (last: LastRun): ReadonlyArray<string> => {
       ? "The number of skipped notes awaiting finalization is unknown"
       : `Of the skipped notes, ${deferred} ${deferred === 1 ? "awaits" : "await"} finalization`)
     for (const [reason, total] of Object.entries(last.skippedReasons)) {
-      if (reason === "not_final" || reason === "no_note") continue
+      if (reason === "not_final" || reason === "no_note" || reason === "not_watched") continue
       switch (reason) {
         case "version_changed": lines.push(`The file or note version changed before extraction for ${plural(total, "item", "items")}`); break
         case "not_enriched": lines.push(plural(total, "final note lacks a description", "final notes lack descriptions")); break
@@ -306,6 +318,13 @@ export const countLines = (last: LastRun): ReadonlyArray<string> => {
   if (noNote > 0) {
     lines.push(`${plural(noNote, "file has", "files have")} no note, so the graph has nothing to read from ${noNote === 1 ? "it" : "them"}; ` +
       "each file's mark in the Library says why")
+  }
+  if (notWatched > 0) {
+    lines.push(notWatched === 1
+      ? "1 file isn't in a watched folder now, so its note was left out; what the graph already has from it stays. " +
+        "To have it read again, put the file back or watch its folder"
+      : `${notWatched} files aren't in a watched folder now, so their notes were left out; what the graph already has from them stays. ` +
+        "To have them read again, put the files back or watch their folders")
   }
   const notDone = n("notDone")
   if (notDone !== undefined) {

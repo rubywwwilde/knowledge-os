@@ -11,7 +11,8 @@ import { join } from "node:path"
 import { vi } from "vitest"
 import { decodeModelConfigCheck } from "./ModelConfigCheck.ts"
 import { ModelsPageCheck, type ModelsPageState } from "./Pipeline.ts"
-import { ModelsRoutes } from "./ModelsRoutes.ts"
+import { ModelsRoutes, withKeys, type ModelsAnswer } from "./ModelsRoutes.ts"
+import { keyNow, waitingKeysNow, type WaitingKey } from "./PipelineKeys.ts"
 
 const FILE = "layer = 'invented'\n"
 const SHA = createHash("sha256").update(FILE).digest("hex")
@@ -47,10 +48,10 @@ const checkJson = (over: Record<string, unknown> = {}) => JSON.stringify({
 const read = (over: Record<string, unknown> = {}): ModelsPageState =>
   ({ kind: "read", check: decodeModelConfigCheck(checkJson(over))!.page, at: new Date("2026-12-08T10:00:00Z") })
 
-const served = (state: () => ModelsPageState, dataDir: string) => Effect.acquireRelease(
+const served = (state: () => ModelsPageState, dataDir: string, waitingKeys?: () => Promise<ReadonlyArray<WaitingKey>>) => Effect.acquireRelease(
   Effect.sync(() => HttpRouter.toWebHandler(
     ModelsRoutes.pipe(Layer.provide([
-      Layer.succeed(ModelsPageCheck, ModelsPageCheck.of({ latest: Effect.sync(state) })),
+      Layer.succeed(ModelsPageCheck, ModelsPageCheck.of({ latest: Effect.sync(state), ...(waitingKeys === undefined ? {} : { waitingKeys }) })),
       ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: dataDir })),
       NodeHttpServer.layerHttpServices
     ])), { disableLogger: true })),
@@ -109,6 +110,43 @@ describe("GET /configuration/models", () => {
         [lines[0]!.state, lines[0]!.layer, lines[0]!.stages, lines[0]!.rules, lines[0]!.changed, lines[0]!.importance],
         ["read", "owner", 7, 1, false, 8])
     })))
+
+  it.effect("says where a missing key is expected on the owner's page alone, takes each key's state from the worker, and logs no place", () =>
+    withDir((dir) => Effect.gen(function*() {
+      writeFileSync(join(dir, "models.toml"), FILE)
+      const state = () => read({ jobs: [row({ job: "read_pages", key_source: "file", key: "missing" }), row({ job: "answer", provider: "other", key_source: "file", key: "missing" })] })
+      const keys: ReadonlyArray<WaitingKey> = [{ provider: "cloudy", reason: "key_file_unsafe", jobs: ["read_pages"],
+        place: { source: "file", path: "/invented/keys/models.env", name: "INVENTED_NAME" } }]
+      const waited = yield* served(state, dir, async () => keys)
+      const asked = yield* Effect.promise(() => waited())
+      const stateOf = (json: any, stage: string) => json.stages.find((s: any) => s.stage === stage).jobs[0].key.state
+      assert.deepStrictEqual(asked.json.waitingKeys, keys)
+      assert.deepStrictEqual([stateOf(asked.json, "page_reading"), stateOf(asked.json, "answer")], ["unsafe", "found"])
+      assert.notInclude(JSON.stringify(asked.lines), "/invented/keys")
+      assert.notInclude(JSON.stringify(asked.json.health), "/invented/keys")
+      // The worker does not answer: what the check saw stands, and no place is said.
+      const unanswered = yield* served(state, dir, async () => { throw new Error("invented") })
+      const silent = yield* Effect.promise(() => unanswered())
+      assert.strictEqual(silent.status, 200)
+      assert.isUndefined(silent.json.waitingKeys)
+      assert.strictEqual(stateOf(silent.json, "answer"), "missing")
+      // An agent's answer has the states and no place.
+      const { waitingKeys: _, ...bare } = asked.json as ModelsAnswer
+      assert.notInclude(JSON.stringify(withKeys(bare, keys, false)), "/invented/keys")
+    })))
+
+  it.effect("judges a key by the worker's answer, and by the check while the worker gives none", () =>
+    Effect.gen(function*() {
+      const waiting: ReadonlyArray<WaitingKey> = [{ provider: "p", reason: "key_missing", jobs: ["extract_graph"], place: { source: "env", name: "N" } }]
+      assert.deepStrictEqual(
+        [keyNow("extract_graph", "deferred", waiting), keyNow("extract_graph", "missing", []), keyNow("answer", "deferred", waiting), keyNow("answer", "unsafe", undefined)],
+        ["missing", "found", "deferred", "unsafe"])
+      // The place holds a key, but it is not used: it is neither missing nor unsafe.
+      assert.deepStrictEqual((["models_file_changed", "key_unreadable", "key_refused"] as const).map((reason) =>
+        keyNow("extract_graph", "missing", [{ ...waiting[0]!, reason }])), ["waiting", "waiting", "waiting"])
+      assert.isUndefined(yield* waitingKeysNow(undefined, "op"))
+      assert.isUndefined(yield* waitingKeysNow(() => undefined, "op"))
+    }))
 
   it.effect("lists the answer job alone in the answer stage, the router being retired (SPEC-326)", () =>
     withDir((dir) => Effect.gen(function*() {

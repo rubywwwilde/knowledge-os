@@ -6,7 +6,9 @@ no longer drops a link: `evidence.prepare` keeps a link whose doer is not named 
 
 2. `owner_task_from_assistant`: an `assigned_to` link to the owner from a new Task whose own quote and whose Task's quote both lie in the
    turns of an AI assistant (the assistant's advice is no promise of the owner).
-3. `task_without_doer`: a new Task with no `assigned_to` link left, dropped with its links, values and dates.
+3. `task_without_doer`: a new Task with no `assigned_to` link left to anyone who can be a doer. The Task is kept with its links, values and
+   dates and marked `doer_not_named` (SPEC-326 B4), and so is each fact of it; only an `assigned_to` link to what cannot be a doer goes. A
+   Task whose quote lies in an AI assistant's turn is dropped with all that hangs on it: advice is nobody's task until a person takes it on.
 
 A *turn* is what a chat line opens: `**Name:**` or `[2027-01-24 10:05] Name:`. A note has turns only when it holds a turn line of the owner and
 one of another speaker, so a to-do list under bold product labels has none. Logs carry counts only, never a name or a quote.
@@ -56,6 +58,7 @@ class Turns:
 @dataclass
 class Checked:
     drops: list = field(default_factory=list)      # [(item key, reason)], an item's `ikey`
+    unnamed: list = field(default_factory=list)    # the keys of the Tasks kept without a doer
     turns: int = 0                                 # the number of turn lines when the note has turns, else 0
     assistant_turns: int = 0                       # the number of those lines whose speaker is an assistant, else 0
     tasks: int = 0                                 # the Task items checked: found quote, not dropped before
@@ -274,29 +277,36 @@ def check(items: list, *, ranges: dict, registry, labels: dict, index, eligible,
         key = ikey(task)
         if task.get("match") != "new" or key in own_doer:
             continue
-        dropped[key] = WITHOUT_DOER
+        advice = lies_in(task, ASSISTANT)
+        if advice:
+            dropped[key] = WITHOUT_DOER
+        else:
+            result.unnamed.append(key)
         attached = set()
         for item in live:
-            if item["kind"] == "link" and key in (_ref(item, "from"), _ref(item, "to")):
+            if item["kind"] == "link" and (key in (_ref(item, "from"), _ref(item, "to")) if advice
+                                           else item.get("type") == LINK and _ref(item, "from") == key):
                 attached.add(ikey(item))
-            elif item["kind"] == "value" and _ref(item, "about") == key:
+            elif advice and item["kind"] == "value" and _ref(item, "about") == key:
                 attached.add(ikey(item))
         for item in live:
             if ikey(item) in dropped:
                 continue
             if item["kind"] in ("link", "value") and ikey(item) in attached:
                 dropped[ikey(item)] = WITHOUT_DOER
-            elif item["kind"] == "date" and (_ref(item, "about") in attached or _ref(item, "about") == key):
+            elif item["kind"] == "date" and (_ref(item, "about") in attached or advice and _ref(item, "about") == key):
                 dropped[ikey(item)] = WITHOUT_DOER
     result.drops = [(ikey(i), dropped[ikey(i)]) for i in live if ikey(i) in dropped]
     return result
 
 
 def apply(items: list, checked: Checked) -> list:
-    """Marks each dropped item `dropped: <reason>`; returns the items marked."""
-    reasons = dict(checked.drops)
+    """Marks each dropped item `dropped: <reason>`, and each Task kept without a doer `doer_not_named`; returns the items dropped."""
+    reasons, unnamed = dict(checked.drops), set(checked.unnamed)
     marked = []
     for item in items:
+        if ikey(item) in unnamed and not item.get("dropped"):
+            item["doer_not_named"] = True
         reason = reasons.get(ikey(item))
         if reason is not None and not item.get("dropped"):
             item["dropped"] = reason
@@ -318,14 +328,17 @@ def counts(items: list) -> dict:
     return out
 
 
-def log_checked(log, run: str, checked: Checked, items: list) -> dict:
-    """`TASKS_CHECKED` once per note run; returns the counts (`tasks_dropped` is the number of Task items dropped, whatever the reason: a
-    dropped link, value or date is no Task item)."""
+def tasks_dropped(items: list) -> int:
+    """The number of Task items left in the draft only, whatever the reason and the step: a dropped link, value or date is no Task item."""
+    return sum(1 for i in items if i["kind"] == "object" and i.get("dropped") in REASONS)
+
+
+def log_checked(log, run: str, checked: Checked, items: list) -> None:
+    """`TASKS_CHECKED` once per note run."""
     found = counts(items)
     log.event(7, "extract", "TASKS_CHECKED", run=run, tasks=checked.tasks, turns=checked.turns, assistant_turns=checked.assistant_turns, task_without_doer=found[WITHOUT_DOER],
-              owner_task_from_assistant=found[FROM_ASSISTANT],
+              owner_task_from_assistant=found[FROM_ASSISTANT], doer_not_named=len(checked.unnamed),
               dependents_dropped=found["dependents_dropped"])
-    return {"tasks_dropped": sum(1 for i in items if i["kind"] == "object" and i.get("dropped") in REASONS)}
 
 
 # ---- the doer check (SPEC-326 B4), replacing rule 1
@@ -333,7 +346,7 @@ def log_checked(log, run: str, checked: Checked, items: list) -> dict:
 
 def _inside(needle: str, text: str) -> bool:
     fold = lambda t: " ".join(unicodedata.normalize("NFC", t or "").casefold().split())
-    return bool(fold(needle)) and fold(needle) in fold(text)
+    return bool(fold(needle)) and fold(needle) in fold(normalize.beside(text or ""))
 
 
 def owner_turns(eligible, owner_forms, persons=()) -> Turns:

@@ -84,6 +84,34 @@ def test_prepare_creates_opens_and_empties_on_another_cut_version(tmp_path):
     assert "action=opened" in run()
 
 
+def test_replay_repairs_missing_history_without_promoting_old_versions_or_bypassing_trash(child):
+    instance = child()
+    cid = content_id("superseded plan")
+    instance.put_note(cid, plain_note("text", "# Plan\n\nThe crane budget was 314 tokens.\n"))
+
+    def replay(ids, trash=False):
+        return instance.call("PUT", "/v1/holders", {"contents": [{
+            "content_id": cid, "file_ids": ["other"], "history_file_ids": ids, "in_trash": trash
+        }]})
+
+    def found(file_id, versions="all"):
+        result = instance.search("crane budget 314", versions=versions, filters={"file_ids": [file_id]})
+        return [n["contentId"] for n in result["notes"]]
+
+    assert found("plan") == []
+    for bad in ("plan", [None], [""], ["x" * 201]):
+        assert replay(bad)[0] == 400
+    for _ in range(2):
+        assert replay(["plan", "plan"]) == (200, {"updated": 1})
+        assert found("plan") == [cid] and found("plan", "current") == []
+        assert found("other", "current") == [cid] and found("unknown") == []
+    assert replay(["plan"], trash=True)[0] == 200
+    assert found("plan") == [] and found("other", "current") == []
+    instance.holders({cid: []})
+    assert found("plan") == [cid] and found("other", "current") == []
+    instance.stop()
+
+
 def test_every_request_needs_the_bearer_token(child):
     instance = child()
     assert instance.call("GET", "/v1/status", token=None) == (401, {"error": "unauthorized"})

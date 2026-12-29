@@ -10,7 +10,7 @@ import { createHash } from "node:crypto"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { vi } from "vitest"
-import { AnswerAnswer, AnswerBody, AnswerTools, AnswerGraph, AnswerParameters, AnswerPassage, AnswerRequestBody, AnswerStatement, GraphFact, makeAnswer, MeaningCheck } from "./McpAnswer.ts"
+import { AnswerAnswer, AnswerBody, AnswerTools, AnswerGraph, AnswerParameters, AnswerPassage, AnswerRequestBody, AnswerStatement, GraphFact, makeAnswer, MeaningCheck, unavailableMessage } from "./McpAnswer.ts"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
 import { CurrentWorkspace } from "./Workspace.ts"
 import * as processApi from "./PipelineProcess.ts"
@@ -22,7 +22,7 @@ import { SearchParameters } from "./McpSearch.ts"
 import {
   Engines, type AnswerRequest, type IndexProgress, Search, type SearchApi, SearchQueryFailed, SearchUnavailable
 } from "./Search.ts"
-import { freshHistory, serverCopy } from "./testing.ts"
+import { freshHistory, serverCopy, updater } from "./testing.ts"
 
 const strict = { onExcessProperty: "error" } as const
 const idOf = (letter: string) => `sha256:${letter.repeat(64)}`
@@ -909,6 +909,26 @@ describe("the answer function", () => {
         }
         assert.lengthOf(h.asked, 0)
       }
+    })), 60_000)
+
+  // SPEC-348, AC-1: the search child writes the day's spend into the store whose copy an update may still return.
+  it.live("asks the search module for nothing while an update can still be undone, on both channels, and answers afterwards", () =>
+    live(Effect.gen(function*() {
+      const update = yield* updater
+      const h = yield* harness()
+      yield* Effect.sync(update.pause)
+      for (const channel of ["http", "mcp"] as const) {
+        const out = yield* h.answerFor(op, { query: "x", graph: true }, channel)
+        assert.deepInclude(out.answer, { state: "refused", reason: "update_in_progress", ...emptyChecks("not_read"), statements: [], passages: [] })
+        assert.strictEqual(unavailableMessage(out.answer, op),
+          `update_in_progress. The app is being updated. Try again in a few minutes. Use search for the passages. Operation ${op}.`)
+      }
+      assert.lengthOf(h.asked, 0)
+      assert.deepStrictEqual(h.lines.map(({ block, channel, reason }) => ({ block, channel, reason })),
+        ["http", "mcp"].map((channel) => ({ block: "MCP_ANSWER_REFUSED", channel, reason: "update_in_progress" })))
+      yield* Effect.sync(update.resume)
+      assert.strictEqual((yield* h.answerFor(op, { query: "x" }, "mcp")).answer.state, "answered")
+      assert.lengthOf(h.asked, 1)
     })), 60_000)
 
   it.live("does the same when the search module is not ready or provides no answer at all (SPEC-105 AC-9)", () =>

@@ -17,7 +17,7 @@ from uuid import uuid7
 
 import pytest
 
-from memory_os import door, door_steps, door_store, harness_enrich
+from memory_os import door, door_steps, door_store, harness_enrich, harness_worker
 from memory_os.converters import docling_comparison as cmp
 from memory_os.converters import docling_office_trial as office
 from memory_os.converters import docling_route
@@ -38,6 +38,8 @@ DESCRIPTION = "\nA fictional description.\n"
 @pytest.fixture(autouse=True)
 def profile(isolated_route, monkeypatch):  # noqa: F811
     monkeypatch.setenv("MEMORY_OS_DSH_PROFILE", "synthetic")
+    # A reversible failure rechecks the container runtime. Use the same offline endpoint as preflight.
+    monkeypatch.setattr(harness_worker, "sandbox_rechecked", harness_worker.sandbox_checked)
     # The store's own check of a published description is `test_fragment_metadata.py`'s; here the note is taken as it is.
     monkeypatch.setattr(door_store, "prepare_accepted_harness_description", lambda markdown, content_id, **_: (
         {"sha256": sha256(markdown).hexdigest(), "markdown": markdown.decode(), "header": split_note(markdown.decode())[0]}, None))
@@ -132,13 +134,13 @@ def seed_pdf(tmp_path, monkeypatch, harness):
                                               route="docling")
 
 
-def store_item(instance, kind, path, digest, note, provenance, route=None):
+def store_item(instance, kind, path, digest, note, provenance, route=None, **conversion):
     with closing(DoorStore(instance)) as store:
         _, item_id, _, _ = store.receive(str(path), digest, kind)
         item = store.item(item_id)
         unit = str(uuid7())
         store.started(item, unit, "convert")
-        store.finish(item, unit, "done", None, route, note, 1, describe_due=True, provenance=provenance)
+        store.finish(item, unit, "done", None, route, note, 1, describe_due=True, provenance=provenance, **conversion)
     return item_id
 
 
@@ -332,7 +334,7 @@ def schema_eight_capped(tmp_path, harness):
 def test_a_capped_note_of_a_schema_8_store_has_no_base_and_is_refused_without_an_epoch(tmp_path, harness, caplog):
     instance, digest, described = schema_eight_capped(tmp_path, harness)
     with caplog.at_level(logging.INFO), serving(instance, tmp_path) as service:
-        assert any("[MIGRATION_FINISHED]" in m and "to_version=10" in m for m in caplog.messages)
+        assert any("[MIGRATION_FINISHED]" in m and "to_version=11" in m for m in caplog.messages)
         assert row(instance, digest)["base_note"] is None and json.loads(row(instance, digest)["note"]) == described
         refused(service, digest, 409, "base_unavailable")
         assert service.store.db.execute("SELECT COUNT(*) FROM events WHERE change = 'restarted'").fetchone()[0] == 0
@@ -562,12 +564,12 @@ def test_schema_8_becomes_current_with_every_row_unchanged_and_the_column_empty(
     with caplog.at_level(logging.INFO):
         DoorStore(instance, "migration-test").close()
     after, version = all_rows(instance)
-    assert version == 10 == door_store.SCHEMA_VERSION
+    assert version == 11 == door_store.SCHEMA_VERSION
     assert [{k: v for k, v in r.items() if k != "base_note"} for r in after] == before
     assert [r["base_note"] for r in after] == [None, None]
     started, = [m for m in caplog.messages if "[MIGRATION_STARTED]" in m]
     finished, = [m for m in caplog.messages if "[MIGRATION_FINISHED]" in m]
-    assert "from_version=8" in started and "to_version=10" in finished and "items=2" in finished
+    assert "from_version=8" in started and "to_version=11" in finished and "items=2" in finished
 
 
 def test_a_current_store_is_current_for_migrate_and_for_serve_and_a_newer_one_is_refused(tmp_path, harness, caplog):
@@ -578,14 +580,14 @@ def test_a_current_store_is_current_for_migrate_and_for_serve_and_a_newer_one_is
     caplog.clear()
     with caplog.at_level(logging.INFO):
         assert cli.main(["migrate", "--instance", str(instance)]) == 0
-    assert [m for m in caplog.messages if "[MIGRATION_NOT_NEEDED]" in m and "version=10" in m]
+    assert [m for m in caplog.messages if "[MIGRATION_NOT_NEEDED]" in m and "version=11" in m]
     assert not [m for m in caplog.messages if "[MIGRATION_STARTED]" in m or "[MIGRATION_FINISHED]" in m]
     caplog.clear()
     with caplog.at_level(logging.INFO), serving(instance, tmp_path):
         pass
     assert not [m for m in caplog.messages if "MIGRATION_" in m]
     with closing(sqlite3.connect(instance / "door.sqlite3")) as db, db:
-        db.execute("PRAGMA user_version = 11")
+        db.execute("PRAGMA user_version = 12")
     with pytest.raises(ValueError, match="unsupported schema version"):
         DoorStore(instance)
     assert cli.main(["migrate", "--instance", str(instance)]) == 5

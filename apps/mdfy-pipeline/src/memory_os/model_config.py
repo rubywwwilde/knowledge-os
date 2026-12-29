@@ -3,8 +3,12 @@
 Standard library only and no import from the package, so that search can load this file by path. It turns the
 environment and the file into one effective configuration (`Effective`), says why a configuration is not valid
 (`Reason`, a closed set), judges egress and transcript consent at run time (`Policy`), resolves keys by reference
-and renders the `config check` answer. It never logs or returns a key, a key file's path, a Keychain name, a
-weights path or a base URL in anything it renders.
+and renders the `config check` answer. It never logs or returns a key, a weights path or a base URL in anything it
+renders, and a key file's path, a Keychain name or a key's variable only as the place where a missing key is waited
+for (`waiting_keys`), never in the log.
+
+A key that is not there is no fault of the file. It stops the jobs of its provider, which wait for it, and nothing
+else; every other fault refuses the whole file.
 """
 
 import hashlib
@@ -204,6 +208,7 @@ class Rule:
 class Effective:
     origin: str = "built_in"                      # file | env | built_in
     file_name: str | None = None
+    path: str | None = field(default=None, repr=False)      # where the file was read, for `file_changed` alone
     config_sha256: str | None = None
     layer: str | None = None
     version: int | None = None
@@ -215,6 +220,7 @@ class Effective:
     override_jobs: int = 0
     keys: dict = field(default_factory=dict, repr=False)  # provider -> key value (resolve mode only)
     key_state: dict = field(default_factory=dict)         # provider -> (source, state)
+    refused_keys: dict = field(default_factory=dict, repr=False)      # provider -> the value that it refused (`refuse_key`)
     legacy: dict | None = None
     retired: list = field(default_factory=list)            # retired jobs a file declared (SPEC-099, B4)
     retired_variables: list = field(default_factory=list)  # (job, variable) of retired variables that are set
@@ -1210,6 +1216,9 @@ def _apply_environment(environ, eff, bad_jobs, errors):
 # ---- keys -------------------------------------------------------------------------------------------------------
 
 
+KEYCHAIN_ABSENT = 44      # what `security` ends with when there is no such entry
+
+
 def _security(arguments):
     """Run `security` in a child with a minimal environment; returns `(status, stdout)` and never raises."""
     environment = {"PATH": "/usr/bin:/bin"}
@@ -1274,7 +1283,8 @@ def _key_status(reference, environ, mode):
     if mode == "resolve":
         status, output = _security(arguments + ["-w"])
         value = output.decode("utf-8", "replace").rstrip("\n") if status == 0 else ""
-        return "keychain", ("found" if value else "missing"), (value or None)
+        # An entry that is there and not given: the Keychain is locked, the question on the screen was refused, or nobody answered it.
+        return "keychain", ("found" if value else "missing" if status in (0, KEYCHAIN_ABSENT) else "unreadable"), (value or None)
     status, _ = _security(arguments)
     return "keychain", ("found" if status == 0 else "missing"), None
 
@@ -1283,7 +1293,9 @@ def _key_kind(reference):
     return "env" if "env" in reference else "file" if "file" in reference else "keychain"
 
 
-def _resolve_keys(eff, environ, mode, errors):
+def _resolve_keys(eff, environ, mode):
+    """The state of every key that a configured job needs. A key that is missing or not safe to read is no error of the file: its jobs
+    wait for it (`waiting_key`), and it is never replaced by another provider's."""
     pipeline = set(eff.used_providers(pipeline_only=True))
     for name, provider in eff.used_providers().items():
         reference = provider.key_ref
@@ -1300,14 +1312,110 @@ def _resolve_keys(eff, environ, mode, errors):
                 eff.key_state[name] = (source, state)
             continue
         source, state, value = _key_status(reference, environ, mode)
+        if value:
+            eff.keys[name] = value
         eff.key_state[name] = (source, state)
-        if state in ("found", "deferred"):
-            if value:
-                eff.keys[name] = value
+
+
+# Why a key is waited for, for the owner's own page; the jobs themselves are given one of the codes of `waiting_key`.
+WAITING = {"missing": "key_missing", "unsafe": "key_file_unsafe", "unreadable": "key_unreadable", "refused": "key_refused",
+           "changed": "models_file_changed"}
+
+
+def waiting_key(eff, provider_name):
+    """Why the jobs of this provider wait, or None: `key_file_unsafe` (never read, so never used), `model_key_refused` (the provider does
+    not accept it, so it is not sent again), else `key_missing`: there is none that may be used."""
+    state = eff.key_state.get(provider_name, ("none", "none"))[1]
+    return {"unsafe": "key_file_unsafe", "refused": "model_key_refused"}.get(state, "key_missing") if state in WAITING else None
+
+
+def waiting_keys(eff):
+    """The keys that are waited for: the provider, the reason, every configured job on it, and the place where the key is expected. Never
+    a value. For the owner's own page, door and terminal: a place is not for the log.
+
+    Once the models file names another place for the key, or none, this process still waits at the old one, where nobody will put it now:
+    only a new start helps, and the reason says so."""
+    found, moved = [], _moved_keys(eff)
+    for name, provider in eff.used_providers().items():
+        if waiting_key(eff, name) is None:
             continue
-        job = next((j for j in eff.configured() if j.provider == name), None)
-        errors.append(Reason("key_file_unsafe" if state == "unsafe" else "key_missing",
-                             render_path("providers", name, "key"), job=job.name if job else None, provider=name))
+        reference, kind = provider.key_ref, _key_kind(provider.key_ref)
+        place = ({"path": reference["file"], "name": reference["var"]} if kind == "file" else
+                 {"name": reference["env"]} if kind == "env" else dict(reference["keychain"]))
+        found.append({"provider": name, "reason": "models_file_changed" if name in moved else WAITING[eff.key_state[name][1]],
+                      "jobs": [job.name for job in eff.configured() if job.provider == name], "place": {"source": kind, **place}})
+    return found
+
+
+def refuse_key(eff, provider_name, key):
+    """The provider does not accept the key it was sent (HTTP 401): it is not sent again, and the jobs wait until another one stands in its
+    place. False when no key was named for this provider, so that none can be waited for."""
+    provider = getattr(eff, "providers", {}).get(provider_name)
+    if provider is None or provider.key_ref is None or not eff.file_mode:
+        return False
+    if eff.keys.get(provider_name) == key:      # else another request was refused first, or another key has come meanwhile
+        eff.refused_keys[provider_name] = eff.keys.pop(provider_name)
+        eff.key_state[provider_name] = (_key_kind(provider.key_ref), "refused")
+    return True
+
+
+def file_changed(eff):
+    """Whether the models file is no longer the one this process goes by, or cannot be read."""
+    if eff.path is None:
+        return False
+    raw, problem = _read_file(eff.path)
+    return problem is not None or hashlib.sha256(raw).hexdigest() != eff.config_sha256
+
+
+def _moved_keys(eff):
+    """The providers for which the models file of now names another place of the key than the file this process goes by. None of them when
+    it is the same file, or one that cannot be used."""
+    if not file_changed(eff):
+        return frozenset()
+    now = load({}, config_path=eff.path, keys="skip")
+    return frozenset(() if now.errors else (name for name, provider in now.providers.items()
+                                            if name in eff.providers and provider.key_ref != eff.providers[name].key_ref))
+
+
+def unseen_keys(eff):
+    """The providers whose key `look_for_keys` has to look at: those that wait, and those of other modules' jobs that `serve` has not
+    looked at yet (such a module reads its key itself; here only whether it is there is asked, and never of a variable, which this
+    process is not given). A Keychain entry that may not be read, or whose key was refused, is left alone until the next start: asking for
+    it can put a question on the owner's screen."""
+    pipeline = eff.used_providers(pipeline_only=True)
+    return [name for name, provider in eff.used_providers().items()
+            if waiting_key(eff, name) is not None and eff.key_state[name] not in (("keychain", "unreadable"), ("keychain", "refused"))
+            or name not in pipeline and provider.http and provider.key_ref is not None and "env" not in provider.key_ref
+            and eff.key_state.get(name, ("none", "none"))[1] == "deferred"]
+
+
+def look_for_keys(eff, environ):
+    """Look once more at the keys of `unseen_keys`, by the references of this very load. Returns the providers whose state changed. May
+    take seconds (the Keychain), so no caller holds a lock.
+
+    A key that comes starts all that waits for it, and by the rules this process was started with. So none is taken once the models file
+    is another one: the owner may have withdrawn a rule meanwhile. `resolve_key` holds the search and graph jobs to the same. A key that
+    is not there, or not usable, says so as before: its place is still what the person needs."""
+    pipeline, changed, edited = eff.used_providers(pipeline_only=True), [], file_changed(eff)
+    for name in unseen_keys(eff):
+        reference = eff.providers[name].key_ref
+        # Whether a Keychain entry is there is asked first: asking for its value can put a question on the owner's screen.
+        source, state, value = _key_status(reference, environ, "check")
+        if name in pipeline:
+            # A refused key in a file is compared under an edited models file too: while it is the same, another one has to come first.
+            if state == "found" and (not edited or source == "file" and name in eff.refused_keys):
+                source, state, value = _key_status(reference, environ, "resolve")
+                edited = file_changed(eff)      # the question on the screen may have stood for long
+            if state == "found" and value is not None and value == eff.refused_keys.get(name):
+                state, value = "refused", None
+            elif edited and state == "found":
+                state, value = "changed", None
+        if value:
+            eff.keys[name] = value
+        if eff.key_state.get(name) != (source, state):
+            eff.key_state[name] = (source, state)
+            changed.append(name)
+    return changed
 
 
 def weights_readable(path):
@@ -1580,7 +1688,7 @@ def load(environ, *, config_path=None, keys="resolve", embed_only=False):
                                                       if e.reason == "customer_layer_cloud" and e.config_path
                                                       and e.config_path.startswith("providers.")
                                                       and len(e.config_path.split(".")) == 2})
-    eff = Effective(origin="file", file_name=name, config_sha256=sha, layer=shape.layer, version=shape.version,
+    eff = Effective(origin="file", file_name=name, path=os.path.abspath(path), config_sha256=sha, layer=shape.layer, version=shape.version,
                     providers=dict(shape.providers), jobs=jobs, rules=shape.rules, retired=list(shape.retired),
                     retired_variables=retired_variables(environ, file_mode=True))
     if offline:
@@ -1605,9 +1713,7 @@ def load(environ, *, config_path=None, keys="resolve", embed_only=False):
     elif eff.local_only:
         errors.extend(_local_only_errors(eff))      # after every present refusal, before any key is read
     if keys != "skip" and not errors:
-        key_errors = []
-        _resolve_keys(eff, environ, keys, key_errors)
-        eff.errors = key_errors
+        _resolve_keys(eff, environ, keys)
     _weights_state(eff)
     return eff
 
@@ -1867,6 +1973,7 @@ def report(eff, *, defer_env_keys=False, environ=None):
         "models_configured": (eff.jobs["read_pages"].state == "configured"
                               or all(eff.jobs[n].state == "configured" for n in HARNESS_JOBS))
         if eff.valid and eff.jobs else False,
+        "waiting_keys": waiting_keys(eff) if eff.valid else [],
         "errors": [error.as_json() for error in eff.errors]}
 
 
@@ -1897,8 +2004,30 @@ def request_words(request):
     return "(" + " | ".join(parts) + ")"
 
 
+def place_words(place):
+    """Where a key is expected, in words."""
+    if place["source"] == "file":
+        return f"file {place['path']}, name {place['name']}"
+    if place["source"] == "keychain":
+        return f"Keychain entry {place['service']}, account {place['account']}"
+    return f"variable {place['name']}"
+
+
+def waiting_words(row):
+    """What a person does about a key that `config check` finds not usable, and how the jobs go on: the words of the Models page."""
+    if row["place"]["source"] == "env":
+        return "Set it and start the app again."
+    others = [job for job in row["jobs"] if job not in GRAPH_JOBS]
+    return " ".join(filter(None, (
+        "The key's file is not used: it must be an ordinary file, not a link, that belongs to you and that only you can read (chmod 600)."
+        if row["reason"] == "key_file_unsafe" else "",
+        "Start the graph again once the key is there." if not others else "They go on by themselves once the key is there"
+        + (", but not the graph: start it again yourself." if len(others) < len(row["jobs"]) else "."),
+        "Files already described keep their unread pictures until Retry now." if "read_pages" in row["jobs"] else "")))
+
+
 def render_words(eff, answer):
-    """The words of `config check`: no key, key path, Keychain name, weights path or base URL."""
+    """The words of `config check`: no key, weights path or base URL; a key's place only when the key is not there."""
     lines = []
     if eff.file_mode and eff.config_sha256:
         lines.append(f"Models file: {eff.file_name} (sha256 {eff.config_sha256})" + (f", layer {eff.layer}" if eff.layer else ""))
@@ -1959,6 +2088,9 @@ def render_words(eff, answer):
         lines.append("Transcript consent to local provider " + item["to"] + ": layers " + ", ".join(item["layers"])
                      + "; sources " + (f"listed {item['listed']}" if item["sources"] == "listed" else "all")
                      + (f"; recorded: {item['recorded']}" if item["recorded"] else ""))
+    for row in answer["waiting_keys"]:
+        lines.append(f"WAITING for a key, {row['provider']}: {place_words(row['place'])} ({row['reason']}); jobs: "
+                     + ", ".join(row["jobs"]) + ". " + waiting_words(row))
     for error in eff.errors:
         extra = "".join(f" {k}={v}" for k, v in (("path", error.config_path), ("variable", error.variable),
                                                  ("line", error.line)) if v is not None)
@@ -2003,6 +2135,13 @@ def log_jobs(eff, operation, function="start"):
         else:
             _trace(8, function, "MODEL_JOB_NOT_CONFIGURED", operation, job=job.name,
                    reason=job.reason or ("off" if job.state == "off" else "model_not_configured"))
+
+
+def log_waiting(eff, operation, function="start"):
+    """Say which providers' jobs wait for a key: codes and a count, never the place."""
+    for row in waiting_keys(eff):
+        _trace(9, function, "MODEL_KEY_WAITING", operation, reason=row["reason"], provider=row["provider"],
+               key_source=row["place"]["source"], jobs=len(row["jobs"]))
 
 
 def log_refused(errors, operation, function="config"):

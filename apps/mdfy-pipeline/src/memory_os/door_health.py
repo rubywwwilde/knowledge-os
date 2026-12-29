@@ -8,8 +8,10 @@ from . import failure_classes, later_reading
 from .door import Door, DoorError, Restart
 from .door_store import MAX_ATTEMPTS, timestamp
 
-# Read only current due/failed steps through the store's partial indexes.
+# Read only current due/failed steps through the store's partial indexes. The last part: files whose note stands and whose last whole
+# start failed; they are offered with the failures of their reason, for another start.
 # No archived note, item name, event body, worker identifier or secret is returned.
+# A file that a renewal left with its old note is no failure to repair one by one: `older_methods` lists it, with the reason.
 _STEPS = """
 SELECT item_id, epoch, kind, 'convert', stage_at, convert, substr(reason, 1, 64)
 FROM items INDEXED BY due_convert WHERE convert = 'waiting'
@@ -22,11 +24,17 @@ FROM items INDEXED BY failed_convert WHERE convert IN ('failed', 'unsupported')
 UNION ALL
 SELECT item_id, epoch, kind, 'describe', describe_at, describe, substr(describe_reason, 1, 64)
 FROM items INDEXED BY failed_describe WHERE describe = 'failed'
+UNION ALL
+SELECT item_id, epoch, kind, reread_step, stage_at, 'given_back', substr(reread_failed, 1, 64)
+FROM items INDEXED BY failed_reread WHERE reread_failed IS NOT NULL
+AND NOT EXISTS (SELECT 1 FROM events WHERE seq = items.epoch AND json_extract(fields, '$.renewal'))
 LIMIT 10001
 """
 # SPEC-324, Amendment 1, C3: every code of the class table and every check code is shown as it is; `step_failed` stands only for a
 # code that is in neither (a new code with no row yet), so no known reason is lost on its way to the status.
-CHECK_CODES = frozenset({"docker_unavailable", "docker_timeout", "docker_missing", "context_not_local", "image_missing", "image_mismatch"})
+# The last two are not of the container runtime: they say why a local reread of a file was refused.
+CHECK_CODES = frozenset({"docker_unavailable", "docker_timeout", "docker_missing", "context_not_local", "image_missing", "image_mismatch",
+                         "page_model_text_would_be_lost", "text_would_be_lost"})
 _ERRORS = frozenset({code for codes in failure_classes.TABLE.values() for code in codes} | CHECK_CODES
                     | {"unsupported", "conversion_failed", "description_failed", "model_not_configured"})
 # A skipped step that is no news for the person: nothing to read, or no description model was ever set up.
@@ -73,12 +81,21 @@ def summary(door: Door) -> dict:
         for number, (item, epoch, kind, stage, at, status, code) in enumerate(rows):
             if number >= 10000 or monotonic() >= deadline:
                 raise DoorError(503, "observation_limit")
+            check = None
+            if status == "given_back":      # the note stands under an epoch of its own: the starts are those of the last epoch that had one
+                epoch = door.store.db.execute("SELECT max(epoch) FROM attempts WHERE item_id=? AND step=?", (item, stage)).fetchone()[0]
+                # and so is the check that failed there: it says what to repair, as for a step that was skipped
+                ended = door.store.db.execute(
+                    "SELECT json_extract(fields, '$.check') FROM events WHERE item_id=? AND change='step_finished' "
+                    "AND json_extract(fields, '$.epoch')=? AND json_extract(fields, '$.step')=? ORDER BY seq DESC LIMIT 1",
+                    (item, epoch, stage)).fetchone()
+                check = ended[0] if ended else None
             attempts = door.store.db.execute(
                 "SELECT count(*) FROM attempts WHERE item_id=? AND epoch=? AND step=? AND released=0",
                 (item, epoch, stage)).fetchone()[0]
             if status != "waiting":
                 reason = code if code in _ERRORS else ("unsupported" if status == "unsupported" else "step_failed")
-                observe(stage, "exhausted" if reason == "attempts_exhausted" else "failed", reason, attempts)
+                observe(stage, "exhausted" if reason == "attempts_exhausted" else "failed", reason, attempts, check=check)
                 if latest is None or at > latest["at"]:
                     latest = dict(at=at, reason=reason)
             elif worker.get("item") == item and item != reading:

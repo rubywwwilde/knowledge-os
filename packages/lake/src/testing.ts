@@ -51,14 +51,14 @@ export const onDisk = (dir: string) => <A, E>(effect: Effect.Effect<A, E, Provid
 // A device on `backend`, LiveStore's mock sync backend, that can go offline by itself. While it
 // is offline, its pushes fail as a real connection's would, and the events it would pull wait
 // until it is back. Its Lake is in memory, or in `dir` when given, where a device started later
-// with the same client ID finds it, and its schema is `schema` when given (`lakeOn`). The device
-// lasts as long as the caller's scope.
+// with the same client ID finds it, and its schema is `schema` when given (`lakeOn`). With `online`
+// false it starts offline. The device lasts as long as the caller's scope.
 export const syncedDevice = Effect.fnUntraced(function*(
   backend: MockSyncBackend,
   clientId: string,
-  { dir, schema }: { readonly dir?: string; readonly schema?: LiveStoreSchema } = {}
+  { dir, online: startsOnline = true, schema }: { readonly dir?: string; readonly online?: boolean; readonly schema?: LiveStoreSchema } = {}
 ) {
-  const online = yield* SubscriptionRef.make(true)
+  const online = yield* SubscriptionRef.make(startsOnline)
   const untilOnline = SubscriptionRef.changes(online).pipe(Stream.filter((up) => up), Stream.runHead)
   const connection = (sync: SyncBackend.SyncBackend): SyncBackend.SyncBackend => ({
     ...sync,

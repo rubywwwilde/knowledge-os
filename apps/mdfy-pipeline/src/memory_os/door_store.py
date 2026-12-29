@@ -12,17 +12,19 @@ from pathlib import Path
 from uuid import uuid7
 
 
-from . import later_reading
+from . import later_reading, methods, older_methods
 from .door_checkpoints import Checkpoints
 from .fragment_metadata import FragmentMetadata, prepare_accepted_harness_description
 from .routes import PROMOTABLE
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 MAX_ATTEMPTS = 3
+LEGACY_DOCUMENTS = frozenset({"docx", "pdf", "csv"})
 DATABASE_NAME = "door.sqlite3"
 DUE = "(convert = 'waiting' OR describe = 'waiting')"
+DESCRIBED = {"done": "described", "skipped": "description_skipped", "failed": "description_failed"}      # how a description ended, in the feed
 
 
 def _trace(importance: int, function: str, block: str, operation: str, /, **facts) -> None:
@@ -119,7 +121,7 @@ class DoorStore:
                     PRAGMA user_version = 3;
                     COMMIT;
                 """)
-            elif version not in {0, 3, 4, 5, 6, 7, 8, 9, SCHEMA_VERSION}:
+            elif version not in {0, 3, 4, 5, 6, 7, 8, 9, 10, SCHEMA_VERSION}:
                 raise ValueError("unsupported schema version")
             if version < 4:
                 self.db.executescript("""
@@ -164,10 +166,13 @@ class DoorStore:
                 self._migrate_to_9()
             if version < 10:
                 self._migrate_to_10()
+            if version < 11:
+                self._migrate_to_11()
             self.publisher_id = self.db.execute("SELECT publisher_id FROM publication_stream WHERE id = 1").fetchone()[0]
             self._status_indexes()
             self.skipped = self._skipped()
             self.unread = later_reading.load(self.db, None, reads_whole)   # SPEC-327 B2: the files with unread pictures, kept in the same way
+            self.older = older_methods.load(self.db, None, self.base_available)     # and those whose note an older method made
             if migrating:
                 self.migrated = True
                 _trace(9, "migrate", "MIGRATION_FINISHED", operation, to_version=SCHEMA_VERSION, items=items,
@@ -257,6 +262,19 @@ class DoorStore:
             )""")
             self.db.execute("PRAGMA user_version = 10")
 
+    def _migrate_to_11(self) -> None:
+        """Schema 11: the method that read a file and the one that described it (`methods`), with the digest of the description's prompts and
+        class rules; and `reread_failed`, why the last whole start of a file whose note stands brought no other in its place, with
+        `reread_step`, the step that failed. No row changes: a result from before has no number, which says "older, unknown"."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(items)")}
+            for name, kind in (("convert_method", "INTEGER"), ("describe_method", "INTEGER"), ("describe_rules", "TEXT"),
+                               ("reread_failed", "TEXT"), ("reread_step", "TEXT")):
+                if name not in columns:
+                    self.db.execute(f"ALTER TABLE items ADD COLUMN {name} {kind}")
+            self.db.execute("PRAGMA user_version = 11")
+
     def names(self, item_id: str) -> tuple[str, ...]:
         """The names kept for an item, in the order they were written; empty when none are kept."""
         row = self.db.execute("SELECT names FROM item_names WHERE item_id = ?", (item_id,)).fetchone()
@@ -285,6 +303,7 @@ class DoorStore:
             self.db.execute("CREATE INDEX IF NOT EXISTS failed_convert ON items(item_id) "
                             "WHERE convert IN ('failed', 'unsupported')")
             self.db.execute("CREATE INDEX IF NOT EXISTS failed_describe ON items(item_id) WHERE describe = 'failed'")
+            self.db.execute("CREATE INDEX IF NOT EXISTS failed_reread ON items(item_id) WHERE reread_failed IS NOT NULL")
 
     # ---- the skipped steps, kept in memory (SPEC-324, Amendment 1, C3) ----------------------------------------------------------
 
@@ -318,6 +337,8 @@ class DoorStore:
         self.skipped.update(self._skipped(item_id))
         self.unread.pop(item_id, None)
         self.unread.update(later_reading.load(self.db, item_id, self.reads_whole))
+        self.older.pop(item_id, None)
+        self.older.update(older_methods.load(self.db, item_id, self.base_available))
 
     def recoverable_descriptions(self) -> list[str]:
         """C5: the items whose description ended `skipped / model_not_configured` in the current epoch with the check `image_missing`
@@ -338,7 +359,8 @@ class DoorStore:
     # Every column but the bodies (`note`, `previous_note`, `provenance`).
     ROW = ("item_id, sha256, source, received_at, kind, receipt, epoch, convert, reason, stage_at, convert_pages, "
            "convert_model, convert_jobs_not_run, describe, describe_reason, describe_at, describe_model, legacy_description, "
-           "previous_epoch, note_sha256, note_bytes, previous_note_sha256, publication_seq")
+           "previous_epoch, note_sha256, note_bytes, previous_note_sha256, publication_seq, convert_method, describe_method, "
+           "describe_rules, reread_failed, reread_step")
 
     def has_item(self, ref: str) -> bool:
         return self.db.execute("SELECT 1 FROM items WHERE sha256 = ? OR item_id = ?", (ref, ref)).fetchone() is not None
@@ -582,25 +604,75 @@ class DoorStore:
             self._keep_names(item_id, names)
         return "accepted", item_id, 0, receipt
 
-    def restart(self, item_id: str, names: tuple[str, ...] | None = None) -> int:
+    def restart(self, item_id: str, names: tuple[str, ...] | None = None, *, renewal: bool = False) -> int:
         with self.db:
-            epoch = self._restart(item_id, timestamp())
+            epoch = self._restart(item_id, timestamp(), renewal)
             self._keep_names(item_id, names)
         self._refresh_skipped(item_id)
         return epoch
 
-    def _restart(self, item_id: str, at: str) -> int:
-        epoch = self._event(item_id, "restarted", at)
+    # What stands beside a note and goes with it. A whole restart keeps it inside `previous_note`, not in columns of its own: the backup
+    # and the check after an update know the store by its shape.
+    _BESIDE = ("provenance", "convert_pages", "convert_model", "convert_jobs_not_run", "describe", "describe_reason", "describe_at",
+               "describe_model", "legacy_description", "base_note", "convert_method", "describe_method", "describe_rules")
+    _BESIDE_KEY = "beside"
+
+    @classmethod
+    def previous_note(cls, item: sqlite3.Row) -> dict | None:
+        """The last good note of an item that was started again and has none yet."""
+        note = json.loads(item["previous_note"]) if item["previous_note"] is not None else None
+        return {name: value for name, value in note.items() if name != cls._BESIDE_KEY} if note is not None else None
+
+    @classmethod
+    def replaced(cls, item: sqlite3.Row) -> dict | None:
+        """`previous_note` with what stood beside it, by the names of the columns; None when an earlier release kept the note alone. A column
+        that the release which kept it did not have yet is NULL."""
+        beside = json.loads(item["previous_note"]).get(cls._BESIDE_KEY) if item["previous_note"] is not None else None
+        return {**dict.fromkeys(cls._BESIDE), **beside, "note": cls.previous_note(item)} if beside is not None else None
+
+    @classmethod
+    def described_before(cls, item: sqlite3.Row) -> dict | None:
+        """`replaced`, when that note holds a description. It gives way only to another note that holds one: it stays beside the text that
+        was read after it until that text is described."""
+        kept = cls.replaced(item)
+        base = json.loads(kept["provenance"]).get("note_sha256") if kept is not None and kept["provenance"] else None
+        # A recording whose last description failed still has the described note: its text is not the one that was converted.
+        return kept if kept is not None and (kept["describe"] == "done" or base not in (None, kept["note"]["sha256"])) else None
+
+    @classmethod
+    def used_from(cls, item: sqlite3.Row) -> int:
+        """The first epoch whose receipt is still in use: that of the kept note, when one may come back, else that of the note that stands."""
+        kept = cls.replaced(item)
+        saved = json.loads((item if kept is None else kept)["provenance"] or "{}")
+        return saved.get("base_epoch", saved.get("epoch", item["epoch"] if kept is None else item["previous_epoch"]))
+
+    @classmethod
+    def _set_beside(cls, item: sqlite3.Row) -> str:
+        """The note that stands, as `previous_note` keeps it."""
+        return json.dumps({**json.loads(item["note"]), cls._BESIDE_KEY: {name: item[name] for name in cls._BESIDE}}, ensure_ascii=False)
+
+    def renewal(self, item: sqlite3.Row) -> bool:
+        """Whether the last start of the file belongs to the renewal of what an older method made: such a start takes nothing from the file. A
+        reading of its pictures that was published since then (it has an `epoch`) is no start."""
+        row = self.db.execute("SELECT json_extract(fields, '$.renewal') FROM events WHERE item_id = ? AND change = 'restarted' "
+                              "AND json_extract(fields, '$.epoch') IS NULL ORDER BY seq DESC LIMIT 1", (item["item_id"],)).fetchone()
+        return row is not None and bool(row[0])
+
+    def _restart(self, item_id: str, at: str, renewal: bool = False) -> int:
+        item, epoch = self.item(item_id), self._event(item_id, "restarted", at, **({"renewal": True} if renewal else {}))
+        stays = item["note"] is None or self.described_before(item) is not None
+        previous = item["previous_note"] if stays else self._set_beside(item)
         self.db.execute(
             """UPDATE items SET epoch = ?, convert = 'waiting', reason = NULL,
-               previous_epoch = CASE WHEN note IS NOT NULL THEN epoch ELSE previous_epoch END,
-               previous_note = COALESCE(note, previous_note), previous_note_sha256 = COALESCE(note_sha256, previous_note_sha256),
+               previous_epoch = CASE WHEN ? THEN previous_epoch ELSE epoch END,
+               previous_note = ?, previous_note_sha256 = CASE WHEN ? THEN previous_note_sha256 ELSE note_sha256 END,
                stage_at = ?, note = NULL, note_sha256 = NULL, note_bytes = NULL, publication_seq = NULL,
                convert_pages = NULL, convert_model = NULL, convert_jobs_not_run = NULL,
                describe = NULL, describe_reason = NULL, describe_at = NULL, describe_model = NULL,
-               provenance = NULL, legacy_description = 0, base_note = NULL
+               provenance = NULL, legacy_description = 0, base_note = NULL,
+               convert_method = NULL, describe_method = NULL, describe_rules = NULL, reread_failed = NULL, reread_step = NULL
                WHERE item_id = ?""",
-            (epoch, at, item_id),
+            (epoch, stays, previous, stays, at, item_id),
         )
         self.db.execute("DELETE FROM speech_checkpoints WHERE item_id=?", (item_id,))
         return epoch
@@ -627,14 +699,16 @@ class DoorStore:
         """Whether publishing this description keeps the base beside it: a non-media description published capped."""
         return item["kind"] not in ("media", "unknown") and outcome == "done" and reason == "described_capped"
 
-    def reopen_for_description(self, item_id: str, names: tuple[str, ...] | None = None) -> dict | None:
+    def reopen_for_description(self, item_id: str, names: tuple[str, ...] | None = None, *,
+                               explicit: bool = False, renewal: bool = False) -> dict | None:
         """Open a describe-only epoch that keeps the stored base, in one transaction.
 
         Media: the current note stays; provenance moves to the new epoch with the same hashes. Any other kind (SPEC-114):
         the base becomes the current note (from `base_note` when one is kept, which is then cleared), and provenance moves
         with `base_epoch`, the epoch of the conversion that wrote the base. In both, the description is left waiting; the
         feed shows a restart marked `step: describe` and a convert unit of its own that ends done with route `reused`.
-        Nothing is decoded, recognized, converted or hashed. Returns the new epoch, the unit, the reused base digest and
+        Nothing is decoded, recognized, converted or hashed. A renewal keeps the note current before beside it, as a whole restart does,
+        until there is a new description. Returns the new epoch, the unit, the reused base digest and
         the note current before, or None when the item no longer has a stored base to reuse.
         """
         started = monotonic()
@@ -653,15 +727,30 @@ class DoorStore:
                 if type(base_epoch) is not int:
                     return None
             at = timestamp()
-            epoch = self._event(item_id, "restarted", at, step="describe")
+            beside = renewal and self.described_before(item) is None
+            marked = item["reread_step"] == "convert" and not self.renewal(item)      # why a person's last whole start brought no note
+            epoch = self._event(item_id, "restarted", at, step="describe", **({"renewal": True} if renewal else {}))
             unit = str(uuid7())
             moved = {**provenance, "epoch": epoch, **({} if media else {"base_epoch": base_epoch})}
+            # Only an explicit request may reread an older structured document. Scope permission to this
+            # durable epoch so a restart resumes it, but background recovery never inherits it.
+            moved.pop("reread_epoch", None)
+            if (explicit and item["kind"] in LEGACY_DOCUMENTS and item["describe"] in {"skipped", "failed"}
+                    and base_text is None and "comparison_receipt_sha256" not in provenance and "unit" not in provenance):
+                moved["reread_epoch"] = epoch
             self.db.execute(
                 """UPDATE items SET epoch = ?, stage_at = ?, describe = 'waiting', describe_reason = NULL,
                    describe_at = ?, describe_model = NULL, provenance = ?, legacy_description = 0, base_note = NULL,
-                   note = COALESCE(?, note), note_sha256 = ?, note_bytes = ?
+                   note = COALESCE(?, note), note_sha256 = ?, note_bytes = ?,
+                   describe_method = CASE WHEN kind = 'media' THEN describe_method END,
+                   describe_rules = CASE WHEN kind = 'media' THEN describe_rules END,
+                   reread_failed = CASE WHEN ? THEN reread_failed END, reread_step = CASE WHEN ? THEN reread_step END,
+                   previous_note = CASE WHEN ? THEN ? ELSE previous_note END,
+                   previous_note_sha256 = CASE WHEN ? THEN ? ELSE previous_note_sha256 END,
+                   previous_epoch = CASE WHEN ? THEN ? ELSE previous_epoch END
                    WHERE item_id = ?""",
-                (epoch, at, at, json.dumps(moved, ensure_ascii=False), base_text, *self._note_size(note), item_id),
+                (epoch, at, at, json.dumps(moved, ensure_ascii=False), base_text, *self._note_size(note), marked, marked,
+                 beside, self._set_beside(item) if beside else None, beside, item["note_sha256"], beside, item["epoch"], item_id),
             )
             self.db.execute("DELETE FROM speech_checkpoints WHERE item_id=?", (item_id,))
             self._keep_names(item_id, names)
@@ -671,6 +760,15 @@ class DoorStore:
         self._refresh_skipped(item_id)
         return {"epoch": epoch, "unit": unit, "base_sha256": provenance["note_sha256"],
                 "note_sha256": before["sha256"], "base_epoch": base_epoch}
+
+    @staticmethod
+    def reread_requested(item: sqlite3.Row) -> bool:
+        if item["kind"] not in LEGACY_DOCUMENTS or not item["provenance"]:
+            return False
+        try:
+            return json.loads(item["provenance"]).get("reread_epoch") == item["epoch"]
+        except (ValueError, AttributeError, TypeError):
+            return False
 
     def describe_only(self, item: sqlite3.Row) -> bool:
         """Whether the item's current epoch was opened by a describe-only request."""
@@ -742,6 +840,7 @@ class DoorStore:
                jobs_not_run: list | None = None, fragment_metadata: FragmentMetadata | None = None,
                check: str | None = None) -> int:
         at = timestamp()
+        replaces = note is not None and not (describe_due and self.described_before(item) is not None)
         with self.db:
             if item["kind"] == "media":
                 self.db.execute("BEGIN IMMEDIATE")
@@ -751,7 +850,7 @@ class DoorStore:
             changed = self.db.execute(
                 """UPDATE items SET convert = ?, reason = ?, stage_at = ?, note = ?, note_sha256 = ?, note_bytes = ?,
                    convert_pages = ?, convert_model = ?, convert_jobs_not_run = ?, describe = ?, describe_at = ?,
-                   provenance = ?,
+                   provenance = ?, convert_method = ?,
                    previous_note = CASE WHEN ? THEN NULL ELSE previous_note END,
                    previous_note_sha256 = CASE WHEN ? THEN NULL ELSE previous_note_sha256 END,
                    previous_epoch = CASE WHEN ? THEN NULL ELSE previous_epoch END
@@ -762,7 +861,8 @@ class DoorStore:
                  json.dumps(list(jobs_not_run)) if jobs_not_run else None,
                  "waiting" if describe_due else None, at if describe_due else None,
                  json.dumps(provenance, ensure_ascii=False) if provenance is not None else None,
-                 note is not None, note is not None, note is not None,
+                 methods.of_reading(item["kind"]) if note is not None else None,
+                 replaces, replaces, replaces,
                  item["item_id"], item["epoch"]),
             )
             if changed.rowcount != 1:
@@ -774,30 +874,115 @@ class DoorStore:
         self._refresh_skipped(item["item_id"])
         return seq
 
+    def keep(self, item: sqlite3.Row, unit: str, kept: dict, unread: list, duration: int, *, failed: str | None = None) -> int:
+        """End a conversion that a person started without its result: in one transaction the note that stood before (`replaced`) is the
+        item's again, under the epoch of this start, with its receipt, its description and what stood beside it. The feed shows the base
+        `reused`, as a start of the description alone does, and after it the description as it had ended. A start of a person changes the
+        count of what is `unread`; a renewal changes nothing, and `failed` says why it brought no new note, as `give_back` does."""
+        now = {"convert_jobs_not_run": json.dumps(unread) if unread else None} if failed is None else {"reread_failed": failed, "reread_step": "convert"}
+        with self.db:
+            seq = self._put_back(item, item["epoch"], unit, {**kept, **now}, duration, timestamp())
+        self._refresh_skipped(item["item_id"])
+        return seq
+
+    def give_back(self, item: sqlite3.Row, unit: str, outcome: str, reason: str | None, route: str | None, kept: dict, duration: int, *,
+                  step: str = "convert", check: str | None = None) -> int:
+        """End a start of a person that did not bring what it was to replace, a conversion with no note (`replaced`) or a description that is
+        not there (`described_before`): in one transaction the feed shows how the step ended, and the note that stood before is the item's
+        again, exactly as it was. It stands under an epoch of its own, opened as a start of the description alone opens one: the failed epoch
+        stays failed, and only such an epoch may hold a recording's described note whose last description failed. `reread_failed` says why,
+        until the file is started whole or read again; what it says of a description goes with the next start of one."""
+        at = timestamp()
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.require_unit(item, unit, step)
+            self.db.execute("DELETE FROM speech_checkpoints WHERE item_id = ?", (item["item_id"],))
+            self._finished_events(item, unit, step, outcome if step == "convert" else DESCRIBED[outcome], outcome, reason, route, None, duration, at,
+                                  check=check)
+            # The mark says that nobody asked for this start: a description that waited for its pictures goes on waiting for them.
+            epoch, reused = self._event(item["item_id"], "restarted", at, step="describe", given_back=True,
+                                        **({"renewal": True} if self.renewal(item) else {})), str(uuid7())
+            self._event(item["item_id"], "step_started", at, epoch=epoch, unit=reused, step="convert")
+            seq = self._put_back(item, epoch, reused, {**kept, "reread_failed": reason, "reread_step": step}, 0, at)
+        self._refresh_skipped(item["item_id"])
+        return seq
+
+    def _put_back(self, item: sqlite3.Row, epoch: int, unit: str, kept: dict, duration: int, at: str) -> int:
+        """Inside the caller's transaction: the row takes `kept`, a `replaced` note, under `epoch`, and the feed shows its base and its
+        description under it."""
+        note, media = kept["note"], item["kind"] == "media"
+        saved = json.loads(kept["provenance"]) if kept["provenance"] else None      # a note from before the provenance has none
+        moved = None if saved is None else {**saved, "epoch": epoch, **({} if media else {"base_epoch": saved.get("base_epoch", saved["epoch"])})}
+        if moved is not None:
+            moved.pop("reread_epoch", None)
+        values = {**{name: kept[name] for name in self._BESIDE}, **{name: kept.get(name) for name in ("reread_failed", "reread_step")},
+                  "provenance": None if moved is None else json.dumps(moved, ensure_ascii=False), "note": json.dumps(note, ensure_ascii=False)}
+        changed = self.db.execute(
+            f"""UPDATE items SET {", ".join(f"{name} = ?" for name in values)}, note_sha256 = ?, note_bytes = ?, convert = 'done',
+                epoch = ?, reason = NULL, stage_at = ?, previous_note = NULL, previous_note_sha256 = NULL, previous_epoch = NULL
+                WHERE item_id = ? AND epoch = ? AND {DUE}""",
+            (*values.values(), *self._note_size(note), epoch, at, item["item_id"], item["epoch"]))
+        if changed.rowcount != 1:
+            raise RuntimeError("the start is no longer due")
+        # The described note of a recording is the base of its next description; any other kind keeps the converted one apart.
+        base = saved["note_sha256"] if saved and not media else note["sha256"]
+        holder = {"item_id": item["item_id"], "epoch": epoch, "sha256": item["sha256"]}
+        seq = self._finished_events(holder, unit, "convert", "converted", "done", None, "reused", {"sha256": base}, duration, at)
+        if kept["describe"] in DESCRIBED:
+            last = self.db.execute("SELECT fields FROM events WHERE item_id = ? AND change = ? ORDER BY seq DESC LIMIT 1",
+                                   (item["item_id"], DESCRIBED[kept["describe"]])).fetchone()
+            described = str(uuid7())
+            self._event(item["item_id"], "step_started", at, epoch=epoch, unit=described, step="describe")
+            seq = self._finished_events(holder, described, "describe", DESCRIBED[kept["describe"]], kept["describe"], kept["describe_reason"],
+                                        None, note if kept["describe"] == "done" else None, 0, at,
+                                        check=json.loads(last["fields"]).get("check") if last else None)
+        return seq
+
     def finish_description(self, item: sqlite3.Row, unit: str, outcome: str, reason: str | None,
                            model: str | None, note: dict | None, duration: int, *,
                            fragment_metadata: FragmentMetadata | None = None, fence_unit: bool = False,
-                           check: str | None = None) -> int:
+                           check: str | None = None, reread: tuple[dict, dict, tuple] | None = None) -> int:
         at = timestamp()
         keep = bool(note) and self.keeps_base(item, outcome, reason)
+        # The marks go with the description in the note: one that failed leaves the marks of the one that still stands there.
+        marks = methods.of_description(item["kind"]) if note and outcome == "done" else (None, None)
         with self.db:
             if item["kind"] == "media" or fence_unit:
                 self.db.execute("BEGIN IMMEDIATE")
                 self.require_unit(item, unit, "describe")
+            if reread is not None:
+                # Stage the replacement inside the publication transaction. A capped description must
+                # retain this new base and its receipt, while a failed description keeps the old note.
+                # No page model took part in it, and the pages were counted by the earlier reader. The count of
+                # what is unread comes with the base (`door_steps._left_unread`), in the form of `finish`.
+                base, provenance, unread = reread
+                if (not fence_unit or outcome != "done" or not note or provenance["epoch"] != item["epoch"]
+                        or provenance["unit"] != unit or provenance["note_sha256"] != base["sha256"]):
+                    raise ValueError("unbound reread")
+                self.db.execute(
+                    """UPDATE items SET note = ?, provenance = ?, convert_pages = NULL, convert_model = NULL,
+                       convert_jobs_not_run = ?, convert_method = ?, reread_failed = NULL, reread_step = NULL
+                       WHERE item_id = ? AND epoch = ?""",
+                    (json.dumps(base, ensure_ascii=False), json.dumps(provenance, ensure_ascii=False),
+                     json.dumps(list(unread)) if unread else None, methods.of_reading(item["kind"]), item["item_id"], item["epoch"]),
+                )
             # SPEC-114: a non-media description published capped keeps the base it replaces (the note as it stood).
             changed = self.db.execute(
                 """UPDATE items SET describe = ?, describe_reason = ?, describe_at = ?,
                    describe_model = ?, base_note = CASE WHEN ? THEN note ELSE base_note END,
                    note = COALESCE(?, note), note_sha256 = COALESCE(?, note_sha256),
-                   note_bytes = COALESCE(?, note_bytes)
+                   note_bytes = COALESCE(?, note_bytes),
+                   describe_method = COALESCE(?, describe_method), describe_rules = COALESCE(?, describe_rules),
+                   previous_note = CASE WHEN ? THEN NULL ELSE previous_note END,
+                   previous_note_sha256 = CASE WHEN ? THEN NULL ELSE previous_note_sha256 END,
+                   previous_epoch = CASE WHEN ? THEN NULL ELSE previous_epoch END
                    WHERE item_id = ? AND epoch = ? AND describe = 'waiting'""",
                 (outcome, reason, at, model, keep, json.dumps(note, ensure_ascii=False) if note else None,
-                 *self._note_size(note), item["item_id"], item["epoch"]),
+                 *self._note_size(note), *marks, *[outcome == "done"] * 3, item["item_id"], item["epoch"]),
             )
             if changed.rowcount != 1:
                 raise RuntimeError("description epoch is no longer due")
-            transition = {"done": "described", "skipped": "description_skipped",
-                          "failed": "description_failed"}[outcome]
+            transition = DESCRIBED[outcome]
             seq = self._finished_events(item, unit, "describe", transition, outcome,
                                         reason, None, note, duration, at, fragment_metadata=fragment_metadata,
                                         check=check)
@@ -808,7 +993,7 @@ class DoorStore:
         self, item: sqlite3.Row, unit: str, markdown: bytes, model: str, duration: int, *,
         read_note: Callable[[bytes], dict], item_map: Mapping | None = None,
         verified_titles: Mapping[str, str] | None = None, duration_ms: int | None = None,
-        reason: str = "described",
+        reason: str = "described", reread: tuple[dict, dict, tuple] | None = None,
     ) -> int:
         """Commit a Harness result whose independent publication verdict was already accepted. `reason` is the description's own:
         `described`, `described_capped` when the spend cap cut the reviews short (SPEC-095 amendment of 2026-12-09), or
@@ -823,7 +1008,7 @@ class DoorStore:
             verified_titles=verified_titles, duration_ms=duration_ms,
         )
         return self.finish_description(item, unit, "done", reason, model, note, duration,
-                                       fragment_metadata=metadata, fence_unit=True)
+                                       fragment_metadata=metadata, fence_unit=True, reread=reread)
 
     def _finished_events(self, item, unit, step, transition, outcome, reason, route,
                          note, duration, at, *, fragment_metadata=None, check=None):

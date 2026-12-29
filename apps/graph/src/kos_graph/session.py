@@ -27,6 +27,9 @@ class Session:
         self.run = run
         self.counts = dict.fromkeys(COUNTERS, 0)
         self.contradictions: list = []
+        self.batch: int | None = None            # the batch being entered
+        self.places: dict = {}                   # (subject, class) -> the place as this entry found it, until its page is brought up to date
+        self.views: dict = {}                    # the pages this batch read for it
         self._info: dict = {}
         self.type_by_id = {r["lake_id"]: k for (kind, k), r in self.ids.items() if kind == "object_type"}
         self.class_by_property = {r["lake_id"]: k for (kind, k), r in self.ids.items() if kind in ("link_class", "value_class")}

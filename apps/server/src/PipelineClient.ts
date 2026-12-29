@@ -2,9 +2,10 @@ import { setTimeout as delay } from "node:timers/promises"
 import { isDeepStrictEqual } from "node:util"
 import { Schema } from "effect"
 import { WorkerHealth } from "./PipelineHealth.ts"
+import { WaitingKeysReply } from "./PipelineKeys.ts"
 import {
   checkedSnapshot, Feed, isKnownKind, isLookupRefusal, ItemRow, ItemsReply, LogReply, LookupReply, QueueReply, ItemHistory,
-  PublisherStatus, SearchFeed,
+  OlderReply, PublisherStatus, SearchFeed,
   Operation, PipelineFailure, serviceReason, Snapshot, verifyNote,
   type Receipt, type VerifiedNote
 } from "./PipelineResult.ts"
@@ -34,6 +35,8 @@ export type PipelineClientContext = {
    * is sent, so a retry, a replay and an `again` each carry the list of their own dispatch. Left out: no `names` key is sent.
    */
   readonly names?: () => NamesOfContent
+  /** The restart belongs to a renewal and may take nothing from the note (Renewal.ts). Every request that sends it says so. */
+  readonly renewal?: boolean
 }
 
 export type ClientResult =
@@ -74,7 +77,7 @@ type RequestData =
     readonly names?: ReadonlyArray<string>}
   | {readonly path: string; readonly wait_seconds: 0; readonly format?: DocumentHint; readonly expected_sha256: string;
     readonly submission_id: string; readonly names?: ReadonlyArray<string>}
-  | {readonly wait_seconds: number; readonly step?: "describe"; readonly names?: ReadonlyArray<string>}
+  | {readonly wait_seconds: number; readonly step?: "describe"; readonly names?: ReadonlyArray<string>; readonly renewal?: true}
   | {readonly sha256: ReadonlyArray<string>; readonly wait_seconds?: undefined}
 
 const MAX_REQUEST_MS = 10_000
@@ -494,7 +497,8 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
     const named = namesOf(ctx)
     const reply = validateSnapshot(
       await request(ctx, "/v1/notes/" + ctx.digest + "/again", "again",
-        {wait_seconds: 0, ...(step === "describe" ? {step} : {}), ...(named === undefined ? {} : {names: named.names})},
+        {wait_seconds: 0, ...(step === "describe" ? {step} : {}), ...(named === undefined ? {} : {names: named.names}),
+          ...(ctx.renewal === true ? {renewal: true} : {})},
         named?.leftOut), ctx, known.item_id
     )
     const again = reply.again
@@ -637,6 +641,10 @@ export function makePipelineClient({origin, token, trace, quiet = false}: Client
         throw PipelineFailure.withReason("invalid_response")
       }
     },
+    /** The keys the worker waits for, with their places: for the Models page alone (`PipelineKeys.ts`). */
+    waitingKeys: async (ctx: PipelineClientContext) => (await statusRead(ctx, "/v1/keys", "keys", WaitingKeysReply)).keys,
+    /** The files an older method made; with `whenIdle` they are listed only while the worker has nothing else to do. */
+    olderFiles: (ctx: PipelineClientContext, whenIdle: boolean) => statusRead(ctx, `/v1/older${whenIdle ? "?when_idle=1" : ""}`, "older", OlderReply),
     publisherStatus: (ctx: PipelineClientContext) => statusRead(ctx, "/v1/status", "status", PublisherStatus),
     /** Look the digest up: its snapshot, or undefined for a digest the service has no item for. Throws a failure with a code. */
     lookup: async (ctx: PipelineClientContext, retryRefusedIntake = false, includeFragmentMetadata = false): Promise<Snapshot | undefined> => {

@@ -12,7 +12,6 @@ import {
   openObject,
   openType,
   propertyNames,
-  reload,
   row,
   typePicker,
   valuesOf
@@ -38,7 +37,24 @@ const sessionKey = "knowledge-os-session"
 
 test("a reload keeps an open picker with its refused text, and its focus", async ({ open, page }) => {
   await refusedPages(page, open)
-  await reload(page)
+  // The browser asks for the refused text, because closing the tab would lose it. The person reloads all the same, once
+  // nothing else would ask: a change that isn't saved yet.
+  await expect.poll(() =>
+    page.evaluate(() => {
+      const typed = document.querySelectorAll("[data-typed]")
+      typed.forEach((field) => field.removeAttribute("data-typed"))
+      const asks = !window.dispatchEvent(new Event("beforeunload", { cancelable: true }))
+      typed.forEach((field) => field.setAttribute("data-typed", ""))
+      return asks
+    })
+  ).toBe(false)
+  let asked = 0
+  page.once("dialog", (dialog) => {
+    asked++
+    void dialog.accept()
+  })
+  await page.reload()
+  expect(asked).toBe(1)
   const picker = page.getByRole("combobox", { name: "New value of Pages" })
   await expect(picker).toHaveValue("many")
   await expect(picker).toBeFocused()

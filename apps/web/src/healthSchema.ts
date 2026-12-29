@@ -34,7 +34,12 @@ export const WorkspaceHealth = Schema.Struct({
   storage: Schema.Array(Schema.Struct({ role: code, freeBytes: Schema.NullOr(count), reason })).check(Schema.isMaxLength(16)),
   backup: Schema.Struct({
     source: code, capturedAt: Schema.NullOr(time), verifiedAt: Schema.NullOr(time), ageMs: Schema.NullOr(count),
-    freshness: code, freshnessReason: reason, restorability: code, restoreReason: reason, reason
+    freshness: code, freshnessReason: reason, restorability: code, restoreReason: reason, reason,
+    // SPEC-357: what keeps the next daily copy from being made, for a copy that failed why, whether the next try comes only
+    // hours later because a failed one had closed the app, whether the page says it above every page, and the last copy's lost originals.
+    cause: Schema.optionalKey(reason), causeSince: Schema.optionalKey(Schema.NullOr(time)), causeReason: Schema.optionalKey(code),
+    nextWaits: Schema.optionalKey(Schema.Boolean), noticeDue: Schema.optionalKey(Schema.Boolean),
+    originalsMissing: Schema.optionalKey(count), originalsDamaged: Schema.optionalKey(count)
   }),
   models: Schema.Struct({
     freshness: code, reason, checkedAt: Schema.NullOr(time),

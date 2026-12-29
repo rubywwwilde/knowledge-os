@@ -61,6 +61,7 @@ import {
   readBusy,
   type Way
 } from "./inbox.ts"
+import { typedMark } from "./screen/typed.ts"
 import { Button } from "./ui/button.tsx"
 import { inputClass } from "./ui/input.ts"
 
@@ -537,6 +538,7 @@ function Card(props: {
               class={inputClass}
               type="text"
               maxLength={200}
+              data-typed={typedMark(name(), props.entry.name)}
               value={name()}
               onInput={(event) => setName(event.currentTarget.value)}
             />
@@ -547,6 +549,7 @@ function Card(props: {
               class={inputClass}
               type="text"
               maxLength={400}
+              data-typed={typedMark(definition(), props.entry.definition ?? "")}
               value={definition()}
               onInput={(event) => setDefinition(event.currentTarget.value)}
             />
@@ -672,6 +675,7 @@ function Card(props: {
           class={inputClass}
           type="text"
           maxLength={200}
+          data-typed={typedMark(why())}
           value={why()}
           onInput={(event) => setWhy(event.currentTarget.value)}
         />
@@ -779,7 +783,7 @@ function ApplyContent(props: { readonly close: () => void; readonly done: () => 
   const whyField = (
     <label class="kos-inbox-why">
       <span class="kos-hint">Why (optional)</span>
-      <input class={inputClass} type="text" maxLength={200} value={why()} onInput={(event) => setWhy(event.currentTarget.value)} />
+      <input class={inputClass} type="text" maxLength={200} data-typed={typedMark(why())} value={why()} onInput={(event) => setWhy(event.currentTarget.value)} />
     </label>
   )
 

@@ -28,7 +28,7 @@ export type AssertionField = typeof ASSERTION_FIELDS[number] | typeof ASSERTION_
 // The types the graph module writes for its own use: hidden by default (group "System").
 export const SYSTEM_TYPE_NAMES: ReadonlySet<string> = new Set([
   "Assertion", "State", "Assertion status", "Time kind", "Date precision", "Reference rule", "System work",
-  "kos-graph test lake"
+  "kos-graph test lake", "kos-graph separate test lake"
 ])
 
 // Hidden by default (group "System"): the built-in text, file and folder types, every type under one of
@@ -114,7 +114,12 @@ export const planReads = (
   const ownNames = new Set(assertionFieldObjects.filter((field) => own.has(field.id)).map((field) => field.name))
   const fields = new Map<AssertionField, string>()
   for (const name of [...ASSERTION_FIELDS, ...ASSERTION_DATE_FIELDS]) {
-    const found = assertionFieldObjects.find((field) => field.name === name)
+    // A field recorded on the type itself comes before one that it inherits: a person may have their own "Subject" on every thing.
+    const named = assertionFieldObjects.filter((field) => field.name === name)
+    // The four date fields were added later: a store from an older run has none of its own, and then a person's field of the
+    // same name stays the person's.
+    const mine = named.find((field) => own.has(field.id))
+    const found = (ASSERTION_DATE_FIELDS as ReadonlyArray<string>).includes(name) ? mine : mine ?? named[0]
     if (found !== undefined) fields.set(name, found.id)
   }
   const complete = assertionType !== undefined && ASSERTION_FIELDS.every((name) => fields.has(name))

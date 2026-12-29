@@ -182,7 +182,8 @@ The path is not a page of the app: the page is `/models`, and `apps/web/vite.con
   and `null` when the check's `origin` was not `file`.
 - **What is never in the answer:**
   - a key or any part of it;
-  - a key's variable name or file path;
+  - a key's variable name or file path, except the place of a key that is waited for, on the owner's own page (`waitingKeys`; an
+    agent's answer names no place) *[2026-12-28]*;
   - a provider's base URL;
   - a weights path;
   - any request field other than `provider.order`;

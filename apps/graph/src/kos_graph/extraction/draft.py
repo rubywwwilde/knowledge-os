@@ -60,6 +60,14 @@ OPTIONAL = {"object": ("candidate", "given"), "link": ("candidate", *EXTRAS["lin
             "date": EXTRAS["date"]}     # `given`: SPEC-069 amendment 38
 
 
+def clear_empty(item: dict, *names: str) -> None:
+    """An optional field sent as null or blank says nothing: it is read as absent (SPEC-326 A3), never a reason to refuse the answer."""
+    for name in names:
+        value = item.get(name)
+        if name in item and (value is None or isinstance(value, str) and not value.strip()):
+            del item[name]
+
+
 def clean_extras(item: dict) -> None:
     """Drops each SPEC-326 extra field whose value has the wrong shape; the item stays. An absent `modality` reads as `asserted` (A3); a
     value outside its set is dropped and not defaulted; an old-style `planned` or `completed` becomes the aspect (A2)."""
@@ -210,6 +218,7 @@ def _check_types(i: int, item: dict) -> None:
                 raise AnswerRejected("field_type", f"items[{i}].{name}", item[name])
         elif not _is_text(item[name]):
             raise AnswerRejected("field_type", f"items[{i}].{name}", item[name])
+    clear_empty(item, "given", "candidate")
     if "given" in item and not _is_text(item["given"]):
         raise AnswerRejected("field_type", f"items[{i}].given", item["given"])
     if "candidate" in item and not _is_text(item["candidate"]):
@@ -460,6 +469,7 @@ def _check_stage_types(i: int, item: dict, kinds: dict) -> None:
                 raise AnswerRejected("field_type", f"items[{i}].{name}", item[name])
         elif not _is_text(item[name]):
             raise AnswerRejected("field_type", f"items[{i}].{name}", item[name])
+    clear_empty(item, "given")
     if "given" in item and not _is_text(item["given"]):
         raise AnswerRejected("field_type", f"items[{i}].given", item["given"])
     clean_extras(item)

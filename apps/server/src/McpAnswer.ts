@@ -24,6 +24,7 @@ import { PipelineView } from "./PipelineView.ts"
 import { contentIdForm, reduceFileIds } from "./FileTrash.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
 import { Engines, Search, type SearchApi, SearchState, type AnswerRequest } from "./Search.ts"
+import { updatePaused, updatingMessage } from "./UpdatePause.ts"
 
 const trace = (block: string, fields: TraceFields, importance: number) =>
   Effect.sync(() => pipelineTrace("McpAnswer", block, searchTraceFields(fields), importance))
@@ -261,7 +262,7 @@ export const AnswerBody = Schema.Struct({
   reason: Schema.optionalKey(Schema.String.annotate({
     description: "Why, when the state needs a word: for rejected, all_statements_removed, wrong_language, no_statements or check_unavailable; for unavailable, " +
       "job_held (the model failed on an answer a moment ago, so this one was not asked); for failed, answer_cut (the model's reply was " +
-      "cut short) or job_held; for refused, daily_cap_reached or the settings' own reason."
+      "cut short) or job_held; for refused, daily_cap_reached, update_in_progress (the app is being updated, ask again in a few minutes) or the settings' own reason."
   })),
   statements: Schema.Array(AnswerStatement).annotate({
     description: "Kept statements only, plain text. Each cites the numbers of the passages that support it."
@@ -547,6 +548,17 @@ const answerNotes = (store: LakeStore["Service"], clock: Clock.Clock, search: Se
 (operationId: string, input: AnswerInput, channel: Channel, searchOperationId?: string):
   Effect.Effect<typeof AnswerAnswer.Type, AnswerFailed> => Effect.gen(function*() {
   const started = yield* clock.currentTimeMillis
+  if (updatePaused()) {
+    // The child writes the day's spend into the store, and an update that is undone would take that back (UpdatePause.ts). `search` stays.
+    const reason = "update_in_progress"
+    const progress = yield* search.progress
+    yield* trace("MCP_ANSWER_REFUSED", { operation_id: operationId, channel, reason }, 9)
+    return {
+      operationId, searchOperationId: operationId, searchReused: false, search: yield* search.state,
+      index: { notes: progress.notes, units: progress.units, pendingNotes: progress.pendingNotes, pendingVectors: progress.pendingVectors, complete: progress.complete },
+      answer: { ...noPassages(input.graph), state: "refused", reason }
+    } satisfies typeof AnswerAnswer.Type
+  }
   const filters = input.filters ?? {}
   for (const [index, id] of (filters.fileIds ?? []).entries()) {
     const reason = store.run(Queries.object, id) === undefined
@@ -674,6 +686,7 @@ export const unavailableMessage = (answer: AnswerBody, operationId: string) => {
   const code = answer.state === "not_configured" ? "answer_not_configured" : (answer.reason ?? "refused")
   const sentence = code === "daily_cap_reached"
     ? "The day's spend on answers is used up."
+    : code === "update_in_progress" ? updatingMessage
     : code === "answer_not_configured" ? "No model is set to write answers on this instance." : "The answer model is refused by this instance's settings."
   return `${code}. ${sentence} Use search for the passages. Operation ${operationId}.`
 }

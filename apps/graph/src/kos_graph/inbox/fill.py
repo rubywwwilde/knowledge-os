@@ -45,9 +45,8 @@ def load_draft(store, run: str):
 def sort_key(draft: dict, content_id: str) -> tuple:
     """The order of `--all` (SPEC-069 amendment 25): by day, the resolved document date or else the date of the resolved weak date, then a
     document date first, then content ID."""
-    ref = draft.get("reference") or {}
-    return reference_mod.day_order((ref.get("document_date") or {}).get("resolved"),
-                                   (ref.get("modified_at") or {}).get("resolved"), content_id)
+    refs = reference_mod.of_draft(draft)
+    return reference_mod.day_order(refs.document_date, refs.modified_at, content_id)
 
 
 def coverage_of(store, content_id: str, note_content_id: str) -> set:
@@ -88,9 +87,16 @@ def earlier_items(store, full_run: str) -> dict:
 
 
 def eligible_text(store, run: str):
-    """The `eligible_text` block stored with a full run (amendment 29: the note's words a fill grounds names in), or None when the run has none."""
+    """The `eligible_text` block stored with a full run, or None when the run has none."""
     row = store.one("SELECT text FROM draft_blocks WHERE run=? AND block='eligible_text'", (run,))
     return row["text"] if row else None
+
+
+def names_text(store, run: str, items: list):
+    """The note's words a fill grounds names in (amendment 29): the stored block and, past a border, the items' own passages. In the block a web
+    page's runs have nothing between them, so a name there may have grown into its neighbour; a passage lies in one run. None as above."""
+    text = eligible_text(store, run)
+    return None if text is None else "\n|\n".join(dict.fromkeys([text, *(i.get("quote_at_range") or i["quote"] for i in items)]))
 
 
 def entry_target(store, entry_id: str, cache: dict):
@@ -478,7 +484,7 @@ def simulate(store, plans: list, mem: MemIndex) -> dict:
         items = object_items(plan)
         concept_bar(store, plan, items, mem.registry)
         out = fillpolicy.decide([i for i in items if not i.get("dropped")], mem, reuse=earlier_items(store, plan.run),
-                                text=eligible_text(store, plan.run), content_id=plan.content_id)
+                                text=names_text(store, plan.run, items), content_id=plan.content_id)
         for name in ("new", "unsure", "aliases_not_added", "merges_unquoted", "merges_hint_only"):
             totals[name] += getattr(out, name)
         enriched, retyped = out.enriched, out.retyped
@@ -544,16 +550,6 @@ def lake_file_name(client, content_id: str) -> str | None:
         return None
 
 
-def _references(draft: dict):
-    ref = draft.get("reference") or {}
-
-    def pick(name, key):
-        return (ref.get(name) or {}).get(key)
-    return reference_mod.References(pick("modified_at", "resolved"), pick("document_date", "as_written"),
-                                    pick("document_date", "resolved"), pick("meeting_date", "as_written"),
-                                    pick("meeting_date", "resolved"))
-
-
 def full_file(store, full_run: str, content_id: str) -> str:
     row = store.one("SELECT batch_json FROM run_writes WHERE run=?", (full_run,))
     if row:
@@ -605,6 +601,7 @@ def run_fill(ctx: Context, plan: FillPlan, mem: MemIndex) -> dict:
     started = ctx.clock()
     run = str(uuid.uuid7())
     draft0 = plan.draft
+    refs = reference_mod.of_draft(draft0)
     with store.tx():
         persist.start_run(store, run=run, run_id=ctx.command_run, trigger="fill", content_id=plan.content_id,
                           note_content_id=plan.note_content_id, epoch=plan.epoch, extractor_version=STAGED_EXTRACTOR_VERSION,
@@ -615,7 +612,7 @@ def run_fill(ctx: Context, plan: FillPlan, mem: MemIndex) -> dict:
     objects = object_items(plan)
     conceptbar.log_counts(log, run, concept_bar(store, plan, objects, registry))
     out = fillpolicy.decide([o for o in objects if not o.get("dropped")], mem, reuse=earlier_items(store, plan.run),
-                            text=eligible_text(store, plan.run), content_id=plan.content_id)
+                            text=names_text(store, plan.run, objects), content_id=plan.content_id)
     links, dates, extra = ([], [], {}) if plan.coverage_only else link_items(plan, objects, len(objects))
     apply_decisions(objects, out)
     lifted, lifted_links, lifted_labels = ([], [], {}) if plan.coverage_only else lifts(plan, links, extra, mem, registry,
@@ -631,7 +628,7 @@ def run_fill(ctx: Context, plan: FillPlan, mem: MemIndex) -> dict:
         run=run, extractor_version=STAGED_EXTRACTOR_VERSION, registry_version=view.version,
         registry_release=registry.release_count, prompt_digest="-", prompt_digests={}, content_id=plan.content_id,
         note_content_id=plan.note_content_id, epoch=plan.epoch, eligible_sha256=draft0["source"]["eligible_sha256"],
-        reference=draft0["reference"], labels=labels, recorded_meeting=draft0["given"].get("recorded_meeting"), items=items,
+        reference=refs.as_draft(), labels=labels, recorded_meeting=draft0["given"].get("recorded_meeting"), items=items,
         failures=[], proposals=[], mode="fill")
     draft["from_run"] = plan.run
     with store.tx():                                   # the draft and the new objects' index rows, in one transaction
@@ -668,7 +665,7 @@ def run_fill(ctx: Context, plan: FillPlan, mem: MemIndex) -> dict:
     meeting = content["meeting_object_id"] if content else None
     recorded = draft0["given"].get("recorded_meeting") is not None
     facts = batch_mod.NoteFacts(full_file(store, plan.run, plan.content_id), plan.content_id, plan.epoch, plan.note_content_id,
-                                _references(draft0), Seeds(), recorded, meeting, file_name=lake_file_name(ctx_client(ctx), plan.content_id))
+                                refs, Seeds(), recorded, meeting, file_name=lake_file_name(ctx_client(ctx), plan.content_id))
     built = batch_mod.build(facts, draft, index, view, complete=False, header=False)
     s = built.stats
     log.event(7, "handoff", "BATCH_BUILT", run=run, objects=s["objects"], claims=s["claims"], by_model=s["by_model"],

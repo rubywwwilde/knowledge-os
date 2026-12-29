@@ -195,7 +195,8 @@ def exchange(request):
             return {"error": "speech_redirect_refused"}
         if response.status != 200:
             # SPEC-327 B2: a busy or broken endpoint (429, 500 and above) is an outage, not a refusal of this picture.
-            return {"error": "model_unavailable" if response.status == 429 or response.status >= 500 else "model_refused"}
+            return {"error": "model_unavailable" if response.status == 429 or response.status >= 500 else
+                    "model_key_refused" if response.status == 401 else "model_refused"}
         if limits is None:
             data = response.read(MAX_RESPONSE + 1)
         else:

@@ -5,10 +5,11 @@ from __future__ import annotations
 import datetime as dt
 import time
 
-from kos_graph import corrections, dates, emptied, fault, log, retype, widening
+from kos_graph import corrections, dates, emptied, fault, guard, log, retype, widening
 from kos_graph.extraction import quotes
 from kos_graph.claims import NUMBER, Batch, assertion_key, number_canonical, parse_batch
-from kos_graph.project import compute_statuses, recompute, set_status
+from kos_graph.errors import LakeRefused
+from kos_graph.project import compute_statuses, look, recompute, set_status
 from kos_graph.session import TIME_NAMES, Session, lake_key, payload, property_values
 
 RESERVED = ("name", "aliases", "thing")
@@ -16,9 +17,12 @@ VALUE_OF = {"numbers": "number", "dates": "date", "texts": "text"}
 
 
 class ClaimRefused(Exception):
-    def __init__(self, reason: str):
+    """`says` is what a claim refused only because a person put its object in the trash states (subject, relation, value kind, value)."""
+
+    def __init__(self, reason: str, says: tuple | None = None):
         super().__init__(reason)
         self.reason = reason
+        self.says = says
 
 
 def source_text(row: dict) -> str:
@@ -132,9 +136,9 @@ def _identity(S: Session, b: Batch) -> dict:
         ref = d["ref"]
         row = S.store.get_ref(S.marker, ref)
         if row is None:
-            made = S.writer.create_object(d["name"], S.rid("object_type", d["type"]), kind="identity")
-            lake_id = made["id"]
-            S.store.put_ref(S.marker, ref, lake_id, d["type"], log.run_id())
+            with guard.creation(S.store, S.writer, "create_object", d["name"], S.rid("object_type", d["type"]), kind="identity") as made:
+                lake_id = made["id"]
+                S.store.put_ref(S.marker, ref, lake_id, d["type"], log.run_id())
             S._info[lake_id] = (d["name"], [d["type"]])
             S.__dict__.setdefault("_aliases", {})[lake_id] = set()
             S.bump("objects_created")
@@ -143,7 +147,8 @@ def _identity(S: Session, b: Batch) -> dict:
             lake_id = row["lake_id"]
         refs[ref] = lake_id
         info = S.object_info(lake_id)
-        _add_aliases(S, lake_id, d.get("aliases", []) + [d["name"]], info[0] if info else d["name"])
+        if info is not None:                          # none: a person put it in the trash, where the Lake takes no value
+            _add_aliases(S, lake_id, d.get("aliases", []) + [d["name"]], info[0])
     return refs
 
 
@@ -154,23 +159,34 @@ def _type_check(S, batch, ci, role, type_keys, expected) -> None:
         log.event(6, "enter", "TYPE_UNEXPECTED", batch=batch, claim=ci, role=role)
 
 
+def _in_trash(S: Session, lake_id: str) -> bool:
+    """A person's trash: an object code trashed came back before any claim that names it is read (`emptied.restore_named`)."""
+    if S.object_info(lake_id) is not None:
+        return False
+    try:
+        return bool(S.client.get_object(lake_id)["object"].get("trashed"))
+    except LakeRefused:
+        return False
+
+
 def _resolve_object(S: Session, spec: dict, refs: dict, used: dict):
+    """(Lake ID, type keys) of the object a claim names; the types are None when it is in the trash."""
     (k, x), = spec.items()
     if k == "ref":
         row = S.store.get_ref(S.marker, x)
         if row is None:
             raise ClaimRefused("unknown_ref")
         used[x] = row["lake_id"]
-        return row["lake_id"], [row["type_key"]]
+        return row["lake_id"], None if _in_trash(S, row["lake_id"]) else [row["type_key"]]
     if k == "member":
         r = S.ids.get(("member", x))
         if r is None:
             raise ClaimRefused("unknown_member")
         return r["lake_id"], [S.reg.members[x].type]
     info = S.object_info(x)
-    if info is None:
+    if info is None and not _in_trash(S, x):
         raise ClaimRefused("object_not_found")
-    return x, info[1]
+    return x, info and info[1]
 
 
 def resolve_claim(S: Session, b: Batch, bn: int, ci: int, claim: dict, refs: dict, used: dict) -> dict:
@@ -246,7 +262,9 @@ def resolve_claim(S: Session, b: Batch, bn: int, ci: int, claim: dict, refs: dic
             if span.precision != dates.DAY:
                 raise ClaimRefused("value_date_not_a_day")
             value = span.lo.isoformat()
-        if unresolved and ref_date is None and not mentions:     # A1/DEC-432: the doubt reaches the graph with unknown validity, not refused
+        # A1/DEC-432: the doubt reaches the graph with unknown validity, not refused; so does a writing beside the day its own note gives
+        # (`undated`): it names no day, so it neither outranks nor contradicts that day, and both stay to be seen
+        if unresolved and not mentions and (ref_date is None or claim.get("undated")):
             # the precision the value really reached (the registry has no member for none, so that case keeps `day`: a deviation, see the task notes)
             reached = _unresolved_precision(written, ref_date, claim.get("reading"))
             iv = dates.Interval(None, None, "holds_at", reached if reached in (dates.MONTH, dates.YEAR) else dates.DAY)
@@ -259,12 +277,14 @@ def resolve_claim(S: Session, b: Batch, bn: int, ci: int, claim: dict, refs: dic
               reference_rule=ref_rule,
               year_stated=int(bool(resolved) and any(dates.year_stated(w, resolved.year)
                                                      for w in ([m[0] for m in mentions] or [(val or {}).get("date") or ""]))))
+    key, core = assertion_key(subject_id, relation, (vk, value), iv.valid_from, iv.valid_to, TIME_NAMES[iv.time_kind],
+                              b.content_id)
+    if subject_types is None or object_types is None:
+        raise ClaimRefused("object_in_trash", (subject_id, relation, vk, value))
     if rkind != "membership":
         _type_check(S, bn, ci, "subject", subject_types, target.subject_types)
         if obj:
             _type_check(S, bn, ci, "object", object_types, target.object_types)
-    key, core = assertion_key(subject_id, relation, (vk, value), iv.valid_from, iv.valid_to, TIME_NAMES[iv.time_kind],
-                              b.content_id)
     return {
         "key": key, "core": core, "subject_id": subject_id, "relation_key": relation, "relation_kind": rkind,
         "value_kind": vk, "value": value, "valid_from": iv.valid_from.isoformat() if iv.valid_from else None,
@@ -346,11 +366,12 @@ def write_assertion(S: Session, row: dict, class_name: str) -> str:
     type_id = S.rid("object_type", "assertion")
     resumed, found, existing = row["state"] == "pending" and row.get("_resume", False), None, {}
     lake_id = row["lake_id"]
+    separate = bool(guard.binding_mode(S.store))
     if resumed:
         if lake_id:
             view = S.client.get_object(lake_id)
             found = "by_id"
-        else:
+        elif not separate:
             hit = next((o for o in S.client.list_objects(type_id) if o["name"].startswith(key16 + " ·")), None)
             if hit:
                 lake_id, found = hit["id"], "by_name"
@@ -360,10 +381,10 @@ def write_assertion(S: Session, row: dict, class_name: str) -> str:
             for pk, _, _ in expected_values(S, row):
                 existing[pk] = property_values(view, _property_for(S, pk))
     if not lake_id:
-        made = S.writer.create_object(_name(S, row, class_name), type_id, kind="assertion", write_key=key16)
-        lake_id = made["id"]
-        fault.after_object()
-        S.store.set_lake_id(row["key"], lake_id)
+        with guard.creation(S.store, S.writer, "create_object", _name(S, row, class_name), type_id, kind="assertion", write_key=key16) as made:
+            lake_id = made["id"]
+            fault.after_object()
+            S.store.set_lake_id(row["key"], lake_id)
         found = found or "created"
     added = removed = 0
     for pk, body, (vk, want) in expected_values(S, row):
@@ -402,13 +423,14 @@ def _cores_of_batch(S: Session, batch_id: int) -> set:
                                          "WHERE m.batch_id=?", (batch_id,))}
 
 
-def _withdraw(S: Session, b: Batch, bn: int, batch_id: int, cores: set, touched: set, gone: list | None = None) -> None:
+def _withdraw(S: Session, b: Batch, bn: int, batch_id: int, cores: set, touched: set, gone: list | None = None, still=frozenset()) -> None:
+    """Withdraws the file's facts the batch no longer states: not among `cores`, nor one of the values in `still`, whatever its dates."""
     rows = S.store.q(
         "SELECT DISTINCT a.* FROM asrt_assertions a JOIN asrt_made_by m ON m.key=a.key JOIN asrt_batches x "
         "ON x.batch_id=m.batch_id WHERE x.lake_marker=? AND x.file=? AND a.status!='withdrawn' AND a.state='written'",
         (S.marker, b.file))
     for a in rows:
-        if a["core"] in cores:
+        if a["core"] in cores or (a["subject_id"], a["relation_key"], a["value_kind"], a["value"]) in still:
             continue
         others = S.store.q("SELECT x.batch_id, x.file FROM asrt_made_by m JOIN asrt_batches x ON x.batch_id=m.batch_id "
                            "WHERE m.key=? AND x.file!=? AND x.lake_marker=?", (a["key"], b.file, S.marker))
@@ -421,6 +443,7 @@ def _withdraw(S: Session, b: Batch, bn: int, batch_id: int, cores: set, touched:
                 break
         if held:
             continue
+        look(S, a["subject_id"], a["relation_key"], S.views)
         set_status(S, a, a["status"], "withdrawn")
         if gone is not None:
             gone.append(a)
@@ -438,6 +461,7 @@ def _enter_batch(S: Session, bn: int, b: Batch) -> dict:
                                  note_epoch=b.note_epoch, note_content_id=b.note_content_id, reference_rule=ref_rule,
                                  reference_date=ref_date.isoformat() if ref_date else None, complete=b.complete,
                                  claims=len(b.claims), digest=b.digest)
+    S.batch, S.places, S.views = batch_id, {}, {}
     supported = emptied.supported_before(S.store, S.marker, b.file) if b.complete else set()
     log.event(7, "enter", "BATCH_RECEIVED", batch=bn, content_id=b.content_id, note_epoch=b.note_epoch,
               claims=len(b.claims), complete=b.complete, reference_rule=ref_rule)
@@ -446,11 +470,18 @@ def _enter_batch(S: Session, bn: int, b: Batch) -> dict:
     results: list = [None] * len(b.claims)
     plans = []
     refused = 0
+    cores: set = set()             # the facts this batch states
+    still: set = set()             # what its claims about an object in the trash state: no fact is made of them, so their dates are not settled
+    unread = 0                     # refused claims whose fact is not known: an older fact may be the one they state
     for ci, claim in enumerate(b.claims):
         try:
             plans.append((ci, resolve_claim(S, b, bn, ci, claim, refs, used)))
         except ClaimRefused as e:
             refused += 1
+            if e.says is None:
+                unread += 1
+            else:
+                still.add(e.says)
             log.event(9, "enter", "CLAIM_REFUSED", batch=bn, claim=ci, reason=e.reason)
             results[ci] = {"claim": ci, "outcome": "refused", "detail": None, "reason": e.reason, "key": None,
                            "assertion": None}
@@ -463,7 +494,7 @@ def _enter_batch(S: Session, bn: int, b: Batch) -> dict:
     S.bump("claims", len(b.claims))
     S.bump("refused", refused)
     S.store.set_batch_refused(batch_id, refused)
-    touched, cores, new_keys, remade = set(), set(), set(), set()
+    touched, new_keys, remade = set(), set(), set()
     todo = []
     seen_new: dict = {}
     for ci, p in plans:
@@ -485,7 +516,11 @@ def _enter_batch(S: Session, bn: int, b: Batch) -> dict:
             new_row = {**{k: v for k, v in p.items() if k != "class_name"}, "lake_marker": S.marker, "lake_id": None,
                        "state": "pending", "run": S.run or log.run_id(), "recorded_on": dt.datetime.now(dt.UTC).date().isoformat(),
                        "status": "current", "entry_order": S.store.next_entry()}
-            S.store.insert_assertion(new_row)
+            place = look(S, p["subject_id"], p["relation_key"], S.views)
+            with S.store.tx():
+                S.store.insert_assertion(new_row)
+                if place is not None:
+                    place.claimed(p["key"], (p["value_kind"], p["value"]))
             seen_new[p["key"]] = new_row
             new_keys.add(p["key"])
             todo.append((ci, p, new_row, False))
@@ -493,6 +528,9 @@ def _enter_batch(S: Session, bn: int, b: Batch) -> dict:
             row = dict(row)
             row["_resume"] = True
             row.update(note_content_id=p["note_content_id"])
+            place = look(S, p["subject_id"], p["relation_key"], S.views)
+            if place is not None:
+                place.claimed(p["key"], (p["value_kind"], p["value"]))
             todo.append((ci, p, row, True))
             new_keys.add(p["key"])
         elif detail == "remade":
@@ -524,14 +562,14 @@ def _enter_batch(S: Session, bn: int, b: Batch) -> dict:
     withdrawal = "not_complete"
     if not b.complete:
         log.event(9, "enter", "WITHDRAWAL_SKIPPED", batch=bn, reason="incomplete")
-    elif refused:
+    elif unread:
         withdrawal = "skipped_refused_claims"
         log.event(9, "enter", "WITHDRAWAL_SKIPPED", batch=bn, reason="refused_claims")
     else:
         withdrawal = "done"
     gone: list = []
     if withdrawal == "done":
-        _withdraw(S, b, bn, batch_id, cores, touched, gone)
+        _withdraw(S, b, bn, batch_id, cores, touched, gone, still)
     recompute(S, touched, frozenset(remade), frozenset(new_keys))
     if withdrawal == "done":                       # SPEC-069 amendment 37: after step 4, the objects left with no current assertion
         emptied.after_withdrawal(S, b, batch_id, gone, supported)

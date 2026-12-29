@@ -57,16 +57,29 @@ minimumReleaseAgeExclude:
 # - @livestore/adapter-web: a tab opened while another tab of the site writes the Lake falls back to
 #   a snapshot from that tab's leader when the browser refuses to read one of the saved files,
 #   instead of failing to start; upstream's fix (livestorejs/livestore#1716, commit 3a235960e),
-#   released in 0.5.1, where this patch is dropped.
+#   released in 0.5.1, where that part is dropped; and a tab's copy of the tables is taken between two
+#   saves of the leader, never within one (docs/architecture.md, "Changes made during a pull"); and the
+#   other tabs go on when the leading tab crashes, which ends the shared worker they all use, and a tab
+#   opens when the leading one is closed meanwhile ("When the leading tab ends"); and what a page asked
+#   for as long as it lives is stopped when the page is gone, and the number of requests at once has no
+#   limit, where about 50 page loads beside an open tab stopped every tab ("When a tab goes").
 # - @livestore/common: a browser whose saved backend head got ahead of its eventlog, because a pull
 #   was stopped between saving the two, starts again instead of failing on every start
 #   (livestorejs/livestore#1532); and a copy whose tables and eventlog end at different events, because
 #   the process was stopped between saving the two, rebuilds the tables from the eventlog at its next
 #   start; and a pull's pending events are lined up with the pulled ones
-#   correctly when client-only events are among them (docs/architecture.md, "Starting after a pull
-#   stopped halfway"); and the leader keeps a window of the newest payloads it offers to sessions, and
+#   correctly when client-only events are among them; and a page of a pull is saved whole or not at
+#   all, where a stop or an event the running version can't read lost the unsent events a rebase was
+#   replacing (docs/architecture.md, "Starting after a pull stopped halfway"); and changes made while
+#   a pull goes on are sent when it ends, where a long pull left them in the tab's memory for good,
+#   and a tab's tables have its own latest changes at every moment ("Changes made during a pull"); and
+#   events that can't be saved stop the store with the reason ("When the store can't save"); and the
+#   leader keeps a window of the newest payloads it offers to sessions, and
 #   reads what an older cursor needs from its eventlog, instead of keeping every payload for as long
-#   as it lives (livestorejs/livestore#1423).
+#   as it lives (livestorejs/livestore#1423); and it keeps the last rebases beside the eventlog, so that
+#   the next leader brings every tab up to date and gets the tabs' changes that were on their way
+#   ("When the leading tab ends"); and a tab's change that is saved right after another tab's click is
+#   made once, and doesn't stop the store ("A change right after a click in another tab").
 # - @livestore/sqlite-wasm: a statement that was finalized is let go, instead of being kept for as long
 #   as its database lives; every write left about 23 KiB on the server's heap until it restarted
 #   (livestorejs/livestore#1712).

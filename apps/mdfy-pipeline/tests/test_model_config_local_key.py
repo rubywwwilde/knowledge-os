@@ -3,7 +3,6 @@ only, under a temporary directory; every stub runs on loopback inside the test; 
 
 import hashlib
 import json
-import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -134,13 +133,14 @@ def test_the_key_file_must_be_safe_and_is_found(tmp_path):
     eff = load(tmp_path, text, keys="resolve")
     assert eff.valid and eff.key_state["mac_llm"] == ("file", "found") and eff.keys["mac_llm"] == KEY
     path.chmod(0o644)
-    assert reasons(load(tmp_path, text, keys="resolve")) == [("key_file_unsafe", "providers.mac_llm.key", None)]
+    eff = load(tmp_path, text, keys="resolve")
+    assert eff.valid and not eff.keys and model_config.waiting_key(eff, "mac_llm") == "key_file_unsafe"
 
 
 # ---- (7): env names and serve ---------------------------------------------------------------------------------------
 
 
-def test_an_env_key_enters_env_names_and_serve_refuses_without_it(tmp_path, capsys, monkeypatch, caplog):
+def test_an_env_key_enters_env_names_and_is_waited_for_without_it(tmp_path, capsys, monkeypatch):
     text = HEAD + local(key='{ env = "LOCAL_QWEN_API_KEY" }') + '[jobs.harness_generate]\nuse = ["mac_llm:m"]\n'
     config = write(tmp_path, text)
     monkeypatch.delenv("KOS_MODELS_CONFIG", raising=False)
@@ -154,12 +154,11 @@ def test_an_env_key_enters_env_names_and_serve_refuses_without_it(tmp_path, caps
     assert all("LOCAL_QWEN_API_KEY" not in json.dumps(row) for row in answer["jobs"])
     assert cli.main(["config", "check", "--config", config, "--defer-env-keys"]) == 0
     assert "LOCAL_QWEN_API_KEY" not in capsys.readouterr().out
-    monkeypatch.setenv("MEMORY_OS_DOOR_TOKEN", "t" * 40)
-    monkeypatch.setenv("KOS_MODELS_CONFIG", config)
-    (tmp_path / "instance").mkdir()
-    caplog.set_level(logging.INFO)
-    assert cli.main(["serve", "--instance", str(tmp_path / "instance")]) == 6
-    assert any("MODEL_CONFIG_REFUSED" in m and "reason=key_missing" in m for m in caplog.messages)
+    assert cli.main(["config", "check", "--config", config]) == 0      # without the deferral: it is not here, and the words name it
+    assert ("WAITING for a key, mac_llm: variable LOCAL_QWEN_API_KEY (key_missing); jobs: harness_generate. "
+            "Set it and start the app again.") in capsys.readouterr().out
+    roles = ModelRoles.from_env({"KOS_MODELS_CONFIG": config})
+    assert model_config.waiting_key(roles.effective, "mac_llm") == "key_missing"
 
 
 def test_the_check_holds_neither_path_nor_var_nor_value_for_a_file_key(tmp_path, capsys, monkeypatch):

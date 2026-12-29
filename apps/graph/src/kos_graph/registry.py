@@ -9,7 +9,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kos_graph import log
+from kos_graph import guard, log
 from kos_graph.errors import RegistryRefused
 from kos_graph.lake import LakeClient, LakeWriter
 from kos_graph.errors import LakeRefused
@@ -717,21 +717,48 @@ class Ensure:
         self.reg, self.client, self.writer, self.store, self.marker = reg, client, writer, store, marker
         self.ids = store.registry_ids(marker)
         self.counts = {"created": 0, "found": 0, "known": 0}
+        self.separate = bool(guard.binding_mode(store))
 
     def _record(self, kind, key, lake_id, partner, mapped):
         self.store.put_registry_id(self.marker, kind, key, lake_id, partner, self.reg.version, mapped)
         self.ids[(kind, key)] = {"lake_id": lake_id, "partner_id": partner, "mapped": mapped}
         self.counts[mapped] += 1
 
+    def _create(self, kind, key, tool, *args):
+        # A new Lake ID is not recoverable by name when someone else can own the same label.
+        with guard.creation(self.store, self.writer, tool, *args, kind="registry") as made:
+            if kind in ("object_type", "member"):
+                lake_id, partner = made["id"], None
+            else:
+                lake_id, partner = made["property"]["propertyId"], made["partnerPropertyId"]
+            self._record(kind, key, lake_id, partner, "created")
+        return made
+
     def _verify(self, kind, key):
         row = self.ids[(kind, key)]
-        try:
-            view = self.client.get_object(row["lake_id"])
-        except LakeRefused:
-            _refuse_missing(key)
-        if view["object"].get("trashed"):
-            _refuse_missing(key)
+        required = [row["lake_id"]]
+        if self.separate:
+            if row["mapped"] != "created":
+                _refuse_missing(key)
+            if kind not in ("object_type", "member"):
+                required.append(row["partner_id"])
+        for lake_id in required:
+            if not lake_id:
+                _refuse_missing(key)
+            try:
+                view = self.client.get_object(lake_id)
+            except LakeRefused:
+                _refuse_missing(key)
+            if view["object"].get("trashed"):
+                _refuse_missing(key)
         self.counts["known"] += 1
+
+    def _known(self, kind, key):
+        if (kind, key) not in self.ids:
+            return False
+        if not self.separate:
+            self._verify(kind, key)
+        return True
 
     def lake_id(self, kind, key) -> str:
         return self.ids[(kind, key)]["lake_id"]
@@ -747,10 +774,14 @@ class Ensure:
 
     def run(self) -> dict:
         self.check()
-        types = None
+        if self.separate:
+            # A missing mapping must stop an extension before it creates anything, even when
+            # the new file set omits a definition that an older release mapped.
+            for kind, key in self.ids:
+                self._verify(kind, key)
+        types = [] if self.separate else None
         for t in self.reg.ordered_types():
-            if ("object_type", t.key) in self.ids:
-                self._verify("object_type", t.key)
+            if self._known("object_type", t.key):
                 continue
             if types is None:
                 types = self.client.list_types()
@@ -762,25 +793,23 @@ class Ensure:
             if hits:
                 self._record("object_type", t.key, hits[0]["id"], None, "found")
             else:
-                made = self.writer.create_type(t.name, parent, kind="registry")
-                types.append(made)
-                self._record("object_type", t.key, made["id"], None, "created")
+                made = self._create("object_type", t.key, "create_type", t.name, parent)
+                if not self.separate:
+                    types.append(made)
         for c in self.reg.classes.values():
             self._ensure_class(c.key, c.name, c.kind == "link", c.subject_types, c.value_kind, c.object_types, "link_class"
                                if c.kind == "link" else "value_class")
         self._ensure_class(ALIASES_CLASS, "Aliases", False,
                            [t.key for t in self.reg.ordered_types() if not t.system], "texts", [], "value_class")
         for m in self.reg.members.values():
-            if ("member", m.key) in self.ids:
-                self._verify("member", m.key)
+            if self._known("member", m.key):
                 continue
             tid = self.type_id(m.type)
-            hits = [o for o in self.client.list_objects(tid) if o["name"] == m.name and not o.get("trashed")]
+            hits = [] if self.separate else [o for o in self.client.list_objects(tid) if o["name"] == m.name and not o.get("trashed")]
             if len(hits) == 1:
                 self._record("member", m.key, hits[0]["id"], None, "found")
             else:
-                made = self.writer.create_object(m.name, tid, kind="registry")
-                self._record("member", m.key, made["id"], None, "created")
+                self._create("member", m.key, "create_object", m.name, tid)
         for key, name, value_kind, vocab in ASSERTION_PROPERTIES:
             self._ensure_property("assertion_property", key, name, value_kind, self.type_id(vocab) if vocab else None,
                                   ["assertion"])
@@ -793,18 +822,16 @@ class Ensure:
 
     def _ensure_property(self, kind, key, name, value_kind, expected, subject_types):
         first = self.type_id(subject_types[0])
-        if (kind, key) in self.ids:
-            self._verify(kind, key)
+        if self._known(kind, key):
             pid = self.lake_id(kind, key)
         else:
-            found = [p for p in self.client.get_properties(first) if _norm(p["name"]) == _norm(name)]
+            found = [] if self.separate else [p for p in self.client.get_properties(first) if _norm(p["name"]) == _norm(name)]
             if found:
                 pid, partner = found[0]["propertyId"], None
                 self._record(kind, key, pid, partner, "found")
             else:
-                made = self.writer.create_property(first, name, value_kind, expected, kind="registry")
-                pid = made["property"]["propertyId"]
-                self._record(kind, key, pid, made["partnerPropertyId"], "created")
+                self._create(kind, key, "create_property", first, name, value_kind, expected)
+                pid = self.lake_id(kind, key)
         for st in subject_types:
             tid = self.type_id(st)
             if not any(p["propertyId"] == pid for p in self.client.get_properties(tid)):

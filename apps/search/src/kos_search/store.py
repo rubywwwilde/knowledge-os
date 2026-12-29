@@ -31,10 +31,10 @@ CREATE TABLE notes(nid INTEGER PRIMARY KEY AUTOINCREMENT, content_id TEXT NOT NU
   epoch INTEGER NOT NULL, kind TEXT, doc_type TEXT, topic TEXT, reader TEXT NOT NULL, reader_refusal TEXT,
   units INTEGER NOT NULL, cards INTEGER NOT NULL, indexed_at TEXT NOT NULL, bytes INTEGER NOT NULL,
   publication_seq INTEGER, metadata_sha256 TEXT, metadata_json TEXT, metadata_refused_sha256 TEXT, metadata_refusal TEXT);
-CREATE TABLE holders(content_id TEXT NOT NULL, file_id TEXT NOT NULL, PRIMARY KEY(content_id, file_id)) WITHOUT ROWID;
-CREATE INDEX holders_file ON holders(file_id);
-CREATE TABLE note_files(content_id TEXT NOT NULL, file_id TEXT NOT NULL, PRIMARY KEY(content_id, file_id)) WITHOUT ROWID;
-CREATE INDEX note_files_file ON note_files(file_id);
+CREATE TABLE IF NOT EXISTS holders(content_id TEXT NOT NULL, file_id TEXT NOT NULL, PRIMARY KEY(content_id, file_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS holders_file ON holders(file_id);
+CREATE TABLE IF NOT EXISTS note_files(content_id TEXT NOT NULL, file_id TEXT NOT NULL, PRIMARY KEY(content_id, file_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS note_files_file ON note_files(file_id);
 CREATE TABLE IF NOT EXISTS in_trash(content_id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE note_terms(content_id TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL,
   PRIMARY KEY(content_id, field, value)) WITHOUT ROWID;
@@ -95,97 +95,88 @@ class Index:
             os.close(fd)
             raise IndexBusy() from None
         self.lock_fd = fd
-        existed = self.path.exists()
-        self.w = self._connect()
-        reason = None
+        try:
+            self.w = self._connect()
+            self._prepare(publisher_id)
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def _prepare(self, publisher_id) -> None:
         try:
             self.w.execute("PRAGMA journal_mode = WAL")
             self.w.execute("PRAGMA synchronous = NORMAL")
             tables = {row[0] for row in self.w.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        except sqlite3.DatabaseError:
-            tables, reason = {"meta"}, "damaged"
-        if "meta" not in tables:
-            self._create()
-            self.action = "opened" if existed and tables else "created"
-        else:
-            try:
-                versions = dict(self.w.execute(
-                    "SELECT key, value FROM meta WHERE key IN ('index_version', 'cut_version', 'publisher_id')"))
-            except sqlite3.DatabaseError:
-                versions, reason = {}, "damaged"
-            if reason:
-                pass
-            elif versions.get("index_version") != str(INDEX_VERSION):
-                reason = "index_version"
-            elif versions.get("cut_version") != str(CUT_VERSION):
-                reason = "cut_version"
-            elif publisher_id is not KEEP_PUBLISHER and versions.get("publisher_id") != publisher_id:
-                reason = "publisher_changed"
-            if reason is None and not self._healthy():
-                reason = "damaged"
-            if reason is None:
-                # An index made before the trash mark opens as it is: the table starts empty and the next full send of
-                # holders fills it. It is not a required table, so it never empties an index.
-                self.w.execute("CREATE TABLE IF NOT EXISTS in_trash(content_id TEXT PRIMARY KEY) WITHOUT ROWID")
-            if reason:
-                self._empty()
-                self.action, self.reason = "emptied", reason
-            self.publisher_id = versions.get("publisher_id")
-        if publisher_id is not KEEP_PUBLISHER:
-            self.publisher_id = publisher_id
-        self.set_meta("publisher_id", self.publisher_id)
-        return self
-
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
-        connection.row_factory = sqlite3.Row
-        return connection
-
-    def _create(self) -> None:
-        with self.wlock:
-            self.w.executescript(SCHEMA)
-            self.set_meta("index_version", str(INDEX_VERSION))
-            self.set_meta("cut_version", str(CUT_VERSION))
-
-    def _healthy(self) -> bool:
-        try:
-            tables = {row[0] for row in self.w.execute("SELECT name FROM sqlite_master WHERE type IN ('table')")}
-            return {"meta", "notes", "units", "cards", "docs", "vectors", "holders", "note_files", "note_terms"} <= tables
-        except sqlite3.DatabaseError:
-            return False
-
-    def _empty(self) -> None:
-        """Drop everything the notes derive; the holders and the files named stay, since only the server knows them."""
-        with self.wlock:
-            try:
-                model = {k: self.meta(k) for k in ("model_id", "dims")}
-                holders = [tuple(row) for row in self.w.execute("SELECT content_id, file_id FROM holders")]
-                files = [tuple(row) for row in self.w.execute("SELECT content_id, file_id FROM note_files")]
-            except sqlite3.DatabaseError:
-                model, holders, files = {}, [], []
-            try:
-                marks = [tuple(row) for row in self.w.execute("SELECT content_id FROM in_trash")]
-            except sqlite3.DatabaseError:
-                marks = []
+            meta = dict(self.w.execute("SELECT key, value FROM meta")) if "meta" in tables else {}
+        except sqlite3.DatabaseError as error:
+            # Only an unreadable SQLite file requires replacement. A busy disk, I/O failure or full
+            # volume must leave the original for a retry, just as a failed migration does.
+            if getattr(error, "sqlite_errorcode", 0) & 255 not in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+                raise
             self.w.close()
             for suffix in ("", "-wal", "-shm"):
                 Path(str(self.path) + suffix).unlink(missing_ok=True)
             self.w = self._connect()
             self.w.execute("PRAGMA journal_mode = WAL")
             self.w.execute("PRAGMA synchronous = NORMAL")
+            tables, meta = set(), {}
+            self.action, self.reason = "emptied", "damaged"
+
+        self.publisher_id = meta.get("publisher_id") if publisher_id is KEEP_PUBLISHER else publisher_id
+        changed = self.publisher_id != meta.get("publisher_id")
+        if not tables:
             self._create()
-            for key, value in model.items():
+            if self.reason is None:
+                self.action = "created"
+            return
+        if meta.get("index_version") != str(INDEX_VERSION):
+            self.reason = "index_version"
+        elif meta.get("cut_version") != str(CUT_VERSION):
+            self.reason = "cut_version"
+        elif changed:
+            self.reason = "publisher_changed"
+        elif not {"meta", "notes", "units", "cards", "docs", "vectors", "holders", "note_files", "note_terms"} <= tables:
+            self.reason = "damaged"
+        else:
+            # An index made before the trash mark opens as it is. The next full send fills the table.
+            self.w.execute("CREATE TABLE IF NOT EXISTS in_trash(content_id TEXT PRIMARY KEY) WITHOUT ROWID")
+            return
+        self._empty(changed)
+        self.action = "emptied"
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _create(self, drop: tuple[str, ...] = (), model: dict[str, str | None] | None = None) -> None:
+        # executescript commits any prior transaction. Begin *inside* it, so DDL, the FTS tables
+        # and all version markers are committed together or SQLite restores the old index.
+        with self.wlock, self.w:
+            reset = "".join(f"DROP TABLE IF EXISTS {table};" for table in drop)
+            self.w.executescript("BEGIN IMMEDIATE;" + reset + SCHEMA)
+            self.set_meta("index_version", str(INDEX_VERSION))
+            self.set_meta("cut_version", str(CUT_VERSION))
+            self.set_meta("publisher_id", self.publisher_id)
+            for key, value in (model or {}).items():
                 self.set_meta(key, value)
-            self.w.execute("BEGIN IMMEDIATE")
-            self.w.executemany("INSERT OR IGNORE INTO holders VALUES (?, ?)", holders)
-            self.w.executemany("INSERT OR IGNORE INTO note_files VALUES (?, ?)", files)
-            self.w.executemany("INSERT OR IGNORE INTO in_trash VALUES (?)", marks)
-            self.w.execute("COMMIT")
+
+    def _empty(self, publisher_changed: bool = False) -> None:
+        """Keep file history and trash on disk throughout a rebuild of this publisher's notes."""
+        with self.wlock:
+            if publisher_changed:
+                self._create(TABLES + ("holders", "note_files", "in_trash"))
+            else:
+                has_meta = self.w.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
+                model = {key: self.meta(key) for key in ("model_id", "dims")} if has_meta else {}
+                self._create(TABLES, model)
             self.generation += 1
 
     def close(self) -> None:
         try:
-            self.w.close()
+            if hasattr(self, "w"):
+                self.w.close()
         finally:
             if self.lock_fd is not None:
                 os.close(self.lock_fd)
@@ -393,7 +384,8 @@ class Index:
         return units
 
     def put_holders(self, items: list[tuple]) -> None:
-        """Each item is (content ID, file IDs) or (content ID, file IDs, in the trash). A content in the trash is left out of
+        """Each item holds content ID, current file IDs, optional trash mark and optional historical file IDs.
+        A content in the trash is left out of
         every search; the mark is kept beside the holders, and a send without it clears it."""
         with self.wlock:
             self.w.execute("BEGIN IMMEDIATE")
@@ -408,6 +400,9 @@ class Index:
                     for file_id in dict.fromkeys(file_ids):
                         self.w.execute("INSERT OR IGNORE INTO holders VALUES (?, ?)", (content_id, file_id))
                         self.w.execute("INSERT OR IGNORE INTO note_files VALUES (?, ?)", (content_id, file_id))
+                    if len(item) > 3:
+                        self.w.executemany("INSERT OR IGNORE INTO note_files VALUES (?, ?)",
+                                           ((content_id, file_id) for file_id in item[3]))
                 self.w.execute("COMMIT")
             except BaseException:
                 self.w.execute("ROLLBACK")

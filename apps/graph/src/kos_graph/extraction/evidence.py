@@ -23,6 +23,7 @@ from kos_graph.extraction.draft import derived_modality, ikey
 BOOKKEEPING = {"records", "mentioned_in", "possibly_same_as", "same_as"}
 DOER_LINKS = {"assigned_to": "to", "participant_of": "from", "member_of": "from"}     # the end that is the doer
 TASK_TYPE = "task"
+CLOSED = {"state.done", "state.cancelled"}       # a Task of this state is no plan any more: its deadline is not one by default (A2)
 _DIGITS = re.compile(r"\d+")
 
 # `modality` to the evidence's `kind` and `basis` (A4's three-way split keeps working; SPEC-326 "Field mapping")
@@ -40,8 +41,8 @@ def _runs(text) -> set:
 
 def _date_evidence(claim, refs, marks):
     """The dates of a claim as written, read by the model's fitting reading first and by the closed grammar else; a year the author
-    did not write is `inferred`, with its reference rule (SPEC-326 B5)."""
-    day, rule = dates.choose_reference(dt_date(refs.document_date), dt_date(refs.meeting_date), refs.modified_at)
+    did not write is `inferred`, with its reference rule (SPEC-326 B5): the document's own date or the meeting's, never the file's."""
+    day, rule = refs.own_day()
     mentions = [(v["as_written"], v["kind"], v.get("reading")) for v in claim.get("time", [])]
     result = []
     if (claim.get("value") or {}).get("date") and not claim.get("unresolved"):     # A1: an unresolved due date names no day, year or month
@@ -105,11 +106,6 @@ def mention_candidates(mention, doer, persons, doubtful=False) -> list:
     return []
 
 
-def dt_date(text):
-    import datetime as dt
-    return dt.date.fromisoformat(text) if text else None
-
-
 def _span(read, facts, item):
     br = item.get("byte_range")
     if not br or not item.get("unit"):
@@ -129,6 +125,15 @@ def _span(read, facts, item):
             "fileId": facts.file, "unit": item["unit"], "location": loc, "byteSpace": "transcript" if speech else "body",
             "start": lo, "end": hi, "quote": raw, "wording": quotes.decoded_text(raw)}
 
+
+def stated_ends(built, facts, read) -> set:
+    """The objects, by Lake ID or `ref`, that at least one fact of the batch is about: a claim a person can see with its quote, which its own
+    `mentioned_in` and the graph's bookkeeping are not."""
+    found = set()
+    for claim in built.batch["claims"]:
+        if claim["relation"] not in BOOKKEEPING and _span(read, facts, claim):
+            found.update(part.get("lake_id") or part.get("ref") for part in (claim["subject"], claim.get("object") or {}))
+    return found
 
 
 def _kind_basis(modality, speaker, own_words, inferred_year, stance=None):
@@ -211,6 +216,7 @@ def prepare(built, facts, draft, read, index, looker=None):
         meeting = index.get(facts.meeting_object_id)
         meeting_key = (meeting.lake_id or meeting.ref) if meeting else None
 
+    closed = [c["subject"] for c in built.batch["claims"] if (c.get("object") or {}).get("member") in CLOSED]
     claims, positions, pending = [], {}, []
     spans_seen: dict = {}      # (start, end) -> how many earlier claims of this batch used the same quote
     for n, claim in enumerate(built.batch["claims"]):
@@ -223,6 +229,9 @@ def prepare(built, facts, draft, read, index, looker=None):
                 log.event(7, "evidence", "CLAIM_WITHHELD", run=draft["run"], reason="span_missing", claim=n)
                 continue
             item = built.sources.get(n) or {}
+            # A2: a deadline lies ahead unless the model says it is done, or says so of the Task
+            if relation == "due_date" and not item.get("aspect") and claim["subject"] not in closed:
+                item = {**item, "aspect": "planned"}
             modality, speaker = derived_modality(item), item.get("speaker")
             subject, target = (part.get("lake_id") or part.get("ref") for part in (claim["subject"], claim.get("object", {})))
             left, right = objects.get(subject), objects.get(target)
@@ -259,6 +268,8 @@ def prepare(built, facts, draft, read, index, looker=None):
                     marks.append("doer_not_named")
                 else:
                     actor = doer.name
+            if any((item_of.get(key) or {}).get("doer_not_named") for key in task_end):      # rule 3 of the task check kept a Task without a doer
+                marks.append("doer_not_named")
             # 2. the ends: a non-task end is named in the quote or the context span; a task end's own quote overlaps the link's
             for key, known in ((subject, left), (target, right)):
                 if known is None or key == doer_key or known.owner or key == meeting_key:
@@ -303,7 +314,8 @@ def prepare(built, facts, draft, read, index, looker=None):
             if unresolved or doubt:
                 marks.append("identity_unresolved")
             temporal, inferred = _date_evidence(claim, facts.references, marks)
-            if claim.get("unresolved"):                       # A1: a due date that names no single day is shown as written, and marked
+            left_out = built.left_out.get(n) or []            # B5: a date of this fact that its row does not hold: no day to count it from
+            if claim.get("unresolved") or left_out:           # A1: a due date that names no single day is shown as written, and marked
                 marks.append("date_unresolved")
             turn = chat.at(ev["start"]) if chat.has else None
             own_words = bool(speaker and turn and normalize.names_form(turn[0], speaker))
@@ -319,6 +331,9 @@ def prepare(built, facts, draft, read, index, looker=None):
             elif claim.get("unresolved"):
                 ev["asWritten"] = claim["value"]["date"]
                 ev["reading"] = claim.get("reading")          # null unless it fits and the text holds a digit run
+            more = [*left_out, *(built.written_again.get(n) or [])]             # what the row leaves out stays to be seen, in its words
+            if more:
+                ev["asWritten"] = " | ".join([*([ev["asWritten"]] if ev.get("asWritten") else []), *more])
             if inferred:
                 first = inferred[0]
                 ev["inferred"] = True
@@ -348,6 +363,8 @@ def prepare(built, facts, draft, read, index, looker=None):
     built.link_claims = {k: positions[i] for k, i in built.link_claims.items() if i in positions}
     built.sources = {positions[i]: item for i, item in built.sources.items() if i in positions}
     built.doubts = {positions[i]: names for i, names in built.doubts.items() if i in positions}
+    built.left_out = {positions[i]: words for i, words in built.left_out.items() if i in positions}
+    built.written_again = {positions[i]: words for i, words in built.written_again.items() if i in positions}
     built.stats.update(claims=len(claims), by_model=sum(c["origin"] == "model" for c in claims),
                        by_code=sum(c["origin"] == "code" for c in claims))
     document["facts"] = pending

@@ -25,6 +25,7 @@ import { ModelsPageCheck } from "./Pipeline.ts"
 import { pipelineTrace, type TraceFields } from "./PipelineProcess.ts"
 import { PipelineView } from "./PipelineView.ts"
 import { processingOf } from "./ProcessingState.ts"
+import { updatePaused, updatingMessage } from "./UpdatePause.ts"
 
 export type Origin = "web" | "mcp"
 
@@ -157,6 +158,9 @@ export class EnrichAgain extends Context.Service<EnrichAgain, {
             operationId, reason, message, status, ...(details === undefined ? {} : { details })
           }))))
 
+        // Before S2's checks: while an update can still be undone nothing is asked and nothing is counted.
+        if (updatePaused()) return yield* refuse("update_in_progress", 503, updatingMessage)
+
         // 2 (MCP only): the workspace's own models file turns the agents' tool on; with no check read it counts as off.
         let limitUsd = 0
         if (origin === "mcp") {
@@ -222,7 +226,7 @@ export class EnrichAgain extends Context.Service<EnrichAgain, {
           return yield* refuse(
             "not_allowed", 409,
             processing.final
-              ? "Its last enrichment neither failed nor hit the spend cap, so it is not enriched again."
+              ? "This version is not eligible for enrichment from its stored base."
               : "Nothing is processing this version, and it can't be enriched again from here. Its state says why.",
             { state: processing.state, ...(processing.why === undefined ? {} : { why: processing.why }) }
           )
@@ -290,6 +294,22 @@ export class EnrichAgain extends Context.Service<EnrichAgain, {
           case "egress_not_allowed":
           case "speech_text_not_authorized":
             return yield* refuse(failure.reason, 409, "Enrichment is not set up on this server, or not allowed for this file.", undefined, released)
+          case "key_missing":
+            return yield* refuse(
+              failure.reason, 409, "The model that enriches waits for its key. The Models page says where it is expected and what to do. Then ask again.",
+              undefined, released
+            )
+          case "key_file_unsafe":
+            return yield* refuse(
+              failure.reason, 409, "The key's file is not used: it must be an ordinary file, not a link, that belongs to you and that only you can read (chmod 600). The Models page names it. Then ask again.",
+              undefined, released
+            )
+          case "model_key_refused":
+            return yield* refuse(
+              failure.reason, 409,
+              "The provider did not accept the key of the model that enriches. The Models page says where it is kept and what to do after you replace it. Then ask again.",
+              undefined, released
+            )
           case "pipeline_unavailable":
             return yield* refuse("pipeline_unavailable", 503, "The pipeline is not ready. Try again shortly.", undefined, released)
           default:

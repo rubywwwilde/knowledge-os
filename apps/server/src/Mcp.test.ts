@@ -20,8 +20,8 @@ import { Search } from "./Search.ts"
 import { idleSearch } from "./SearchFake.ts"
 import { largest, pictureAtMost } from "./ReadFile.ts"
 import * as ServerLake from "./ServerLake.ts"
-import type { SyncHistory } from "./SyncHistory.ts"
-import { browser, eventually, freshHistory, serverCopy, syncEndpoint } from "./testing.ts"
+import { SyncHistory } from "./SyncHistory.ts"
+import { browser, eventually, freshHistory, serverCopy, syncEndpoint, updater } from "./testing.ts"
 import { Files, Folders, type Lake, Objects as ObjectOperations } from "@knowledge-os/lake/operations"
 import { Reads } from "@knowledge-os/lake/queries"
 
@@ -68,7 +68,13 @@ const FileView = Schema.Struct({
   folderId: Schema.NullOr(Schema.String),
   gone: Schema.Boolean,
   mediaType: Schema.String,
-  version: Schema.NullOr(Version)
+  version: Schema.NullOr(Version),
+  sameContent: Schema.optionalKey(Schema.Struct({
+    here: Schema.Finite,
+    gone: Schema.Finite,
+    inTrash: Schema.Finite,
+    files: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.String, state: Schema.String })))
+  }))
 })
 const ObjectView = Schema.Struct({
   id: Schema.String,
@@ -263,6 +269,69 @@ const allTools = [
 ]
 
 describe("MCP endpoint", () => {
+  it.live("guards both creations against independent writes before and between them", () =>
+    live(Effect.gen(function*() {
+      const history = yield* freshHistory
+      const copy = yield* serverCopy(history, yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped(), yield* Effect.scope)
+      const head = history.head(LakeStore.firstSpaceId)
+      const position = yield* LakeStore.historyPosition.pipe(Effect.provideContext(copy.context))
+      const settled = eventually(Effect.gen(function*() {
+        const current = yield* head
+        return current > 0 && current === (yield* position)
+      }))
+      yield* settled
+      const before = yield* head
+      const other = yield* connect(copy.context)
+      const mcp = yield* connect(Context.add(copy.context, SyncHistory, history))
+      const create = mcp.call(ObjectView)
+      const edit = other.call(ObjectView)
+      yield* other.refused("create_type", { name: "unavailable", expectedHistoryHead: before })
+      yield* mcp.invalid("create_type", { name: "invalid", expectedHistoryHead: 1.5 })
+      yield* edit("create_object", { name: "before" })
+      yield* settled
+      yield* mcp.refused("create_type", { name: "stale", expectedHistoryHead: before })
+      const type = yield* create("create_type", { name: "Marker", expectedHistoryHead: before + 1 })
+      yield* settled
+      yield* edit("create_object", { name: "between" })
+      yield* settled
+      yield* mcp.refused("create_object", { name: "stale", typeId: type.id, expectedHistoryHead: before + 2 })
+      yield* create("create_object", { name: "confirmed", typeId: type.id, expectedHistoryHead: before + 3 })
+      yield* settled
+      assert.strictEqual(yield* head, before + 4)
+      assert.strictEqual((yield* serverEvents(history)).length, 4)
+    })), 60_000)
+
+  // SPEC-348, AC-1: while the copy made before an update can still be returned, no change is acknowledged.
+  it.live("refuses every change while an update can still be undone, reads as before, and takes changes afterwards", () =>
+    live(Effect.gen(function*() {
+      const update = yield* updater
+      const { copy, history } = yield* server
+      const mcp = yield* connect(copy.context)
+      const dune = yield* mcp.call(ObjectView)("create_object", { name: "Dune" })
+      yield* eventually(Effect.map(serverEvents(history), (events) => events.length === 1))
+
+      yield* Effect.sync(update.pause)
+      const calls: ReadonlyArray<readonly [string, object]> = [
+        ["create_object", { name: "Dune Messiah" }],
+        ["create_type", { name: "Book" }],
+        ["create_property", { id: dune.id, name: "Author", valueKind: "texts" }],
+        ["rename", { id: dune.id, name: "Dune (paused)" }],
+        ["set_text", { id: dune.id, text: "Paused." }],
+        ["trash", { id: dune.id }]
+      ]
+      for (const [name, args] of calls) {
+        assert.include(yield* mcp.refused(name, args), "nothing was changed", name)
+      }
+      assert.deepStrictEqual((yield* mcp.call(Objects)("list_objects", {})).objects.map((object) => object.name), ["Dune"])
+      // Longer than the copy takes to send a change to the history.
+      yield* Effect.sleep("300 millis")
+      assert.lengthOf(yield* serverEvents(history), 1)
+
+      yield* Effect.sync(update.resume)
+      yield* mcp.call(ObjectView)("create_object", { name: "Dune Messiah" })
+      yield* eventually(Effect.map(serverEvents(history), (events) => events.length === 2))
+    })), 60_000)
+
   it.live("tells an agent how the tools fit together when it connects", () =>
     live(Effect.gen(function*() {
       const { copy } = yield* server
@@ -694,6 +763,63 @@ describe("MCP endpoint", () => {
       // Only the server records files.
       assert.include(yield* mcp.refused("create_object", { name: "x.pdf", typeId: SystemTypeId.file }), "can't be the type of a new object")
     })), 60_000)
+
+  it.live("says which other files have a file's bytes: counts in list_objects, and at most five files, those that are here first, in get_object", () =>
+    live(Effect.gen(function*() {
+      const { copy } = yield* server
+      const archive = yield* copy.run(Folders.record({ name: "Archive" }))
+      const notes = yield* copy.run(Folders.record({ name: "Notes" }))
+      const version = (digit: string, size = 12) => ({ contentId: `sha256:${digit.repeat(64)}`, size, modifiedAt: "2026-11-14T09:00:00Z" })
+      const placed = (folderId: string, path: string, digit: string, size?: number) =>
+        copy.run(Files.record({ placement: { folderId, path }, version: version(digit, size) }))
+      // Three files, an upload among them; a file alone; two empty files.
+      const uploaded = yield* copy.run(Files.record({ name: "contract.pdf", version: version("a") }))
+      const archived = yield* placed(archive.id, "copy.pdf", "a")
+      const noted = yield* placed(notes.id, "copy.pdf", "a")
+      const alone = yield* placed(notes.id, "alone.md", "b")
+      const empty = yield* placed(notes.id, "empty 1.md", "e", 0)
+      yield* placed(notes.id, "empty 2.md", "e", 0)
+      // Six files, whose five oldest are gone from their folder.
+      const six = [yield* placed(archive.id, "1.md", "c")]
+      for (const path of ["2.md", "3.md", "4.md", "5.md", "6.md"]) six.push(yield* placed(archive.id, path, "c"))
+      for (const file of six.slice(0, 5)) yield* copy.run(Files.markGone({ id: file.id }))
+      // And three hundred.
+      const many = [yield* placed(notes.id, "many/0.md", "d")]
+      for (let i = 1; i < 300; i++) many.push(yield* placed(notes.id, `many/${i}.md`, "d"))
+
+      const mcp = yield* connect(copy.context)
+      const read = (id: string) => mcp.call(ObjectDetails)("get_object", { id }).pipe(Effect.map((details) => details.object.file?.sameContent))
+      const files = (state: string, ...ids: ReadonlyArray<string>) => [...ids].sort().map((id) => ({ id, state }))
+      const listed = Effect.map(mcp.call(Objects)("list_objects", { typeId: SystemTypeId.file }), ({ objects }) =>
+        new Map(objects.map((object) => [object.id, object.file?.sameContent])))
+
+      assert.deepStrictEqual(yield* read(uploaded.id), { here: 2, gone: 0, inTrash: 0, files: files("here", archived.id, noted.id) })
+      assert.deepStrictEqual(yield* read(noted.id), { here: 2, gone: 0, inTrash: 0, files: files("here", archived.id, uploaded.id) })
+      assert.isUndefined(yield* read(alone.id))
+      assert.isUndefined(yield* read(empty.id))
+      // The one that is here comes first, though every gone one is older, and a gone one sees it too.
+      assert.deepStrictEqual(yield* read(six[0]!.id), {
+        here: 1, gone: 4, inTrash: 0, files: [...files("here", six[5]!.id), ...files("gone", ...six.slice(1, 5).map((file) => file.id))]
+      })
+      const one = yield* read(many[150]!.id)
+      assert.deepInclude(one, { here: 299, gone: 0, inTrash: 0 })
+      assert.deepStrictEqual(one?.files, files("here", ...many.filter((file) => file !== many[150]).map((file) => file.id)).slice(0, 5))
+
+      const all = yield* listed
+      assert.deepStrictEqual(all.get(uploaded.id), { here: 2, gone: 0, inTrash: 0 })
+      assert.deepStrictEqual(all.get(six[5]!.id), { here: 0, gone: 5, inTrash: 0 })
+      assert.deepStrictEqual(all.get(many[0]!.id), { here: 299, gone: 0, inTrash: 0 })
+      assert.isUndefined(all.get(alone.id))
+      assert.isUndefined(all.get(empty.id))
+
+      // Changed, the file and the others stop naming each other; in the trash, a file is still counted, and says who is left.
+      yield* copy.run(Files.newVersion({ id: archived.id, version: version("f") }))
+      assert.isUndefined(yield* read(archived.id))
+      assert.deepStrictEqual(yield* read(uploaded.id), { here: 1, gone: 0, inTrash: 0, files: files("here", noted.id) })
+      yield* mcp.call(ObjectView)("trash", { id: noted.id })
+      assert.deepStrictEqual(yield* read(uploaded.id), { here: 0, gone: 0, inTrash: 1, files: files("inTrash", noted.id) })
+      assert.deepStrictEqual(yield* read(noted.id), { here: 1, gone: 0, inTrash: 0, files: files("here", uploaded.id) })
+    })), 120_000)
 
   it.live("rejects requests from a browser page", () =>
     live(Effect.gen(function*() {

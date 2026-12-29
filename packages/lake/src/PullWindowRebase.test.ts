@@ -1,7 +1,7 @@
-// A leader whose window has moved past a rebase refuses a cursor from before it, and serves one from
-// after it (patches/@livestore__common@0.5.0.patch, `makePullQueueSet`; SPEC-119 of
+// A leader whose window has moved past a rebase serves a cursor from before it, and one from after it
+// (patches/@livestore__common@0.5.0.patch, `makePullQueueSet` and `makeRebases`; SPEC-119 of
 // apps/mdfy-pipeline, AC-3). The eventlog holds one line of history: the rows a rebase rolled back are
-// gone, and a session that saw them needs the rebase's payload, which the leader no longer has.
+// gone, and a session that saw them needs them to roll back too, so the leader keeps them beside the eventlog.
 import { assert, describe, it } from "@effect/vitest"
 import { EventSequenceNumber } from "@livestore/common/schema"
 import { makeMockSyncBackend } from "@livestore/common/sync"
@@ -9,6 +9,7 @@ import { Cause, Duration, Effect, Exit, Fiber, Option } from "effect"
 import {
   isAfter,
   leaderHead,
+  learnFloor,
   mergeAll,
   receivedUp,
   fromEventlogLine,
@@ -25,7 +26,7 @@ import { Objects } from "./operations/index.ts"
 import { allRows, eventually, has, settled, syncedDevice } from "./testing.ts"
 
 describe("A pull after a rebase", () => {
-  it.live("is refused with a cursor from before it and served from the eventlog with one from after it", () =>
+  it.live("is served from the eventlog with a cursor from after it, and with one from before it gets the rebase too", () =>
     Effect.gen(function*() {
       const backend = yield* makeMockSyncBackend({ startConnected: true })
       const a = yield* syncedDeviceWithDatabases(backend, "laptop")
@@ -82,22 +83,41 @@ describe("A pull after a rebase", () => {
       )
       yield* mergeAll(h2, fromRebase.result.pull.payloads)
 
-      // H1: a rebase came after it.
+      // H1: a rebase came after it. The pull gets the rebase too, with the event it replaced, which the eventlog no longer
+      // has: a session that has it under its old number, applied or waiting, is put right. This pull used to be refused, and
+      // that stopped a tab which had only been told late.
+      const before = yield* pullWith(h1)
+      assert.isTrue(Option.isNone(before.result.exit), "is served")
+      assert.deepStrictEqual(before.refused, [])
+      assert.strictEqual(before.fromEventlog.length, 1)
+      const line = fromEventlogLine(before.fromEventlog[0]!)
+      assert.strictEqual(line.cursor, show(h1))
+      assert.isAtLeast(line.replaced, 1)
+      const { payloads } = before.result.pull
+      assert.deepStrictEqual(payloads.map((payload) => payload._tag), ["upstream-advance", "upstream-rebase"])
+      // What a session that takes both has then: the eventlog's rows, each once.
+      const applied: Array<string> = []
+      for (const payload of payloads) {
+        if (payload._tag === "upstream-rebase") {
+          assert.deepStrictEqual(applied.splice(-payload.rollbackEvents.length), payload.rollbackEvents.map((event) => show(event.seqNum)))
+        }
+        applied.push(...payload.newEvents.map((event) => show(event.seqNum)))
+      }
+      assert.deepStrictEqual(applied, rowsAfter(a.databases, h1).map(show))
+      yield* mergeAll(h1, payloads)
+
+      // The replaced events weren't kept, as when they are too many: the pull is refused, and says which rebase it lacks.
+      a.databases.dbEventlog.execute("UPDATE kos_rebases SET events = NULL")
       const refused = yield* pullWith(h1)
       assert.isTrue(Option.isSome(refused.result.exit) && Exit.isFailure(refused.result.exit.value) && Cause.hasDies(refused.result.exit.value.cause), "fails with a defect")
       assert.deepStrictEqual(refused.result.pull.received(), [], "no payload is received")
       assert.deepStrictEqual(refused.fromEventlog, [])
       assert.strictEqual(refused.refused.length, 1)
-      const line = refusedLine(refused.refused[0]!)
-      assert.strictEqual(line.reason, "rebased")
-      assert.strictEqual(line.cursor, show(h1))
-      // The floor the eventlog path reported for H2 is the floor of this refusal too.
-      assert.strictEqual(line.floor, fromEventlogLine(fromRebase.fromEventlog[0]!).floor)
-      // The rebase's head is the head the laptop had once its own event was rebased: h2 (which reads without
-      // the rebase generation, as the leader's head does).
-      const rebaseHead = EventSequenceNumber.Client.fromString(line.rebase)
-      assert.isTrue(isAfter(rebaseHead, h1), "the rebase is after H1")
-      assert.deepStrictEqual([rebaseHead.global, rebaseHead.client], [h2.global, h2.client])
+      const refusal = refusedLine(refused.refused[0]!)
+      assert.strictEqual(refusal.reason, "rebased")
+      assert.strictEqual(refusal.cursor, show(h1))
+      const rebaseHead = EventSequenceNumber.Client.fromString(refusal.rebase)
+      assert.isTrue(isAfter(rebaseHead, h1) && !isAfter(rebaseHead, h2), "the rebase is after H1 and not after H2")
 
       // A cursor inside the window is served from the cache, as before.
       const cached = yield* pullWith(inside)
@@ -143,18 +163,9 @@ describe("A pull after a rebase", () => {
       yield* settled(a.run)
       const head = yield* a.run(leaderHead)
       assert.isAtLeast(head.global - before.global, 1_200)
-      // The payloads reached the laptop in chunks, whatever their sizes: find the large one, and take the cursor
-      // just below its first event.
-      const probe = yield* a.run(sayingOfPulls(Effect.gen(function*() {
-        const pull = yield* startPull(before)
-        yield* receivedUp(pull, before, head)
-        yield* Fiber.interrupt(pull.exit)
-        return pull
-      })))
-      const large = probe.result.payloads.find((payload) => payload.newEvents.length > 1_000)
-      assert.isDefined(large, "one payload of more than 1,000 events")
-      const first = large!.newEvents[0]!.seqNum
-      const cursor: Seq = { ...first, global: (first.global - 1) as Seq["global"], client: 0 as Seq["client"] }
+      // Everything before the large payload was dropped for it, so the window's floor is the cursor just below its first event.
+      const cursor = (yield* a.run(learnFloor))!
+      assert.isTrue(isAfter(head, cursor) && !isAfter(before, cursor), "the floor is where the laptop was, or a small payload later")
       const { result, fromEventlog, refused } = yield* a.run(sayingOfPulls(Effect.gen(function*() {
         const pull = yield* startPull(cursor)
         yield* receivedUp(pull, cursor, head)

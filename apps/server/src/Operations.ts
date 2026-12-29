@@ -13,6 +13,7 @@ import { exportDiagnostics, readDiagnostics } from "./OperationsDiagnostics.ts"
 import { readCleanup, readDependencies, readUpdateStatus, unreadReason, type Unread } from "./OperationsState.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 import { PipelineView } from "./PipelineView.ts"
+import { olderMethod, Renewal, renewalGroupOf } from "./Renewal.ts"
 import { findService, type ServiceName } from "./ServiceControl.ts"
 import { connections } from "./Shutdown.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
@@ -138,6 +139,7 @@ export const makeOperations = Effect.gen(function*() {
   const view = Option.getOrUndefined(yield* Effect.serviceOption(PipelineView))
   const graph = Option.getOrUndefined(yield* Effect.serviceOption(GraphRun))
   const search = yield* Search
+  const renewal = Option.getOrUndefined(yield* Effect.serviceOption(Renewal))
   const settings = yield* Effect.sync(() => retrySettingsFrom(workspace.env ?? {}))
   const updaterState = yield* Config.String("KWIZ_UPDATER_STATE").pipe(Config.option, Effect.map(Option.getOrUndefined))
   const release = yield* Config.String("KWIZ_RELEASE_COMMIT").pipe(Config.option, Effect.map(Option.getOrUndefined))
@@ -167,7 +169,8 @@ export const makeOperations = Effect.gen(function*() {
     const now = yield* Clock.currentTimeMillis
     const last = (graph ? yield* graph.status : undefined)?.last
     const graphGroup = graphGroupOf(last, now)
-    const groups = [...queued, ...indexGroup, ...graphGroup]
+    const older = renewal === undefined ? Option.some(undefined) : yield* Effect.option(renewal.state)
+    const groups = [...queued, ...indexGroup, ...graphGroup, ...renewalGroupOf(Option.getOrUndefined(older))]
     const services = {
       pipeline: { ...health.services.pipeline, ...control("pipeline") },
       search: { ...health.services.search, ...control("search") },
@@ -189,6 +192,7 @@ export const makeOperations = Effect.gen(function*() {
     const unread: Array<Unread> = [
       ...(searchRead.state === "unknown" ? [{ part: "search" as const, reason: unreadReason(searchRead.why) }] : []),
       ...(pipelineGroupsReason === undefined ? [] : [{ part: "pipeline_groups" as const, reason: unreadReason(pipelineGroupsReason) }]),
+      ...(Option.isSome(older) ? [] : [{ part: "files" as const, reason: "unreadable" as const }]),
       ...updateUnread
     ]
     return {
@@ -239,8 +243,12 @@ export const makeOperations = Effect.gen(function*() {
       if (started._tag === "Failure") return yield* refused(started.failure.reason === "already_running" ? "busy" : "not_available", operationId)
       return { operationId, outcome: "started" as const, units: 1, refused: 0, unread: noneUnread }
     }
-    const step = stage === "convert" ? "full" as const : "describe" as const
-    const matches: Array<string> = []
+    if (stage === "convert" && reason === olderMethod) {
+      if (renewal === undefined) return yield* refused("not_available", operationId)
+      const units = yield* renewal.start(operationId).pipe(Effect.mapError((error) => refused(error.reason, operationId)))
+      return { operationId, outcome: units === 0 ? "nothing_to_retry" as const : "started" as const, units, refused: 0, unread: noneUnread }
+    }
+    const matches: Array<{ readonly contentId: string; readonly step: "full" | "describe" }> = []
     let after = 0
     let more = true
     let over = 0
@@ -254,8 +262,11 @@ export const makeOperations = Effect.gen(function*() {
         const own = row[stage]
         // The pictures of a converted file that nothing will read by itself are a group of their own: the worker says which (SPEC-327 B2.6).
         const unread = stage === "convert" && reason === "pages_unread" && row.unreadPages === "person"
-        if (unread || ["failed", "unsupported", "skipped"].includes(own.state) && own.reason === reason) {
-          if (matches.length < maxUnits) matches.push(row.contentId)
+        // A file whose last whole start failed at this stage and whose note stands is listed with the failures of that reason, and is started
+        // again with them, whole: a new description belongs to the text that was read with it.
+        const reread = own.rereadFailed === reason
+        if (unread || reread || ["failed", "unsupported", "skipped"].includes(own.state) && own.reason === reason) {
+          if (matches.length < maxUnits) matches.push({ contentId: row.contentId, step: stage === "convert" || reread ? "full" : "describe" })
           else over += 1
         }
       }
@@ -264,7 +275,7 @@ export const makeOperations = Effect.gen(function*() {
     }
     let retried = 0
     let refusedUnits = over
-    for (const contentId of matches) {
+    for (const { contentId, step } of matches) {
       const accepted = yield* view!.reprocess(contentId, step).pipe(Effect.result)
       if (accepted._tag === "Success") retried += 1
       else refusedUnits += 1
@@ -277,6 +288,19 @@ export const makeOperations = Effect.gen(function*() {
         : { operationId, outcome: "queued" as const, units: retried, refused: refusedUnits, unread }
     }
     return { operationId, outcome: retried === 0 ? "nothing_to_retry" as const : "queued" as const, units: retried, refused: refusedUnits, unread: noneUnread }
+  })
+
+  /** What is known of the files an older method made; refused while nothing is: the pipeline is away or their list cannot be read. */
+  const olderFiles = Effect.fnUntraced(function*(operationId: string) {
+    const state = renewal === undefined ? undefined : yield* renewal.state.pipe(Effect.mapError((error) => refused(error.reason, operationId)))
+    return state === undefined ? yield* refused("not_available", operationId) : state
+  })
+
+  /** Ends the renewal of older files after the one that runs: those it renewed stay so, and the others are offered again. */
+  const stopRenewal = (operationId: string) => Effect.gen(function*() {
+    trace("OPERATIONS_ACTION", { operation_id: operationId, channel: "http", action: "renewal_stop", confirmation: "pressed" })
+    if (renewal === undefined || !(yield* renewal.stop(operationId))) return yield* refused("not_available", operationId)
+    return { operationId, outcome: "stopped" as const }
   })
 
   const checkResume = (service: ServiceName, operationId: string) => Effect.gen(function*() {
@@ -292,5 +316,5 @@ export const makeOperations = Effect.gen(function*() {
     return { operationId, outcome: resumed ? "started" as const : "nothing_to_retry" as const, units: resumed ? 1 : 0, refused: 0 }
   })
 
-  return { workspace: workspace.id, status, diagnostics, updateStatus, checkRetry, retry, checkResume, resume, refused }
+  return { workspace: workspace.id, status, diagnostics, updateStatus, checkRetry, retry, olderFiles, stopRenewal, checkResume, resume, refused }
 })

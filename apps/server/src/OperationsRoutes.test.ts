@@ -13,6 +13,7 @@ import { ModelsPageCheck } from "./Pipeline.ts"
 import { PipelineFailure } from "./PipelineResult.ts"
 import { PipelineView, ReprocessRefused } from "./PipelineView.ts"
 import { recordDiagnostic } from "./OperationsDiagnostics.ts"
+import { Renewal, type RenewalState, RenewalRefused } from "./Renewal.ts"
 import { registerService } from "./ServiceControl.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 
@@ -34,6 +35,7 @@ interface World {
   readonly refuseReprocess?: boolean                   // every file the list gives is refused when started again
   readonly updater?: string                          // the updater's state folder (`KWIZ_UPDATER_STATE`)
   readonly starts?: () => number                      // the pipeline's start counter, read twice by one health read
+  readonly older?: RenewalState | "unread" | undefined   // what the renewal of older files says; without the field there is no such service
 }
 
 const setup = (indexRetry?: { probing: boolean; resent: number } | "down", graphLast?: unknown, world: World = {}) => {
@@ -41,6 +43,8 @@ const setup = (indexRetry?: { probing: boolean; resent: number } | "down", graph
   const reprocessed: Array<string> = []
   const converted: Array<string> = []
   const indexCalls: Array<string> = []
+  const renewals: Array<string> = []
+  let running = false
   const web = HttpRouter.toWebHandler(OperationsRoutes.pipe(Layer.provide([
     Layer.mock(PipelineView)({
       availability: Effect.succeed(world.availability ?? { state: "ready" }),
@@ -55,7 +59,13 @@ const setup = (indexRetry?: { probing: boolean; resent: number } | "down", graph
         // only loss is a loss that another conversion does not change, for which the worker says nothing.
         ...(["due", "person", undefined] as const).map((unreadPages, index) => ({ state: "done", stage: "describe", reason: "described",
           convert: { state: "done", jobsNotRun: [{ job: "read_pages", reason: "model_refused", units: 1 }] }, describe: { state: "done" },
-          contentId: "sha256:" + String(index + 3).repeat(64), ...(unreadPages === undefined ? {} : { unreadPages }) }))
+          contentId: "sha256:" + String(index + 3).repeat(64), ...(unreadPages === undefined ? {} : { unreadPages }) })),
+        // A file whose last whole start failed and whose note stands.
+        { state: "done", stage: "describe", reason: "described", convert: { state: "done", rereadFailed: "docling_timeout" }, describe: { state: "done" },
+          contentId: "sha256:" + "6".repeat(64) },
+        // One whose new description failed after a whole start, and whose described note stands.
+        { state: "done", stage: "describe", reason: "described", convert: { state: "done" }, describe: { state: "done", rereadFailed: "model_budget" },
+          contentId: "sha256:" + "7".repeat(64) }
       ], queued: [], next: 1, more: false } as any),
       reprocess: (contentId: string, step: "describe" | "full") => world.refuseReprocess ? Effect.fail(new ReprocessRefused({ reason: "busy", retryable: true })) : Effect.sync(() => { reprocessed.push(step); converted.push(contentId); return { contentId, step, baseline: 1, epoch: null } })
     }),
@@ -76,6 +86,16 @@ const setup = (indexRetry?: { probing: boolean; resent: number } | "down", graph
       query: () => Effect.die("unused"),
       retryIndex: (id: string) => { indexCalls.push(id); return indexRetry === "down" ? Effect.fail(new SearchUnavailable({ state: { state: "down", reason: "worker_unavailable" } })) : Effect.succeed(indexRetry) }
     } as any)]),
+    ...(!("older" in world) ? [] : [Layer.succeed(Renewal, Renewal.of({
+      state: world.older === "unread" ? Effect.fail(new RenewalRefused({ reason: "not_available" })) : Effect.succeed(world.older),
+      start: (operationId) => Effect.gen(function*() {
+        if (running) return yield* new RenewalRefused({ reason: "busy" })
+        renewals.push(operationId)
+        running = world.older !== undefined && world.older !== "unread" && world.older.files > 0
+        return running ? (world.older as RenewalState).files : 0
+      }),
+      stop: () => Effect.sync(() => { const was = running; running = false; return was })
+    }))]),
     Layer.succeed(CurrentWorkspace, { id: "ws-routes", env: {}, dataDir: directory } as any),
     ...(world.updater === undefined ? [] : [ConfigProvider.layer(ConfigProvider.fromUnknown({ KWIZ_UPDATER_STATE: world.updater }))]),
     HttpServer.layerServices, NodeServices.layer
@@ -85,7 +105,7 @@ const setup = (indexRetry?: { probing: boolean; resent: number } | "down", graph
     method, headers: { host: "127.0.0.1:8100", ...(body === undefined ? {} : { "content-type": type }) },
     ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) })
   }))
-  return { call, reprocessed, converted, indexCalls, graphStarts }
+  return { call, reprocessed, converted, indexCalls, graphStarts, renewals }
 }
 
 describe("the operations routes of the web view", () => {
@@ -148,6 +168,50 @@ describe("the operations routes of the web view", () => {
     expect(done.status).toBe(202)
     expect(await done.json()).toMatchObject({ outcome: "queued", units: 1, refused: 0 })
     expect([world.converted, world.reprocessed]).toEqual([["sha256:" + "4".repeat(64)], ["full"]])
+  })
+
+  it("retries a file whose last whole start failed and whose note stands, whole, by the reason of that failure alone", async () => {
+    const world = setup()
+    const press = async (stage: string, reason: string) => (await world.call("POST", "/operations/retry", { stage, reason })).json()
+    expect(await press("describe", "docling_timeout")).toMatchObject({ outcome: "nothing_to_retry", units: 0 })
+    expect(await press("convert", "docling_failed")).toMatchObject({ outcome: "nothing_to_retry", units: 0 })
+    expect(await press("convert", "docling_timeout")).toMatchObject({ outcome: "queued", units: 1, refused: 0 })
+    expect([world.converted, world.reprocessed]).toEqual([["sha256:" + "6".repeat(64)], ["full"]])
+    // A new description belongs to the text that was read with it, so that file is started whole too.
+    expect(await press("convert", "model_budget")).toMatchObject({ outcome: "nothing_to_retry", units: 0 })
+    expect(await press("describe", "model_budget")).toMatchObject({ outcome: "queued", units: 1, refused: 0 })
+    expect([world.converted[1], world.reprocessed[1]]).toEqual(["sha256:" + "7".repeat(64), "full"])
+  })
+
+  const older: RenewalState = { running: false, files: 40, read: 38, described: 2, describedOnly: 1, recordings: 3, pages: 5, notNow: [], notRenewed: {}, waiting: null, ended: null }
+
+  it("shows the files an older method made as one group that is no failure, renews them on a press, and starts nothing twice", async () => {
+    const { call, renewals, reprocessed } = setup(undefined, undefined, { older })
+    const status = await (await call("GET", "/operations/status")).json() as any
+    expect(status.groups).toEqual([expect.objectContaining({ stage: "convert", state: "older", reason: "older_method", class: "not_a_failure", count: 40, renewal: older })])
+    expect(operationsShapeOk(status)).toBe(true)
+    expect(renewals).toEqual([])      // a read starts nothing
+    const started = await call("POST", "/operations/retry", { stage: "convert", reason: "older_method" })
+    expect([started.status, await started.json()]).toEqual([202, expect.objectContaining({ outcome: "started", units: 40, refused: 0 })])
+    const second = await call("POST", "/operations/retry", { stage: "convert", reason: "older_method" })
+    expect([second.status, await second.json()]).toEqual([409, expect.objectContaining({ reason: "busy" })])
+    expect([renewals.length, reprocessed]).toEqual([1, []])
+    expect((await call("POST", "/operations/renewal/stop", {})).status).toBe(202)
+    expect((await call("POST", "/operations/renewal/stop", {})).status).toBe(422)
+    expect((await call("POST", "/operations/renewal/stop", { now: true })).status).toBe(400)
+  })
+
+  it("has no group of older files when there are none or the pipeline is away, and names the part it could not read", async () => {
+    for (const none of [{ ...older, files: 0, read: 0, described: 0 }, undefined]) {
+      const { call } = setup(undefined, undefined, { older: none })
+      const status = await (await call("GET", "/operations/status")).json() as any
+      expect([status.groups, status.unread.filter((entry: any) => entry.part === "files")]).toEqual([[], []])
+      expect(await (await call("POST", "/operations/retry", { stage: "convert", reason: "older_method" })).json()).toMatchObject({ outcome: "nothing_to_retry", units: 0 })
+      await dispose()
+    }
+    const { call } = setup(undefined, undefined, { older: "unread" })
+    const status = await (await call("GET", "/operations/status")).json() as any
+    expect(status.unread).toContainEqual({ part: "files", reason: "unreadable" })
   })
 
   it("starts a graph run only for a reason a graph group carries, and has nothing to retry for any other", async () => {

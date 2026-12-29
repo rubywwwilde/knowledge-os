@@ -1,23 +1,337 @@
 diff --git a/dist/leader-thread/LeaderSyncProcessor.js b/dist/leader-thread/LeaderSyncProcessor.js
-index bbe8080febb642b894fe6001ce8e73b0c8f215d3..35187d100fb8b50f5e7cd032352c93f5cceb8cb4 100644
+index bbe8080febb642b894fe6001ce8e73b0c8f215d3..5b338b4b32a6548c7f6eccc2bedaea9649ec2eab 100644
 --- a/dist/leader-thread/LeaderSyncProcessor.js
 +++ b/dist/leader-thread/LeaderSyncProcessor.js
-@@ -52,7 +52,13 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+@@ -1,7 +1,7 @@
+ import { casesHandled, LS_DEV, TRACE_VERBOSE } from '@livestore/utils';
+ import { Cause, Context, Deferred, Duration, Effect, Exit, FiberHandle, Layer, Option, Predicate, Queue, Random, ReadonlyArray, References, Result, Schedule, Schema, Semaphore, Stream, Subscribable, SubscriptionRef, TxQueue, } from '@livestore/utils/effect';
+ import { MaterializeError, UnknownError } from '../adapter-types.js';
+-import { IntentionalShutdownCause } from '../errors.js';
++import { IntentionalShutdownCause, SqliteError } from '../errors.js';
+ import { makeMaterializerHash } from '../materializer-helper.js';
+ import { EventSequenceNumber, LiveStoreEvent, resolveEventDef, SystemTables } from '../schema/mod.js';
+ import { EVENTLOG_META_TABLE, SYNC_STATUS_TABLE } from '../schema/state/sqlite/system-tables/eventlog-tables.js';
+@@ -52,8 +52,16 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
      const backendPushBatchSize = params.backendPushBatchSize ?? 50;
      const syncStateSref = yield* SubscriptionRef.make(undefined);
      const isClientOnlyEvent = (eventEncoded) => schema.eventsDefsMap.get(eventEncoded.name)?.options.clientOnly ?? false;
 -    const connectedClientSessionPullQueues = yield* makePullQueueSet;
+-    const materializeEventsBatch = makeMaterializeEventsBatch({ dbState, dbEventlog, materializeEvent });
 +    // Knowledge OS patch (patches/@livestore__common@0.5.0.patch, see `makePullQueueSet`): it is given the
 +    // eventlog to read from, and the head this leader started at (livestorejs/livestore#1423).
++    const rebases = makeRebases(dbEventlog, initialSyncState.localHead);
 +    const connectedClientSessionPullQueues = yield* makePullQueueSet({
 +        dbState,
 +        dbEventlog,
++        rebases,
 +        initialHead: initialSyncState.localHead,
 +    });
-     const materializeEventsBatch = makeMaterializeEventsBatch({ dbState, dbEventlog, materializeEvent });
++    const materializeEventsBatch = makeMaterializeEventsBatch({ dbState, dbEventlog, rebases, materializeEvent });
      const localPushesQueue = yield* TxQueue.unbounded();
      // Reservations cover admitted pushes from validation until they are applied or rejected. The Set's
-@@ -573,10 +579,32 @@ const trimChangesetRows = (db, newHead) => {
+     // insertion order mirrors admission order, so its last relevant item is the optimistic sequence head.
+@@ -62,6 +70,10 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+     const localPushBackendPullMutex = yield* Semaphore.make(1);
+     // Serializes validation, queue admission, and prefix-fence reconciliation.
+     const pushAdmissionSemaphore = yield* Semaphore.make(1);
++    // Knowledge OS patch (patches/@livestore__common@0.5.0.patch). Held from the first write of a batch until the sessions
++    // are told of it, and while a session takes its copy of the state (`snapshot`) or joins (`makeQueue`). So a copy never
++    // has events that are not saved, or that the copy's session is told once more, which ended that session.
++    const savedAndToldSemaphore = yield* Semaphore.make(1);
+     /**
+      * Admission fence for local pushes. Unlike `syncState.localHead`, this advances as soon as an event
+      * is queued, so another session cannot claim the same sequence number while that event is waiting
+@@ -75,8 +87,17 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+      * A backend pull may advance or rebase authoritative history while local pushes remain reserved.
+      * Keep the fence at the newest reservation that is still valid for that history; if none remains,
+      * fall back to the authoritative head. Stale reservations are released later by the queue worker.
++     *
++     * Knowledge OS patch (patches/@livestore__common@0.5.0.patch): a reservation stands on the head it was admitted on, so
++     * none is valid once the pull moved that head, which is when the sessions are told of it (`headMoved`). LiveStore 0.5
++     * looked at the generation only, and left the fence at a push the pull had overtaken. The session renumbered its
++     * change on the page it was told of, was refused against the old fence, and waited for a next page to try again. After
++     * the last page there was none: that change and every later one of the tab stayed in its memory, without a word, until
++     * another device made a change.
+      */
+-    const reconcilePushHead = (authoritativeHead) => pushAdmissionSemaphore.withPermits(1)(Effect.gen(function* () {
++    const reconcilePushHead = (authoritativeHead, headMoved) => pushAdmissionSemaphore.withPermits(1)(Effect.gen(function* () {
++        if (headMoved === true)
++            reservedLocalPushItems.clear();
+         const latestCurrentGenerationItem = [...reservedLocalPushItems].findLast(([event]) => event.seqNum.rebaseGeneration >= authoritativeHead.rebaseGeneration);
+         pushHeadRef.current = latestCurrentGenerationItem?.[0].seqNum ?? authoritativeHead;
+     }).pipe(Effect.uninterruptible));
+@@ -102,7 +123,8 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+                 const currentRebaseGeneration = syncState.localHead.rebaseGeneration;
+                 // Since the rebase generation might have changed since enqueuing, we need to filter out items with older generation
+                 // It's important that we filter after acquiring the localPushBackendPullMutex, otherwise we might filter with the old generation
+-                const [filteredItems, droppedItems] = ReadonlyArray.partition(batchItems, (batchItem) => batchItem[0].seqNum.rebaseGeneration >= currentRebaseGeneration
++                // Knowledge OS patch: and those whose reservation a pull has ended (`reconcilePushHead`)
++                const [filteredItems, droppedItems] = ReadonlyArray.partition(batchItems, (batchItem) => batchItem[0].seqNum.rebaseGeneration >= currentRebaseGeneration && reservedLocalPushItems.has(batchItem)
+                     ? Result.succeed(batchItem)
+                     : Result.fail(batchItem));
+                 if (droppedItems.length > 0) {
+@@ -120,7 +142,8 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+                 if (filteredItems.length === 0) {
+                     return;
+                 }
+-                const [newEvents, deferreds] = ReadonlyArray.unzip(filteredItems);
++                const [pushedEvents, deferreds] = ReadonlyArray.unzip(filteredItems);
++                const newEvents = linkedAfter(syncState.pending.at(-1), pushedEvents); // Knowledge OS patch
+                 yield* Effect.annotateCurrentSpan({
+                     batchSize: newEvents.length,
+                     ...(TRACE_VERBOSE === true ? { newEvents: jsonStringify(newEvents) } : {}),
+@@ -184,12 +207,14 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+                 if (acceptedPendingEvents.length !== mergeResult.newEvents.length) {
+                     return yield* Effect.dieDebugger('Local push events must be retained in pending state');
+                 }
++                yield* Effect.gen(function* () { // Knowledge OS patch, see `savedAndToldSemaphore`
+                 yield* materializeEventsBatch({ batchItems: acceptedPendingEvents });
+                 yield* SubscriptionRef.set(syncStateSref, mergeResult.newSyncState);
+                 yield* connectedClientSessionPullQueues.offer({
+                     payload: SyncState.PayloadUpstreamAdvance.make({ newEvents: acceptedPendingEvents }),
+                     leaderHead: mergeResult.newSyncState.localHead,
+                 });
++                }).pipe(savedAndToldSemaphore.withPermits(1));
+                 yield* Effect.spanEvent(`push:advance`, {
+                     batchSize: newEvents.length,
+                     ...(TRACE_VERBOSE === true ? { mergeResult: jsonStringify(mergeResult) } : {}),
+@@ -204,6 +229,22 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+             }).pipe(localPushBackendPullMutex.withPermits(1));
+         }
+     });
++    // Knowledge OS patch (patches/@livestore__common@0.5.0.patch): whether this leader failed to save events, pulled or its
++    // sessions' own, see `maybeShutdownOnError`.
++    let notSaved = false;
++    const noteNotSaved = (cause) => Effect.sync(() => {
++        notSaved ||= Cause.hasInterruptsOnly(cause) === false;
++    });
++    // A change made while a pull goes on waits in its session for the pull's last page. When a page can't be saved there is no
++    // last page: this lets those changes be saved after the last page that was, before the store stops. A session that
++    // still catches up tries again after each page it is told of, so it is done when none has tried for a second.
++    let lastPushAt = 0;
++    const waitingPushesSaved = Effect.gen(function* () {
++        const until = Date.now() + 10_000;
++        while (notSaved === false && Date.now() < until && (reservedLocalPushItems.size > 0 || Date.now() - lastPushAt < 1_000)) {
++            yield* Effect.sleep(Duration.millis(50));
++        }
++    });
+     const backgroundBackendPulling = Effect.fn('@livestore/common:LeaderSyncProcessor:backend-pulling')(function* ({ restartBackendPushing, onPullSuccess, }) {
+         if (syncBackend === undefined)
+             return;
+@@ -247,6 +288,14 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+                     return yield* Effect.dieDebugger('The leader thread should never reject upstream advances');
+                 }
+                 const newBackendHead = newEvents.at(-1).seqNum;
++                // Knowledge OS patch (patches/@livestore__common@0.5.0.patch). LiveStore 0.5 saved the backend head, then
++                // deleted the pending events a rebase replaces, and only then saved the pulled events and the rebased
++                // ones, each in a write of its own. A stop between them, or an event this version can't decode, left
++                // the pending events deleted and never sent (livestorejs/livestore#1532). These writes are now in the
++                // transaction of the events (`makeMaterializeEventsBatch`), in the same order. The sessions are told, and
++                // the pending events are sent, once that is saved: an event that was told or sent before could come back
++                // under another number. The lines keep LiveStore's indentation, so that the patch shows only what changed.
++                const headAndRollback = Effect.gen(function* () {
+                 Eventlog.updateBackendHead(dbEventlog, newBackendHead);
+                 if (mergeResult._tag === 'rebase') {
+                     yield* Effect.spanEvent(`pull:rebase[${mergeResult.newSyncState.localHead.rebaseGeneration}]`, {
+@@ -255,9 +304,8 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+                         rollbackCount: mergeResult.rollbackEvents.length,
+                         ...(TRACE_VERBOSE === true ? { mergeResult: jsonStringify(mergeResult) } : {}),
+                     });
+-                    const globalOrUnknownRebasedPendingEvents = mergeResult.newSyncState.pending.filter((e) => !isClientOnlyEvent(e));
+-                    yield* restartBackendPushing(globalOrUnknownRebasedPendingEvents);
+                     if (mergeResult.rollbackEvents.length > 0) {
++                        rebases.add(mergeResult.newSyncState.localHead, mergeResult.rollbackEvents);
+                         yield* rollback({
+                             dbState,
+                             dbEventlog,
+@@ -267,23 +315,12 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+                             .set(mergeResult.rollbackEvents[0].parentSeqNum)
+                             .pipe(Effect.mapError((cause) => MaterializeError.make({ cause })));
+                     }
+-                    yield* connectedClientSessionPullQueues.offer({
+-                        payload: SyncState.payloadFromMergeResult(mergeResult),
+-                        leaderHead: mergeResult.newSyncState.localHead,
+-                    });
+                 }
+                 else {
+                     yield* Effect.spanEvent(`pull:advance`, {
+                         newEventsCount: newEvents.length,
+                         ...(TRACE_VERBOSE === true ? { mergeResult: jsonStringify(mergeResult) } : {}),
+                     });
+-                    // Ensure push fiber is active after advance by restarting with current pending (non-client-only) events
+-                    const globalOrUnknownPendingEvents = mergeResult.newSyncState.pending.filter((e) => !isClientOnlyEvent(e));
+-                    yield* restartBackendPushing(globalOrUnknownPendingEvents);
+-                    yield* connectedClientSessionPullQueues.offer({
+-                        payload: SyncState.payloadFromMergeResult(mergeResult),
+-                        leaderHead: mergeResult.newSyncState.localHead,
+-                    });
+                     if (mergeResult.confirmedEvents.length > 0) {
+                         // `mergeResult.confirmedEvents` don't contain the correct sync metadata, so we need to use
+                         // `newEvents` instead which we filter via `mergeResult.confirmedEvents`
+@@ -293,13 +330,20 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+                 }
+                 // Removes the changeset rows which are no longer needed as we'll never have to rollback beyond this point
+                 trimChangesetRows(dbState, newBackendHead);
+-                // The backend merge may advance or rebase the authoritative head. Realign the admission
+-                // fence now so newly arriving pushes are validated against that history, not the pre-pull head.
+-                yield* reconcilePushHead(mergeResult.newSyncState.localHead);
++                });
+                 // Apply the merged events to storage before publishing the new sync state below, so readers
+                 // cannot observe a leader head whose events have not yet been materialized.
+-                yield* materializeEventsBatch({ batchItems: mergeResult.newEvents });
++                yield* Effect.gen(function* () { // Knowledge OS patch, see `savedAndToldSemaphore`
++                yield* materializeEventsBatch({ batchItems: mergeResult.newEvents, writesBefore: headAndRollback });
+                 yield* SubscriptionRef.set(syncStateSref, mergeResult.newSyncState);
++                const payload = SyncState.payloadFromMergeResult(mergeResult);
++                // The backend merge may advance or rebase the authoritative head. Realign the admission
++                // fence now so newly arriving pushes are validated against that history, not the pre-pull head.
++                yield* reconcilePushHead(mergeResult.newSyncState.localHead, payload._tag === 'upstream-rebase' || payload.newEvents.length > 0);
++                yield* connectedClientSessionPullQueues.offer({ payload, leaderHead: mergeResult.newSyncState.localHead });
++                }).pipe(savedAndToldSemaphore.withPermits(1));
++                // Ensure push fiber is active by restarting with current pending (non-client-only) events
++                yield* restartBackendPushing(mergeResult.newSyncState.pending.filter((e) => !isClientOnlyEvent(e)));
+             }).pipe(Effect.exit);
+             if (Exit.isFailure(chunkExit) === true) {
+                 yield* releasePullMutexIfHeld;
+@@ -323,13 +367,13 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+             // (e.g. needed for simulating being offline)
+             // TODO remove when there's a better way to handle this in stream above
+             yield* SubscriptionRef.waitUntil(syncBackend.isConnected, (isConnected) => isConnected === true);
+-            yield* onNewPullChunk(batch.map((_) => LiveStoreEvent.Client.EncodedWithMeta.fromGlobal(_.eventEncoded, {
++            yield* Effect.suspend(() => onNewPullChunk(batch.map((_) => LiveStoreEvent.Client.EncodedWithMeta.fromGlobal(_.eventEncoded, {
+                 syncMetadata: _.metadata,
+                 // TODO we can't really know the materializer result here yet beyond the first event batch item as we need to materialize it one by one first
+                 // This is a bug and needs to be fixed https://github.com/livestorejs/livestore/issues/503#issuecomment-3114533165
+                 materializerHashLeader: hashMaterializerResult(LiveStoreEvent.Global.toClientEncoded(_.eventEncoded)),
+                 materializerHashSession: Option.none(),
+-            })), pageInfo);
++            })), pageInfo)).pipe(Effect.tapCause((cause) => Cause.hasInterruptsOnly(cause) === true ? Effect.void : Effect.all([releasePullMutexIfHeld, waitingPushesSaved, noteNotSaved(cause)])));
+             yield* initialBlockingSyncContext.update({ processed: batch.length, pageInfo });
+         })), Stream.runDrain, Effect.interruptible, Effect.ensuring(releasePullMutexIfHeld));
+         // Should only ever happen when livePull is false
+@@ -389,6 +433,7 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+     const push = (newEvents) => Effect.gen(function* () {
+         if (newEvents.length === 0)
+             return;
++        lastPushAt = Date.now();
+         const deferreds = yield* Effect.forEach(newEvents, () => Deferred.make());
+         const items = newEvents.map((eventEncoded, i) => [eventEncoded, deferreds[i]]);
+         // Validation, reservation, enqueueing, and fence advancement form one admission transaction.
+@@ -419,7 +464,8 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+         // Starts various background loops
+         boot: Effect.gen(function* () {
+             /** State transitions need to happen atomically, so we use a Ref to track the state */
+-            yield* SubscriptionRef.set(syncStateSref, initialSyncState);
++            // Knowledge OS patch (patches/@livestore__common@0.5.0.patch): linked, see `linkedAfter`.
++            yield* SubscriptionRef.set(syncStateSref, SyncState.SyncState.make({ ...initialSyncState, pending: linkedAfter(undefined, initialSyncState.pending) }));
+             // Rehydrate sync queue
+             if (initialSyncState.pending.length > 0) {
+                 const globalOrUnknownPendingEvents = initialSyncState.pending
+@@ -431,18 +477,28 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+             }
+             const handleBackendIdMismatchError = (error) => handleBackendIdMismatch({ error, onBackendIdMismatch, shutdownChannel, dbEventlog, dbState });
+             const maybeShutdownOnError = (cause) => Effect.gen(function* () {
+-                if (onError === 'ignore') {
++                // Knowledge OS patch (patches/@livestore__common@0.5.0.patch): events this leader could not save stop the
++                // store whatever `onError` says, because no later one is saved or sent either, and a page went on without
++                // a word. Failures of the connection never get here: they end before a pull's events are taken.
++                if (onError === 'ignore' && notSaved === false) {
+                     if (LS_DEV === true) {
+                         yield* Effect.logDebug(`Ignoring sync error (${Option.getOrUndefined(Cause.findErrorOption(cause))?._tag ?? cause.toString()})`, Cause.pretty(cause));
+                     }
+                     return;
+                 }
+                 const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+-                const errorToSend = error === undefined ? UnknownError.make({ cause }) : error;
++                // The defect itself, not the `Cause` around it, whose error the sessions' side of the channel can't read. A
++                // SQLite error goes as the channel's own one around it: as a plain defect it arrives without its code.
++                const defect = Cause.squash(cause);
++                const errorToSend = error !== undefined
++                    ? error
++                    : Predicate.isTagged(defect, 'SqliteError') === true
++                        ? MaterializeError.make({ cause: new SqliteError({ code: defect.code, cause: defect.cause }) })
++                        : UnknownError.make({ cause: defect });
+                 yield* shutdownChannel.send(errorToSend).pipe(Effect.orDie);
+                 return yield* Effect.failCause(cause).pipe(Effect.orDie);
+             });
+-            yield* backgroundApplyLocalPushes.pipe(Effect.catchCause(maybeShutdownOnError), Effect.forkScoped);
++            yield* backgroundApplyLocalPushes.pipe(Effect.tapCause(noteNotSaved), Effect.catchCause(maybeShutdownOnError), Effect.forkScoped);
+             const backendPushingFiberHandle = yield* FiberHandle.make();
+             const backendPushingEffect = backgroundBackendPushing.pipe(Effect.catchTag('BackendIdMismatchError', handleBackendIdMismatchError), Effect.catchCause(maybeShutdownOnError));
+             yield* FiberHandle.run(backendPushingFiberHandle, backendPushingEffect);
+@@ -521,7 +577,7 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+         // pushPartial constructs the event sequence number internally, so these errors should never happen.
+         Effect.catchIf(isRejectedPushError, Effect.die)),
+         pull: ({ cursor }) => Effect.gen(function* () {
+-            const queue = yield* connectedClientSessionPullQueues.makeQueue(cursor);
++            const queue = yield* savedAndToldSemaphore.withPermits(1)(connectedClientSessionPullQueues.makeQueue(cursor));
+             return Stream.fromQueue(queue);
+         }).pipe(Stream.unwrap),
+         /*
+@@ -538,7 +594,9 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+             - full new state db snapshot in the "rebase" case
+               - downside: importing the snapshot is expensive
+           */
+-        pullQueue: ({ cursor }) => connectedClientSessionPullQueues.makeQueue(cursor),
++        pullQueue: ({ cursor }) => savedAndToldSemaphore.withPermits(1)(connectedClientSessionPullQueues.makeQueue(cursor)),
++        // Knowledge OS patch: the copy of the state a session starts from, see `savedAndToldSemaphore`.
++        snapshot: savedAndToldSemaphore.withPermits(1)(Effect.sync(() => dbState.export())),
+         syncState: Subscribable.make({
+             get: SubscriptionRef.get(syncStateSref).pipe(Effect.flatMap(Effect.fromNullishOr), Effect.orDieDebugger),
+             changes: SubscriptionRef.changes(syncStateSref).pipe(Stream.filter(Predicate.isNotUndefined)),
+@@ -547,24 +605,46 @@ export const make = Effect.fnUntraced(function* ({ schema, runtime, initialBlock
+ });
+ export const layer = (options) => Layer.effect(LeaderSyncProcessor, make(options));
+ // TODO how to handle errors gracefully
+-const makeMaterializeEventsBatch = ({ dbState, dbEventlog, materializeEvent, }) => ({ batchItems }) => Effect.gen(function* () {
++// Knowledge OS patch (patches/@livestore__common@0.5.0.patch): `writesBefore` are the writes that must stand or fall with the
++// events. The state commits before the eventlog, and each of the two is whole: a stop between them leaves the state ahead
++// of an eventlog that still has everything it had before, and the next start builds the state again from it
++// (`distrustState` in make-leader-thread-layer.js, which compares where the two end). So nothing is saved after a refused
++// commit of the eventlog, and what comes later fails for the same reason: a later batch could bring the two to the same end,
++// with the lost events still in the state.
++const makeMaterializeEventsBatch = ({ dbState, dbEventlog, rebases, materializeEvent, refusal }) => ({ batchItems, writesBefore = Effect.void }) => Effect.gen(function* () {
++    if (refusal !== undefined)
++        return yield* Effect.die(refusal);
+     // NOTE We always start a transaction to ensure consistency between db and eventlog (even for single-item batches)
+     dbState.execute('BEGIN TRANSACTION', undefined); // Start the transaction
+     dbEventlog.execute('BEGIN TRANSACTION', undefined); // Start the transaction
+     yield* Effect.addFinalizer((exit) => Effect.gen(function* () {
+         if (Exit.isSuccess(exit) === true)
+             return;
+-        // Rollback in case of an error
+-        dbState.execute('ROLLBACK', undefined);
+-        dbEventlog.execute('ROLLBACK', undefined);
++        // Rollback in case of an error. SQLite may have ended one of the two itself, as on a full disk, or the state may be
++        // committed already; its ROLLBACK then fails, and must not keep the other one open.
++        for (const db of [dbState, dbEventlog]) {
++            try {
++                db.execute('ROLLBACK', undefined);
++            }
++            catch { }
++        }
+     }));
++    yield* writesBefore;
+     for (let i = 0; i < batchItems.length; i++) {
+         const { sessionChangeset, hash } = yield* materializeEvent(batchItems[i]);
+         batchItems[i].meta.sessionChangeset = sessionChangeset;
+         batchItems[i].meta.materializerHashLeader = hash;
+     }
++    if (batchItems.length > 0)
++        rebases.savedTo(batchItems.at(-1).seqNum);
+     dbState.execute('COMMIT', undefined); // Commit the transaction
+-    dbEventlog.execute('COMMIT', undefined); // Commit the transaction
++    try {
++        dbEventlog.execute('COMMIT', undefined); // Commit the transaction
++    }
++    catch (error) {
++        refusal = error;
++        throw error;
++    }
+ }).pipe(Effect.uninterruptible, Effect.scoped, Effect.withSpan('@livestore/common:LeaderSyncProcessor:materializeEventItems', {
+     attributes: { batchSize: batchItems.length },
+ }), Effect.tapCauseLogPretty);
+@@ -573,11 +653,72 @@ const trimChangesetRows = (db, newHead) => {
      // we're keeping at least one row for the current head, and thus are using `<` instead of `<=`
      db.execute(sql `DELETE FROM ${SystemTables.SESSION_CHANGESET_META_TABLE} WHERE seqNumGlobal < ${newHead.global}`);
  };
@@ -26,33 +340,73 @@ index bbe8080febb642b894fe6001ce8e73b0c8f215d3..35187d100fb8b50f5e7cd032352c93f5
 +// sessions, for as long as it lived: the cache only serves a session that pulls after its snapshot was
 +// taken, and the one session of a server pulls once, at boot, so on a server every write left its payload
 +// in memory for good (livestorejs/livestore#1423). The cache now keeps a window of the newest payloads
-+// (KEPT_PAYLOAD_EVENTS events). A pull whose cursor is older than the window reads the events of the dropped
-+// payloads from the eventlog, which holds the same events in the same order, and checks what it read. The
-+// eventlog holds one line of history, so a pull the eventlog can't serve whole, because a rebase came after
-+// its cursor or rows are gone, is refused instead of being served with a gap, which a session wouldn't notice.
++// (KEPT_PAYLOAD_EVENTS events). A pull whose cursor is older than the window is served from the eventlog, and
++// what is read there is checked. The window starts at the head this leader started at: a browser's tabs outlive
++// their leader, which runs in one of them, and the next one has to tell them what the last one saved and
++// didn't tell. LiveStore 0.5 gave such a tab only what came later: it lacked those objects until it was reloaded.
++// A pull that can't be served whole is refused instead of being served with a gap, which a session wouldn't notice.
 +// The window's size is the cost of memory (about 5 MiB at 1,000 events); a smaller one only moves more pulls
 +// to the eventlog.
 +const KEPT_PAYLOAD_EVENTS = 1000;
-+const makePullQueueSet = ({ dbState, dbEventlog, initialHead }) => Effect.gen(function* () {
++// Knowledge OS patch (patches/@livestore__common@0.5.0.patch). The eventlog holds one line of history. A rebase replaces this
++// client's own unsent events with the same ones under other numbers, and a session that wasn't told of it has them under the
++// old numbers, applied or waiting: given only what the eventlog has now, it would keep them twice, or send them twice. So
++// each rebase is saved here with the events it replaced, in its own transaction, and a session that is behind it is told of it
++// (`makeQueue`). A row without events says that a cursor before its head can't be served: the events were too many to keep, or
++// another version of the app, which doesn't write here, wrote to the eventlog since: row 0 is where this one left it.
++const REBASES_TABLE = 'kos_rebases';
++const KEPT_REBASES_BYTES = 4 * 1024 * 1024;
++const RebasedEvents = Schema.fromJsonString(Schema.toCodecJson(Schema.Array(LiveStoreEvent.Client.EncodedWithMeta)));
++const makeRebases = (dbEventlog, initialHead) => {
++    const put = (id, head, events) => dbEventlog.execute(`INSERT OR REPLACE INTO ${REBASES_TABLE} VALUES (${id}, ${head.global}, ${head.client}, ?, ?)`, [events ?? null, events?.length ?? 0]);
++    const savedTo = (head) => put(0, head);
++    dbEventlog.execute(`CREATE TABLE IF NOT EXISTS ${REBASES_TABLE} (id INTEGER PRIMARY KEY, headGlobal INTEGER NOT NULL, headClient INTEGER NOT NULL, events TEXT, size INTEGER NOT NULL)`, undefined);
++    const left = dbEventlog.select(`SELECT headGlobal, headClient FROM ${REBASES_TABLE} WHERE id = 0`)[0];
++    if (left?.headGlobal !== initialHead.global || left.headClient !== initialHead.client) {
++        dbEventlog.execute(`DELETE FROM ${REBASES_TABLE}`, undefined);
++        put(1, initialHead);
++        savedTo(initialHead);
++    }
++    return {
++        savedTo,
++        add: (head, events) => {
++            put('NULL', head, Schema.encodeSync(RebasedEvents)(events));
++            dbEventlog.execute(`UPDATE ${REBASES_TABLE} SET events = NULL, size = 0 WHERE id IN (SELECT id FROM (SELECT id, sum(size) OVER (ORDER BY id DESC) AS kept FROM ${REBASES_TABLE}) WHERE kept > ${KEPT_REBASES_BYTES})`, undefined);
++            dbEventlog.execute(`DELETE FROM ${REBASES_TABLE} WHERE id > 0 AND id < (SELECT max(id) FROM ${REBASES_TABLE} WHERE events IS NULL)`, undefined);
++        },
++        // The first rebase that a session with this cursor wasn't told of. A rebase always moves the head on.
++        after: (cursor) => {
++            const row = dbEventlog.select(`SELECT headGlobal, headClient, events FROM ${REBASES_TABLE} WHERE id > 0 AND (headGlobal, headClient) > (?, ?) ORDER BY id LIMIT 1`, [cursor.global, cursor.client])[0];
++            return row === undefined ? undefined : {
++                head: { global: row.headGlobal, client: row.headClient, rebaseGeneration: EventSequenceNumber.Client.REBASE_GENERATION_DEFAULT },
++                events: row.events === null ? undefined : Schema.decodeSync(RebasedEvents)(row.events),
++            };
++        },
++    };
++};
++const makePullQueueSet = ({ dbState, dbEventlog, rebases, initialHead }) => Effect.gen(function* () {
      const set = new Set();
 -    // NOTE this could grow unbounded for long running sessions
      const cachedPayloads = new Map();
 +    // How many events each cached entry holds, and their total.
 +    const cachedSizes = new Map();
 +    let cachedSize = 0;
-+    // Everything at or below the floor has been dropped from the cache. The newest rebase's head is kept for
-+    // the leader's life, even after its payload is dropped: a rebase is the one change the eventlog can't replay.
-+    let floor;
-+    let newestRebaseHead;
++    // Everything at or below the floor has been dropped from the cache, or was never in it.
++    let floor = initialHead;
++    let head = initialHead;
 +    const refuse = (reason, cursor, rebase, last) => {
 +        const message = `[@livestore/common] PULL_REFUSED reason=${reason} cursor=${EventSequenceNumber.Client.toString(cursor)} floor=${EventSequenceNumber.Client.toString(floor)} rebase=${rebase === undefined ? '-' : EventSequenceNumber.Client.toString(rebase)} last=${last === undefined ? '-' : EventSequenceNumber.Client.toString(last)}`;
 +        console.error(message);
 +        return Effect.die(new Error(message));
 +    };
++    // Whether this leader has begun to close: its database may be closed then, and what a pull finds is not true of the next one.
++    let closing = false;
      yield* Effect.addFinalizer(() => Effect.gen(function* () {
++        closing = true;
          for (const queue of set) {
              yield* Queue.shutdown(queue);
-@@ -586,6 +614,34 @@ const makePullQueueSet = Effect.gen(function* () {
+         }
+@@ -586,6 +727,49 @@ const makePullQueueSet = Effect.gen(function* () {
      const makeQueue = (cursor) => Effect.gen(function* () {
          const queue = yield* Effect.acquireRelease(Queue.unbounded(), Queue.shutdown);
          yield* Effect.addFinalizer(() => Effect.sync(() => set.delete(queue)));
@@ -61,53 +415,67 @@ index bbe8080febb642b894fe6001ce8e73b0c8f215d3..35187d100fb8b50f5e7cd032352c93f5
 +        // and `offer` caches and sends in one synchronous step as well. So a payload offered before this step is in
 +        // the seed and one offered after it goes to this queue directly: exactly once, never neither or both. The
 +        // queues are unbounded, so the unsafe offers can't wait.
-+        let eventlogSeed = [];
-+        if (floor !== undefined && EventSequenceNumber.Client.isGreaterThan(floor, cursor)) {
-+            // The cursor is older than the window.
-+            if (newestRebaseHead !== undefined && EventSequenceNumber.Client.isGreaterThan(newestRebaseHead, cursor)) {
-+                return yield* refuse('rebased', cursor, newestRebaseHead, undefined);
++        if (closing === true)
++            return yield* Effect.interrupt;
++        if (EventSequenceNumber.Client.isGreaterThan(cursor, head)) {
++            return yield* refuse('ahead', cursor, undefined, head);
++        }
++        if (EventSequenceNumber.Client.isGreaterThan(floor, cursor)) {
++            // The cursor is older than the window. The eventlog has all that was told until now (`savedAndToldSemaphore`), so
++            // the cache isn't read. When no rebase came after the cursor, the session needs the events after it. Otherwise it
++            // needs what it missed until the first one, and then a rebase that takes it to where the eventlog is now: a later
++            // rebase replaces only events that the first one had put there.
++            const rebase = rebases.after(cursor);
++            if (rebase !== undefined && rebase.events === undefined) {
++                return yield* refuse('rebased', cursor, rebase.head, undefined);
 +            }
-+            // Never before this leader started: the cache never held those events either.
-+            const lower = EventSequenceNumber.Client.isGreaterThanOrEqual(cursor, initialHead) ? cursor : initialHead;
-+            const rows = Eventlog.getEventsSince({ dbEventlog, dbState, since: lower }).filter((event) => EventSequenceNumber.Client.isGreaterThan(event.seqNum, lower) &&
-+                EventSequenceNumber.Client.isGreaterThanOrEqual(floor, event.seqNum));
++            const isAfterCursor = ({ seqNum }) => EventSequenceNumber.Client.isGreaterThan(seqNum, cursor);
++            const replaced = rebase?.events ?? [];
++            const isReplacing = ({ seqNum }) => replaced.length > 0 && EventSequenceNumber.Client.isGreaterThanOrEqual(seqNum, replaced[0].seqNum);
++            const since = Math.min(cursor.global, (replaced[0]?.seqNum.global ?? Infinity) - 1);
++            const rows = Eventlog.getEventsSince({ dbEventlog, dbState, since: { ...EventSequenceNumber.Client.ROOT, global: since } })
++                .filter((event) => isAfterCursor(event) || isReplacing(event));
 +            const last = rows.at(-1)?.seqNum;
-+            // What was read must end at the floor's own row, and the rows of global events must follow each
-+            // other from the lower bound: a rebase's rollback, or a cleared database, that no offer has told
-+            // the cache about yet leaves one of the two broken.
++            // What was read must end where this leader is, and the rows of global events must follow each
++            // other from the lower bound: a cleared database leaves one of the two broken.
 +            const globalNums = rows.filter((event) => event.seqNum.client === 0).map((event) => event.seqNum.global);
-+            const endsAtFloor = last !== undefined && EventSequenceNumber.Client.isEqual(last, floor);
-+            const consecutive = globalNums.every((global, i) => global === lower.global + 1 + i);
-+            if (endsAtFloor === false || consecutive === false) {
++            const endsAtHead = last !== undefined && last.global === head.global && last.client === head.client;
++            const consecutive = globalNums.every((global, i) => global === since + 1 + i);
++            if (endsAtHead === false || consecutive === false) {
 +                return yield* refuse('eventlog_gap', cursor, undefined, last);
 +            }
-+            console.info(`[@livestore/common] PULL_FROM_EVENTLOG cursor=${EventSequenceNumber.Client.toString(cursor)} floor=${EventSequenceNumber.Client.toString(floor)} events=${rows.length}`);
-+            eventlogSeed = [{ payload: { _tag: 'upstream-advance', newEvents: rows } }];
++            console.info(`[@livestore/common] PULL_FROM_EVENTLOG cursor=${EventSequenceNumber.Client.toString(cursor)} floor=${EventSequenceNumber.Client.toString(floor)} events=${rows.length} replaced=${replaced.length}`);
++            const missed = [...rows.filter((event) => isReplacing(event) === false), ...replaced.filter(isAfterCursor)];
++            Queue.offerAllUnsafe(queue, [
++                ...(missed.length > 0 ? [{ payload: { _tag: 'upstream-advance', newEvents: missed } }] : []),
++                ...(replaced.length > 0 ? [{ payload: { _tag: 'upstream-rebase', rollbackEvents: replaced, newEvents: rows.filter(isReplacing) } }] : []),
++            ]);
++            set.add(queue);
++            return queue;
 +        }
          const payloadsSinceCursor = Array.from(cachedPayloads.entries())
              .flatMap(([seqNumStr, payloads]) => payloads.map((payload) => ({ payload, seqNum: EventSequenceNumber.Client.fromString(seqNumStr) })))
              .filter(({ seqNum }) => EventSequenceNumber.Client.isGreaterThan(seqNum, cursor))
-@@ -630,11 +686,18 @@ const makePullQueueSet = Effect.gen(function* () {
+@@ -630,11 +814,17 @@ const makePullQueueSet = Effect.gen(function* () {
          //     ...(payload._tag === 'upstream-rebase' ? payload.rollbackEvents.map((_) => _.toJSON()) : []),
          //   ]),
          // )
 -        yield* Queue.offerAll(queue, payloadsSinceCursor);
-+        Queue.offerAllUnsafe(queue, [...eventlogSeed, ...payloadsSinceCursor]);
++        Queue.offerAllUnsafe(queue, payloadsSinceCursor);
          set.add(queue);
          return queue;
      });
      const offer = (item) => Effect.gen(function* () {
 +        // Short-circuit if the payload is an empty upstream advance: it is sent to no session, and a session's
-+        // merge of it changes nothing, so a new session loses nothing by not getting it. Not cached either, and
-+        // the floor's check of the generation relies on that: an empty advance's leader head can carry generation
-+        // 0 for a row that reads `rN`, so caching it could make a floor that no row equals.
++        // merge of it changes nothing, so a new session loses nothing by not getting it. Not cached either.
 +        if (item.payload._tag === 'upstream-advance' && item.payload.newEvents.length === 0) {
 +            return;
 +        }
++        head = item.leaderHead;
          const seqNumStr = EventSequenceNumber.Client.toString(item.leaderHead);
          if (cachedPayloads.has(seqNumStr) === true) {
              cachedPayloads.get(seqNumStr).push(item.payload);
-@@ -642,13 +705,28 @@ const makePullQueueSet = Effect.gen(function* () {
+@@ -642,13 +832,24 @@ const makePullQueueSet = Effect.gen(function* () {
          else {
              cachedPayloads.set(seqNumStr, [item.payload]);
          }
@@ -118,11 +486,7 @@ index bbe8080febb642b894fe6001ce8e73b0c8f215d3..35187d100fb8b50f5e7cd032352c93f5
 +        const size = Math.max(1, item.payload.newEvents.length + (item.payload._tag === 'upstream-rebase' ? item.payload.rollbackEvents.length : 0));
 +        cachedSizes.set(seqNumStr, (cachedSizes.get(seqNumStr) ?? 0) + size);
 +        cachedSize += size;
-+        if (item.payload._tag === 'upstream-rebase') {
-+            newestRebaseHead = item.leaderHead;
-+        }
-+        // Drop the oldest entries whole while the window is over its size, never the one just written to: its
-+        // events may not be committed yet, so a pull must still find it in the cache.
++        // Drop the oldest entries whole while the window is over its size, never the one just written to.
 +        while (cachedSize > KEPT_PAYLOAD_EVENTS) {
 +            const oldest = cachedPayloads.keys().next().value;
 +            if (oldest === seqNumStr)
@@ -141,8 +505,27 @@ index bbe8080febb642b894fe6001ce8e73b0c8f215d3..35187d100fb8b50f5e7cd032352c93f5
          }
      });
      return {
+@@ -724,6 +925,18 @@ const validatePushBatch = (batch, pushHead, isClientOnlyEvent) => Effect.gen(fun
+  * of optimistic history, so it is validated on the event itself rather than as part of parent identity.
+  */
+ const isSameSequencePosition = (left, right) => left.global === right.global && left.client === right.client;
++// Knowledge OS patch (patches/@livestore__common@0.5.0.patch): the pushed events, each linked to the one it stands after as the
++// leader has that one. Its session can know it under another rebase generation: told of another session's event, it renumbered
++// its own, and learned then that the leader had saved the first of them as it was. `validatePushBatch` allows for that, and the
++// merge of the leader's unsent events doesn't: it ended the leader, and with it the sync of every tab. An event that the server
++// has isn't among those, so what was linked to it was saved as it came; it is again when a start moves the backend head back.
++const linkedAfter = (last, events) => events.map((event) => {
++    if (last !== undefined && isSameSequencePosition(event.parentSeqNum, last.seqNum) === true && EventSequenceNumber.Client.isEqual(event.parentSeqNum, last.seqNum) === false) {
++        event = new LiveStoreEvent.Client.EncodedWithMeta({ ...event, parentSeqNum: last.seqNum });
++    }
++    last = event;
++    return event;
++});
+ /**
+  * Handles a BackendIdMismatchError based on the configured behavior.
+  * This occurs when the sync backend has been reset and has a new identity.
 diff --git a/dist/leader-thread/make-leader-thread-layer.js b/dist/leader-thread/make-leader-thread-layer.js
-index 3daf9ec656481470e45dcbda60404d0f5ae3a116..328260b2ba6bd5fd3233980d46deb581498d1a65 100644
+index 3daf9ec656481470e45dcbda60404d0f5ae3a116..b415d7fdd7b1f869b1fa89700561deb3da6bed82 100644
 --- a/dist/leader-thread/make-leader-thread-layer.js
 +++ b/dist/leader-thread/make-leader-thread-layer.js
 @@ -19,6 +19,11 @@ export const makeLeaderThreadLayer = ({ schema, storeId, clientId, syncPayloadSc
@@ -157,14 +540,15 @@ index 3daf9ec656481470e45dcbda60404d0f5ae3a116..328260b2ba6bd5fd3233980d46deb581
      const stateNeedsRebuild = !hasCompletedState(dbState);
      if (stateNeedsRebuild === true) {
          // Import also clears hook-created objects while preserving the open connection.
-@@ -133,6 +138,59 @@ const hasEventlogTables = (db) => {
+@@ -133,6 +138,60 @@ const hasEventlogTables = (db) => {
      const tableNames = new Set(db.select(sql `select name from sqlite_master`).map((_) => _.name));
      return ReadonlyArray.every(SystemTables.eventlogSystemTables, (_) => tableNames.has(_.sqliteDef.name));
  };
-+// Knowledge OS patch (patches/@livestore__common@0.5.0.patch). A pull saves the backend head before
-+// the events it brought, in a separate write, so a stop between the two leaves the head ahead of the
++// Knowledge OS patch (patches/@livestore__common@0.5.0.patch). LiveStore 0.5 saves the backend head of a pull
++// before the events it brought, in a separate write, so a stop between the two left the head ahead of the
 +// eventlog, and `getInitialSyncState` refused to start the store again, on every start
-+// (livestorejs/livestore#1532). This moves the head back to the last event known to be on the
++// (livestorejs/livestore#1532). A pull is one step now (LeaderSyncProcessor.js, `headAndRollback`), so only a
++// device that an earlier version stopped is in that state. This moves the head back to the last event known to be on the
 +// backend, which the backend has with everything before it: one another client made, since this
 +// eventlog has those only from a pull, or one with sync metadata, which only the backend gives.
 +// LiveStore 0.5 doesn't record metadata on this client's events every time a pull confirms them
@@ -217,6 +601,193 @@ index 3daf9ec656481470e45dcbda60404d0f5ae3a116..328260b2ba6bd5fd3233980d46deb581
  const getInitialSyncState = ({ dbEventlog, dbState, dbEventlogMissing, }) => {
      const initialBackendHead = dbEventlogMissing === true ? EventSequenceNumber.Client.ROOT.global : Eventlog.getBackendHeadFromDb(dbEventlog);
      const initialLocalHead = dbEventlogMissing === true ? EventSequenceNumber.Client.ROOT : Eventlog.getClientHeadFromDb(dbEventlog);
+diff --git a/dist/sync/ClientSessionSyncProcessor.js b/dist/sync/ClientSessionSyncProcessor.js
+index c517edfcd41e552499c2b33d45252306bcd7ad79..d84046332906c8c2ee2ec0a5eab0da5cdc199694 100644
+--- a/dist/sync/ClientSessionSyncProcessor.js
++++ b/dist/sync/ClientSessionSyncProcessor.js
+@@ -123,17 +123,108 @@ export const makeClientSessionSyncProcessor = Effect.fn('makeClientSessionSyncPr
+                 : clientSession.shutdown(Exit.failCause(cause)).pipe(Effect.forkDetach, Effect.asVoid);
+         }));
+         yield* FiberHandle.run(leaderPushingHandle, backgroundLeaderPushing);
++        // Knowledge OS patch (patches/@livestore__common@0.5.0.patch). A pull ends when its leader does: in a browser the leader
++        // runs in one of the tabs, and another one starts it again when that tab is closed. A push that was on its way then is
++        // never answered, and a refusal that waits for the pull's next events (`unresolvedRejection`) can wait for ever. So each
++        // new pull pushes again what is still pending. What the last leader had saved of it is refused or confirmed, by its number.
++        let pulledBefore = false;
++        const pushAgain = Effect.suspend(() => {
++            if (pulledBefore === false) {
++                pulledBefore = true;
++                return Effect.void;
++            }
++            return pullReconciliationMutex.withPermits(1)(Effect.gen(function* () {
++                if (shutdownStarted === true)
++                    return;
++                yield* FiberHandle.clear(leaderPushingHandle);
++                yield* reconcileLeaderPushQueue;
++                unresolvedRejection = undefined;
++                yield* FiberHandle.run(leaderPushingHandle, backgroundLeaderPushing);
++            }));
++        });
++        // A leader that closes can interrupt the pull instead of ending it. That is the same to this session, whose own
++        // interruption never gets here. The wait is for a leader that would go on doing so.
++        const endedByItsLeader = Effect.catchCause((cause) => Cause.hasInterruptsOnly(cause) === true ? Effect.sleep(100) : Effect.failCause(cause));
++        // Knowledge OS patch: one step of a merge takes in at most so many events, and gives the page a turn after it. Not fewer than
++        // are pending, as each step can put all of those on top again. A rebase is one step, however long: it first takes out what
++        // the leader had saved of this session's and not sent, and its last events put that in again.
++        // An event that is pending here begins a step when one that isn't stands before it. The leader saves a synced event
++        // after client-only ones that its session doesn't know of, because those don't change its number. In one step the merge,
++        // which compares the pending events with the new ones place by place, took such an event for one the leader doesn't have:
++        // it got the next number, and was sent and saved a second time. In two, the first puts it after the others' events under
++        // the number it had, and the second confirms it. What is pending here was made by this session, under the ID it has now:
++        // it starts with nothing pending, after a reload too. Without the ID, each of another session's changes under a number that
++        // is pending here began a step as well, and each step puts all of the pending ones on top again.
++        const inSteps = (payload) => {
++            if (payload._tag === 'upstream-rebase' || payload.newEvents.length === 0)
++                return [payload];
++            const { pending } = syncStateRef.current;
++            const size = Math.max(100, pending.length);
++            const position = ({ seqNum }) => `${seqNum.global}.${seqNum.client}`;
++            const pendingPositions = new Set(pending.map(position));
++            const isPending = (event) => event.sessionId === clientSession.sessionId && pendingPositions.has(position(event));
++            const steps = [[payload.newEvents[0]]];
++            for (const event of payload.newEvents.slice(1)) {
++                const step = steps.at(-1);
++                if (step.length === size || (isPending(event) === true && isPending(step.at(-1)) === false))
++                    steps.push([event]);
++                else
++                    step.push(event);
++            }
++            return steps.map((newEvents) => SyncState.PayloadUpstreamAdvance.make({ newEvents }));
++        };
+         // NOTE We need to lazily call `.pull` as we want the cursor to be updated
+-        const backgroundPulling = Stream.suspend(() => clientSession.leaderThread.events.pull({ cursor: syncStateRef.current.upstreamHead })).pipe(Stream.tap(() => clientSession.devtools.enabled === true ? clientSession.devtools.pullLatch.await : Effect.void), Stream.tap(({ payload }) => Effect.gen(function* () {
++        const backgroundPulling = Stream.suspend(() => clientSession.leaderThread.events.pull({ cursor: syncStateRef.current.upstreamHead })).pipe(Stream.tap(() => clientSession.devtools.enabled === true ? clientSession.devtools.pullLatch.await : Effect.void), Stream.tap(({ payload: received }) => Effect.gen(function* () {
++          const services = yield* Effect.context();
++          for (const payload of inSteps(received)) {
+             // yield* Effect.logDebug('ClientSessionSyncProcessor:pull', payload)
+             const rejectionAtPullStart = unresolvedRejection;
+-            const mergeResult = yield* SyncState.merge({
+-                syncState: syncStateRef.current,
+-                payload,
+-                isClientOnlyEvent,
+-                isEqualEvent: LiveStoreEvent.Client.isEqualEncoded,
+-            }).pipe(Effect.filterOrElse((r) => r._tag !== 'reject', () => Effect.die(new Error('Unexpected reject in client-session-sync-processor'))));
+-            syncStateRef.current = mergeResult.newSyncState;
++            // Knowledge OS patch (patches/@livestore__common@0.5.0.patch): the merge and the use of its result, in the sync state and in
++            // the tables, are one step. A fiber gives way after a number of steps, wherever that falls, and the page then ran a
++            // commit of the tab's in the middle: it was not in the merge's result and never sent, or it read and changed tables from
++            // which the tab's pending events were rolled back, and those were then put on top of it.
++            const mergeResult = yield* Effect.suspend(() => {
++                const writeTables = new Set();
++                const merged = Effect.runSyncExitWith(services)(Effect.gen(function* () {
++                    const result = yield* SyncState.merge({
++                        syncState: syncStateRef.current,
++                        payload,
++                        isClientOnlyEvent,
++                        isEqualEvent: LiveStoreEvent.Client.isEqualEncoded,
++                    }).pipe(Effect.filterOrElse((r) => r._tag !== 'reject', () => Effect.die(new Error('Unexpected reject in client-session-sync-processor'))));
++                    syncStateRef.current = result.newSyncState;
++                    if (result._tag === 'rebase') {
++                        // Roll back the optimistic session changesets for the events this rebase discards.
++                        // (Independent of the push queue below; order relative to the queue reconcile is irrelevant.)
++                        for (let i = result.rollbackEvents.length - 1; i >= 0; i--) {
++                            const event = result.rollbackEvents[i];
++                            if (event.meta.sessionChangeset._tag !== 'no-op' && event.meta.sessionChangeset._tag !== 'unset') {
++                                rollback(event.meta.sessionChangeset.data);
++                                event.meta.sessionChangeset = { _tag: 'unset' };
++                            }
++                        }
++                        if (result.rollbackEvents.length > 0) {
++                            yield* stateHead
++                                .set(result.rollbackEvents[0].parentSeqNum)
++                                .pipe(Effect.mapError((cause) => MaterializeError.make({ cause })));
++                        }
++                    }
++                    for (const event of result.newEvents) {
++                        const { writeTables: newWriteTables, sessionChangeset, materializerHash, } = yield* materializeEvent(event, {
++                            materializerHashLeader: event.meta.materializerHashLeader,
++                        });
++                        for (const table of newWriteTables) {
++                            writeTables.add(table);
++                        }
++                        event.meta.sessionChangeset = sessionChangeset;
++                        event.meta.materializerHashSession = materializerHash;
++                    }
++                    return result;
++                }));
++                if (Exit.isSuccess(merged) === true && merged.value.newEvents.length > 0)
++                    refreshTables(writeTables);
++                return merged;
++            });
+             const recoveredRejection = rejectionAtPullStart !== undefined &&
+                 unresolvedRejection === rejectionAtPullStart &&
+                 isRejectedBatchRecovered(rejectionAtPullStart.events, mergeResult.newSyncState.pending) === true;
+@@ -152,20 +243,6 @@ export const makeClientSessionSyncProcessor = Effect.fn('makeClientSessionSyncPr
+                 if (LS_DEV === true) {
+                     yield* Effect.logDebug('merge:pull:rebase: rollback', mergeResult.rollbackEvents.length, ...mergeResult.rollbackEvents.slice(0, 10).map((_) => _.toJSON()));
+                 }
+-                // Roll back the optimistic session changesets for the events this rebase discards.
+-                // (Independent of the push queue below; order relative to the queue reconcile is irrelevant.)
+-                for (let i = mergeResult.rollbackEvents.length - 1; i >= 0; i--) {
+-                    const event = mergeResult.rollbackEvents[i];
+-                    if (event.meta.sessionChangeset._tag !== 'no-op' && event.meta.sessionChangeset._tag !== 'unset') {
+-                        rollback(event.meta.sessionChangeset.data);
+-                        event.meta.sessionChangeset = { _tag: 'unset' };
+-                    }
+-                }
+-                if (mergeResult.rollbackEvents.length > 0) {
+-                    yield* stateHead
+-                        .set(mergeResult.rollbackEvents[0].parentSeqNum)
+-                        .pipe(Effect.mapError((cause) => MaterializeError.make({ cause })));
+-                }
+                 // Barrier: before the atomic queue reconciliation (the "discard + re-offer" step).
+                 // A `push` admitted here appends its event to `syncStateRef.current.pending` AND to
+                 // `leaderPushQueue`; the reconciliation below re-reads the current pending events, so
+@@ -205,27 +282,15 @@ export const makeClientSessionSyncProcessor = Effect.fn('makeClientSessionSyncPr
+                     yield* FiberHandle.run(leaderPushingHandle, backgroundLeaderPushing);
+                 }
+             }
+-            if (mergeResult.newEvents.length === 0) {
+-                // If there are no new events, we need to update the sync state as well
+-                yield* Queue.offer(syncStateUpdateQueue, mergeResult.newSyncState);
+-                return;
+-            }
+-            const writeTables = new Set();
+-            for (const event of mergeResult.newEvents) {
+-                const { writeTables: newWriteTables, sessionChangeset, materializerHash, } = yield* materializeEvent(event, {
+-                    materializerHashLeader: event.meta.materializerHashLeader,
+-                });
+-                for (const table of newWriteTables) {
+-                    writeTables.add(table);
+-                }
+-                event.meta.sessionChangeset = sessionChangeset;
+-                event.meta.materializerHashSession = materializerHash;
+-            }
+-            refreshTables(writeTables);
+             // We're only triggering the sync state update after all events have been materialized
+             yield* Queue.offer(syncStateUpdateQueue, mergeResult.newSyncState);
+-        }).pipe(pullReconciliationMutex.withPermits(1), Effect.tapCauseLogPretty, Effect.catchCause((cause) => clientSession.shutdown(Exit.failCause(cause))))), Stream.runDrain, Effect.forever, // NOTE Whenever the leader changes, we need to re-start the stream
+-        Effect.interruptible, Effect.withSpan('client-session-sync-processor:pull'), Effect.tapCauseLogPretty);
++            yield* Effect.yieldNow;
++          }
++        }).pipe(pullReconciliationMutex.withPermits(1), Effect.tapCauseLogPretty, Effect.catchCause((cause) => clientSession.shutdown(Exit.failCause(cause))))), Stream.runDrain, endedByItsLeader, (pullOnce) => Effect.andThen(pushAgain, pullOnce), Effect.forever, // NOTE Whenever the leader changes, we need to re-start the stream
++        Effect.interruptible, Effect.withSpan('client-session-sync-processor:pull'), Effect.tapCauseLogPretty, 
++        // Knowledge OS patch: a pull that failed, or that the leader refused (LeaderSyncProcessor.js, `makeQueue`), was the end of
++        // the session's sync without a word.
++        Effect.catchCause((cause) => clientSession.shutdown(Exit.failCause(cause)).pipe(Effect.forkDetach, Effect.asVoid)));
+         yield* FiberHandle.run(pullingHandle, backgroundPulling);
+     }).pipe(Effect.withSpan('client-session-sync-processor:boot'));
+     const runShutdown = Effect.fn('client-session-sync-processor:shutdown')(function* (exit) {
+@@ -362,5 +427,7 @@ const snapshotTxQueue = (queue) => Effect.tx(Effect.gen(function* () {
+     yield* TxQueue.offerAll(queue, items);
+     return items;
+ }));
+-const isRejectedBatchRecovered = (rejectedEvents, pendingEvents) => rejectedEvents.every((rejectedEvent) => pendingEvents.some((pendingEvent) => LiveStoreEvent.Client.isEqualEncoded(pendingEvent, rejectedEvent)) === false);
++// Knowledge OS patch: `some`, not `every`. Of a batch that a leader saved in part, the rest keeps its numbers, and no later event
++// would come to renumber it.
++const isRejectedBatchRecovered = (rejectedEvents, pendingEvents) => rejectedEvents.some((rejectedEvent) => pendingEvents.some((pendingEvent) => LiveStoreEvent.Client.isEqualEncoded(pendingEvent, rejectedEvent)) === false);
+ //# sourceMappingURL=ClientSessionSyncProcessor.js.map
+\ No newline at end of file
 diff --git a/dist/sync/syncstate.js b/dist/sync/syncstate.js
 index 9eecb32e87cb7ede4f93e2026f6034d53f2bd5ab..825af5dfb59435a2a3b9053801ad1db24f84b68b 100644
 --- a/dist/sync/syncstate.js

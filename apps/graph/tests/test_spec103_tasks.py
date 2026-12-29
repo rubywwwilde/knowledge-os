@@ -424,7 +424,7 @@ def test_a_turn_line_position_is_counted_in_bytes_of_the_segment_text():
 
 # ---- A3: no doer -------------------------------------------------------------------------------------------------------------------
 
-def test_a_new_task_with_no_assigned_to_goes_with_its_links_values_and_dates(tmp_path):
+def test_a_new_task_with_no_assigned_to_is_kept_with_its_links_values_and_dates_and_marked(tmp_path):
     case = Case(tmp_path, "graph-quality/deal-not-task.md", known=[("K-0004", "task", "прислать term sheet", ())])
     deal = "Ерлан Бекетов готов войти в раунд Qadam AI на $40 000, условия те же, что у остальных."
     case.add(task("t1", "войти в раунд", deal), obj("o2", "organization", "Qadam AI", "раунд Qadam AI"),
@@ -434,8 +434,23 @@ def test_a_new_task_with_no_assigned_to_goes_with_its_links_values_and_dates(tmp
              {"id": "d3", "kind": "date", "about": "t1", "as_written": "29 января", "date_kind": "ends", "quote": deal},
              {"id": "d4", "kind": "date", "about": "o2", "as_written": "29 января", "date_kind": "ends", "quote": deal},
              task("t9", "known task", deal, match="K-0004"))
+    checked = case.check()
+    assert checked.drops == [] and checked.unnamed == ["t1"]                            # a known task is not asked for a doer
+    assert taskcheck.apply(case.items, checked) == [] and [i["id"] for i in case.items if i.get("doer_not_named")] == ["t1"]
+    assert taskcheck.counts(case.items) == {"task_without_doer": 0, "owner_task_from_assistant": 0, "dependents_dropped": 0}
+
+
+def test_an_assistants_advice_with_no_doer_goes_with_its_links_values_and_dates(tmp_path):
+    case = assistant_case(tmp_path)
+    advice = "Попроси трёх выпускников потока 4 записать короткие видеоотзывы."
+    case.add(task("t1", "записать видеоотзывы", advice), obj("o2", "organization", "Поток 4", "выпускников потока 4"),
+             link("l1", "about", "t1", "o2", advice), link("l2", "about", "o2", "t1", advice), value("v1", "t1", "due_date", "до среды", advice),
+             {"id": "d1", "kind": "date", "about": "l1", "as_written": "29 января", "date_kind": "ends", "quote": advice},
+             {"id": "d2", "kind": "date", "about": "v1", "as_written": "29 января", "date_kind": "ends", "quote": advice},
+             {"id": "d3", "kind": "date", "about": "t1", "as_written": "29 января", "date_kind": "ends", "quote": advice},
+             {"id": "d4", "kind": "date", "about": "o2", "as_written": "29 января", "date_kind": "ends", "quote": advice})
     dropped = case.dropped()
-    assert dropped == {k: "task_without_doer" for k in ("t1", "l1", "l2", "v1", "d1", "d2", "d3")}        # a known task and a date about another object stay
+    assert dropped == {k: "task_without_doer" for k in ("t1", "l1", "l2", "v1", "d1", "d2", "d3")}        # a date about another object stays
     marked = taskcheck.apply(case.items, case.check())
     assert {i["id"] for i in marked} == set(dropped) and all(i["dropped"] == "task_without_doer" for i in marked)
     assert taskcheck.counts(case.items) == {"task_without_doer": 1, "owner_task_from_assistant": 0, "dependents_dropped": 6}
@@ -445,10 +460,10 @@ def test_an_assigned_to_link_with_a_found_quote_to_a_meeting_is_not_a_doer(tmp_p
     case = Case(tmp_path, "graph-quality/deal-not-task.md")
     sent = "Я пришлю Ерлану Бекетову term sheet до пятницы, 29 января."
     case.add(task("t1", "прислать term sheet", sent), link("l1", "assigned_to", "t1", "M-REC", sent))      # to a meeting: not a doer (amendment (3))
-    assert case.dropped() == {"t1": "task_without_doer", "l1": "task_without_doer"}
+    assert case.dropped() == {"l1": "task_without_doer"} and case.check().unnamed == ["t1"]
     gone = Case(tmp_path / "x", "graph-quality/deal-not-task.md")
     gone.add(task("t1", "прислать term sheet", sent), link("l1", "assigned_to", "t1", "K-0000", "nowhere in the note"))
-    assert gone.dropped() == {"t1": "task_without_doer", "l1": "task_without_doer"}     # a link whose quote was not found is not counted as left
+    assert gone.dropped() == {"l1": "task_without_doer"} and gone.check().unnamed == ["t1"]     # a link whose quote was not found is not counted as left
 
 
 # ---- A3 amendment (3): only the owner, a person, an organisation or a proposed type can be a doer -------------------------------
@@ -472,7 +487,7 @@ def test_a_task_whose_only_link_is_to_the_assistant_as_a_product_is_dropped_with
 def test_a_link_counts_as_a_doer_by_the_type_of_its_target(tmp_path, type_key, kept):
     target = obj("x1", type_key, "Группа поддержки", "Тогда держи короткий шаблон письма выпускникам.")
     case = doer_case(tmp_path, target)
-    assert (case.dropped().get("t2") is None) is kept
+    assert (case.dropped().get("l2") is None) is kept
 
 
 GROWN = ('format = "kos-graph.registry/1"\nversion = "0.2"\n'
@@ -487,7 +502,7 @@ def test_a_type_grown_under_a_doer_type_is_a_doer(tmp_path, type_key, kept):
     ext.write_text(GROWN)
     case = doer_case(tmp_path, obj("x1", type_key, "выпускникам", "Тогда держи короткий шаблон письма выпускникам."))
     case.registry = registry.load_with_base([ext])
-    assert (case.dropped().get("t2") is None) is kept
+    assert (case.dropped().get("l2") is None) is kept
 
 
 @pytest.mark.parametrize("parent, level, kept", [("person", "subtype", True), ("organization", "subtype", True), ("product", "subtype", False),
@@ -498,7 +513,7 @@ def test_an_instance_of_a_proposed_type_is_judged_by_its_parent(tmp_path, parent
     proposal = {"id": "tp1", "kind": "type_proposal", "parent": parent, "name": "Группа", "definition": "d", "quote": quote}
     case = doer_case(tmp_path, target)
     case.add(proposal)
-    assert (case.dropped().get("t2") is None) is kept
+    assert (case.dropped().get("l2") is None) is kept
 
 
 @pytest.mark.parametrize("key, kept", [("s2.p1", True), ("s3.p1", False)])
@@ -508,7 +523,7 @@ def test_a_proposed_instance_finds_its_proposal_by_key_when_ids_repeat_across_st
     case = doer_case(tmp_path, target)
     case.add({"id": "p1", "key": "s2.p1", "kind": "type_proposal", "parent": "organization", "name": "Группа", "definition": "d", "quote": quote},
              {"id": "p1", "key": "s3.p1", "kind": "type_proposal", "parent": "product", "name": "Прибор", "definition": "d", "quote": quote})
-    assert (case.dropped().get("t2") is None) is kept
+    assert (case.dropped().get("l2") is None) is kept
 
 
 def test_a_known_object_named_by_a_label_is_a_doer_only_when_a_person_or_an_organisation(tmp_path):
@@ -516,15 +531,15 @@ def test_a_known_object_named_by_a_label_is_a_doer_only_when_a_person_or_an_orga
         case = Case(tmp_path / known[1], "graph-quality/assistant-chat.md", known=[known])
         letter = "Тогда держи короткий шаблон письма выпускникам."
         case.add(task("t2", "дать шаблон", letter), link("l2", "assigned_to", "t2", "K-0005", letter))
-        assert (case.dropped().get("t2") is None) is kept
+        assert (case.dropped().get("l2") is None) is kept
 
 
 def test_an_item_already_dropped_is_not_checked_again(tmp_path):
     case = Case(tmp_path, "graph-quality/deal-not-task.md")
     sent = "Я пришлю Ерлану Бекетову term sheet до пятницы, 29 января."
     case.add(task("t1", "прислать term sheet", sent), {**link("l1", "assigned_to", "t1", "K-0000", sent), "dropped": "unknown_reference"})
-    assert case.dropped() == {"t1": "task_without_doer"}
-    assert taskcheck.apply(case.items, case.check())[0]["id"] == "t1" and case.items[1]["dropped"] == "unknown_reference"
+    assert case.dropped() == {} and case.check().unnamed == ["t1"]
+    assert taskcheck.apply(case.items, case.check()) == [] and case.items[1]["dropped"] == "unknown_reference"
 
 
 def test_staged_items_are_read_by_their_keys(tmp_path):
@@ -539,7 +554,7 @@ def test_staged_items_are_read_by_their_keys(tmp_path):
     case.items = [t1]
     result = taskcheck.check(case.items, ranges={"roots:i1": ranges["roots:i1"]}, registry=case.registry, labels=case.labels, index=case.index,
                              eligible=case.eligible)
-    assert result.drops == [("roots:i1", "task_without_doer")]
+    assert result.drops == [] and result.unnamed == ["roots:i1"]
 
 
 # ---- AC-1, AC-2: the direct route, through a run ----------------------------------------------------------------------------------
@@ -563,7 +578,7 @@ def run_direct(direct, capsys, root_items, link_items):
                                "--answer-file", f"links:{li}", "--today", "2027-02-01")
 
 
-def test_a_staged_run_drops_a_task_without_a_doer_and_logs_it(direct, capsys):
+def test_a_staged_run_keeps_a_task_without_a_doer_and_logs_it(direct, capsys):
     ledger = "The Client shall give the Supplier read-only access to the ledger by 1 March 2027."
     answer = [obj("o1", "organization", "Kestrel Shelving Ltd", QUOTE), obj("o2", "organization", "Brightwater Ltd", Q2),
               obj("t1", "task", "give read-only access to the ledger", ledger),
@@ -574,12 +589,12 @@ def test_a_staged_run_drops_a_task_without_a_doer_and_logs_it(direct, capsys):
     row = events(err, "TASKS_CHECKED")
     assert len(row) == 1
     assert (row[0]["tasks"], row[0]["task_without_doer"], row[0]["owner_task_from_assistant"],
-            row[0]["dependents_dropped"], row[0]["turns"]) == ("2", "1", "0", "2", "0")
-    assert events(err, "NOTE_RUN_FINISHED")[0]["tasks_dropped"] == "1"
+            row[0]["dependents_dropped"], row[0]["turns"], row[0]["doer_not_named"]) == ("2", "0", "0", "0", "0", "1")
+    assert events(err, "NOTE_RUN_FINISHED")[0]["tasks_dropped"] == "0"
     store = Store.open(direct[1], write=False)
     draft = json.loads(store.one("SELECT draft_json FROM draft_drafts ORDER BY rowid DESC LIMIT 1")["draft_json"])
     by_id = {i["id"]: i for i in draft["items"]}
-    assert [by_id[k].get("dropped") for k in ("t1", "l2", "v1", "t2", "l1")] == ["task_without_doer"] * 3 + [None, None]
+    assert not any(i.get("dropped") for i in by_id.values()) and [k for k, i in by_id.items() if i.get("doer_not_named")] == ["t1"]
     assert "TASKS_CHECKED" in err and "give read-only access" not in err.split("TASKS_CHECKED", 1)[1].splitlines()[0]
 
 
@@ -606,7 +621,7 @@ def test_a_link_to_a_person_whose_quotes_do_not_name_him_is_kept_with_its_task(d
 
 # ---- AC-1: the Harness route -------------------------------------------------------------------------------------------------------
 
-def test_the_harness_check_marks_the_dropped_items_and_the_next_review_is_told_why(stand, capsys, tmp_path):
+def test_the_harness_check_keeps_a_task_without_a_doer_and_the_next_review_is_told(stand, capsys, tmp_path):
     lake, data, tmp = stand
     ledger = "The Client shall give the Supplier read-only access to the ledger by 1 March 2027."
     quick = "The Supplier should answer within 15 days of receiving it."
@@ -619,19 +634,18 @@ def test_the_harness_check_marks_the_dropped_items_and_the_next_review_is_told_w
     assert code == 0 and last(out)["done"] == 1
     folder = next(bundles.iterdir()) / "extract" / "2"
     rows = json.loads((folder / "REMARKS.json").read_text())
-    assert sorted((r["item"], r["reason"], r["kept"]) for r in rows) == sorted(
-        [(k, "task_without_doer", False) for k in ("t1", "l2", "v1")])
+    assert [(r["item"], r["reason"], r["kept"]) for r in rows] == [("t1", "task_without_doer", True)]
     previous = {i["id"] for i in json.loads((folder / "PREVIOUS.json").read_text())["items"]}
-    assert previous == {"o1", "o2", "t2", "l1"}
-    assert sorted(e["reason"] for e in events(err, "HARNESS_ITEM_REMARK")) == ["task_without_doer"] * 3
+    assert previous == {"o1", "o2", "t1", "t2", "l1", "l2", "v1"}
+    assert [(e["reason"], e["kept"]) for e in events(err, "HARNESS_ITEM_REMARK")] == [("task_without_doer", "1")]
     checked = events(err, "HARNESS_PASS_CHECKED")[0]
-    assert checked["dropped"] == "3"
+    assert checked["dropped"] == "0"
     row = events(err, "TASKS_CHECKED")
-    assert len(row) == 1 and (row[0]["tasks"], row[0]["task_without_doer"], row[0]["dependents_dropped"]) == ("2", "1", "2")
-    assert events(err, "NOTE_RUN_FINISHED")[0]["tasks_dropped"] == "1"
+    assert len(row) == 1 and (row[0]["tasks"], row[0]["task_without_doer"], row[0]["dependents_dropped"], row[0]["doer_not_named"]) == ("2", "0", "0", "1")
+    assert events(err, "NOTE_RUN_FINISHED")[0]["tasks_dropped"] == "0"
     draft = json.loads(Store.open(data, write=False).one("SELECT draft_json FROM draft_drafts ORDER BY rowid DESC LIMIT 1")["draft_json"])
     by_id = {i["id"]: i for i in draft["items"]}
-    assert [by_id[k].get("dropped") for k in ("t1", "l2", "v1", "t2", "l1")] == ["task_without_doer"] * 3 + [None, None]
+    assert not any(i.get("dropped") for i in by_id.values()) and by_id["t1"]["doer_not_named"] is True
     assert not (set(by_id) - {"o1", "o2", "t1", "t2", "l1", "l2", "v1"})
 
 
@@ -644,7 +658,7 @@ def test_a_review_that_writes_the_task_again_with_a_doer_keeps_it(stand, capsys)
     code, out, err = process(lake, data, capsys, tmp, {1: first, 2: second, 3: items(changed=False)})
     assert code == 0 and decided(err)["published"] == "2"
     assert [e["reason"] for e in events(err, "HARNESS_ITEM_REMARK")] == ["task_without_doer"]
-    assert events(err, "TASKS_CHECKED")[0]["task_without_doer"] == "0"
+    assert (events(err, "TASKS_CHECKED")[0]["task_without_doer"], events(err, "TASKS_CHECKED")[0]["doer_not_named"]) == ("0", "0")
 
 
 def decided(err):
@@ -713,7 +727,7 @@ def test_a_draft_second_pass_after_a_failed_first_pass_does_not_skip_the_first_r
     assert decided(err)["passes"] == "3" and decided(err)["reason"] == "unchanged"
 
 
-def test_an_item_with_an_unfound_quote_has_one_remarks_row_even_when_the_task_check_would_drop_it_too(stand, capsys, tmp_path):
+def test_an_item_with_an_unfound_quote_has_one_remarks_row_beside_the_row_of_the_task_check(stand, capsys, tmp_path):
     lake, data, tmp = stand
     ledger = "The Client shall give the Supplier read-only access to the ledger by 1 March 2027."
     first = items(obj("o1", "organization", "Kestrel Shelving Ltd", QUOTE), obj("t1", "task", "give read-only access to the ledger", ledger),
@@ -724,7 +738,7 @@ def test_an_item_with_an_unfound_quote_has_one_remarks_row_even_when_the_task_ch
     assert sorted((r["item"], r["reason"]) for r in rows) == [("l1", "quote_not_found"), ("t1", "task_without_doer")]
 
 
-def test_the_harness_check_drops_a_task_whose_only_link_is_to_a_product(stand, capsys, tmp_path):
+def test_the_harness_check_drops_only_a_tasks_link_to_a_product(stand, capsys, tmp_path):
     lake, data, tmp = stand
     quick = "The Supplier should answer within 15 days of receiving it."
     first = items(obj("o2", "product", "Brightwater Suite", Q2), obj("t2", "task", "answer in time", quick), link("l1", "assigned_to", "t2", "o2", quick))
@@ -732,12 +746,12 @@ def test_the_harness_check_drops_a_task_whose_only_link_is_to_a_product(stand, c
     code, out, err = process(lake, data, capsys, tmp, {1: first, 2: items(changed=False)}, "--bundle-dir", str(bundles))
     assert code == 0
     rows = json.loads((next(bundles.iterdir()) / "extract" / "2" / "REMARKS.json").read_text())
-    assert sorted((r["item"], r["reason"]) for r in rows) == [("l1", "task_without_doer"), ("t2", "task_without_doer")]
+    assert sorted((r["item"], r["reason"], r["kept"]) for r in rows) == [("l1", "task_without_doer", False), ("t2", "task_without_doer", True)]
 
 
-def test_the_direct_route_drops_a_task_whose_only_link_is_to_a_product(direct, capsys):
+def test_the_direct_route_drops_only_a_tasks_link_to_a_product(direct, capsys):
     quote = "The Supplier should answer within 15 days of receiving it."
     code, out, err = run_direct(direct, capsys, [obj("o9", "product", "Brightwater Suite", "By Wen Okafor"), obj("t2", "task", "answer in time", quote)],
                                 [link("l1", "assigned_to", "t2", "o9", quote)])
     row = events(err, "TASKS_CHECKED")[0]
-    assert (row["task_without_doer"], row["dependents_dropped"]) == ("1", "1")
+    assert (row["task_without_doer"], row["dependents_dropped"], row["doer_not_named"]) == ("0", "1", "1")

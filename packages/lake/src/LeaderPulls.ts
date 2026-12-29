@@ -1,6 +1,6 @@
 // Pulls from the leader of a Lake's store, as a session makes them, and what the patched LiveStore
 // says about them (patches/@livestore__common@0.5.0.patch, `makePullQueueSet`: the leader keeps a
-// window of the newest payloads and reads older ones from its eventlog). Exported for tests only,
+// window of the newest payloads and serves an older cursor from its eventlog). Exported for tests only,
 // like testing.ts: PullWindow.test.ts and PullWindowRebase.test.ts use it.
 import { assert, vi } from "@effect/vitest"
 import { makeAdapter } from "@livestore/adapter-node"
@@ -79,9 +79,9 @@ export const sayingOfPulls = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   }))
 
 export const fromEventlogLine = (line: string) => {
-  const match = /^\[@livestore\/common\] PULL_FROM_EVENTLOG cursor=(\S+) floor=(\S+) events=(\d+)$/.exec(line)
+  const match = /^\[@livestore\/common\] PULL_FROM_EVENTLOG cursor=(\S+) floor=(\S+) events=(\d+) replaced=(\d+)$/.exec(line)
   assert.isNotNull(match, `a PULL_FROM_EVENTLOG line: ${line}`)
-  return { cursor: match![1]!, floor: match![2]!, events: Number(match![3]) }
+  return { cursor: match![1]!, floor: match![2]!, events: Number(match![3]), replaced: Number(match![4]) }
 }
 
 export const refusedLine = (line: string) => {
@@ -129,24 +129,23 @@ export const mergeAll = (cursor: Seq, payloads: ReadonlyArray<typeof SyncState.P
   })
 
 // Pulls with `cursor` and checks AC-2 of SPEC-119: the pull gets exactly the eventlog's rows after
-// `max(cursor, initialHead)`, each once and in order, then the 10 events written while it is open, each once,
+// `cursor`, each once and in order, then the 10 events written while it is open, each once,
 // and a session's merge takes them all. Returns the lines the patch wrote.
-export const checkPull = (cursor: Seq, initialHead: Seq, expected: (lower: Seq) => ReadonlyArray<Seq>) =>
+export const checkPull = (cursor: Seq, expected: (lower: Seq) => ReadonlyArray<Seq>) =>
   sayingOfPulls(Effect.gen(function*() {
-    const lower = later(cursor, initialHead)
     const head = yield* leaderHead
     const pull = yield* startPull(cursor)
     yield* receivedUp(pull, cursor, head)
     assert.deepStrictEqual(
       pull.received().map((event) => show(event.seqNum)),
-      later(cursor, head) === cursor ? [] : expected(lower).filter((seq) => !isAfter(seq, head)).map(show),
+      later(cursor, head) === cursor ? [] : expected(cursor).filter((seq) => !isAfter(seq, head)).map(show),
       `what a pull with ${show(cursor)} gets before the live events`
     )
     yield* writeEvents(10)
     yield* receivedUp(pull, cursor, yield* leaderHead)
     assert.deepStrictEqual(
       pull.received().map((event) => show(event.seqNum)),
-      expected(lower).map(show),
+      expected(cursor).map(show),
       `what a pull with ${show(cursor)} gets`
     )
     yield* mergeAll(cursor, pull.payloads)

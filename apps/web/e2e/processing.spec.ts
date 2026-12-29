@@ -21,6 +21,8 @@ const labels = [
   "Ready",
   "Not enriched",
   "Partly read",
+  "Reread failed",
+  "New description failed",
   "Key refused",
   "Not read",
   "Not supported",

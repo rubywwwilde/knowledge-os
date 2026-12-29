@@ -23,10 +23,11 @@ const Parameters = Schema.Struct({
   })
 })
 
-export const description = "Start one description of the file's current version from its stored base, with no new conversion. " +
+export const description = "Start one description of the file's current version from its stored base. " +
+  "If section data is missing, the pipeline may first reread the original DOCX, PDF or CSV locally. " +
   "It may spend up to USD 0.50, counted against the workspace's daily limit for agents. " +
   "It is off unless the workspace's models file turns it on; an instance's owner does that. " +
-  "It is accepted only when processing shows enrichAgain: true for that version (a failed or capped description). " +
+  "It is accepted only when processing shows enrichAgain: true for that version. Current model and egress settings still apply. " +
   "The answer says the new epoch (null while the service has the request queued) and whether the service acknowledged it; " +
   "read the outcome with processing. A refusal says why and starts nothing."
 

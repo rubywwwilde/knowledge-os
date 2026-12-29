@@ -17,7 +17,7 @@ from kos_graph import retype
 from kos_graph.extraction import matching, mergeguard, quotes, scriptguard
 from kos_graph.extraction.draft import ikey
 from kos_graph.extraction.matching import Decision, OwnerGuard
-from kos_graph.extraction.normalize import alias_in_note, keys_of, normalise
+from kos_graph.extraction.normalize import alias_in_note, beside, keys_of, normalise
 from kos_graph.inbox.memindex import MAX_PAIRS, MemIndex
 
 
@@ -199,7 +199,7 @@ def decide(items: list, mem: MemIndex, *, labels: dict | None = None, shown: fro
         fresh.append(item)
         _count(out, decision.decision)
     taken: dict = {}
-    folded = unicodedata.normalize("NFC", text).casefold() if text is not None else None
+    folded = unicodedata.normalize("NFC", beside(text)).casefold() if text is not None else None
     for item in fresh:
         ident, d = ikey(item), out.decisions[ikey(item)]
         if d.decision in ("new", "unsure"):

@@ -403,3 +403,10 @@ due; otherwise it is taken as an answer and the recheck stays as it was.
 
 **Must not change.** The cadences of non-terminal versions, labels, tooltips, `noteSource.ts`, the routes and their
 answers, the server.
+
+## Amendment of 2026-12-28: a file read again whose reading or description failed
+
+- The closed list of labels gains **"Reread failed"** and **"New description failed"** (tone `warn`), after "Key refused" and
+  before "Partly read". "Reread failed": the reading failed and the earlier text is kept. "New description failed": the file
+  was read, its new description failed, and the earlier text and description are kept. The answer of `POST /processing`
+  carries `rereadFailed` or `newDescriptionFailed` with the reason code, on `ready` and `ready_base`.

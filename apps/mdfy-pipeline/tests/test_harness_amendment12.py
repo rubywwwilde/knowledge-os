@@ -445,7 +445,7 @@ def start_door(monkeypatch, tmp_path, caplog, *, layer=None, profile=None, days=
     caplog.set_level("INFO")
     instance = tmp_path / "instance"
     instance.mkdir(exist_ok=True)
-    roles = ModelRoles(effective=SimpleNamespace(layer=layer, file_mode=False)) if layer else ModelRoles()
+    roles = ModelRoles(effective=SimpleNamespace(layer=layer, file_mode=False, path=None, used_providers=dict)) if layer else ModelRoles()
     if layer:
         monkeypatch.setattr(model_config, "log_loaded", lambda *a, **k: None)
         monkeypatch.setattr(model_config, "log_jobs", lambda *a, **k: None)

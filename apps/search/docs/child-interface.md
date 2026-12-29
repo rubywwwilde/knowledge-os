@@ -99,7 +99,13 @@ Body `{ "note_content_id", "epoch": int, "markdown": string }`. The child checks
 
 ### `PUT /v1/holders`
 
-Body `{ "contents": [{ "content_id", "file_ids": [fileId, …], "in_trash"?: bool }] }`, 1–1,000 contents. For each content the child replaces its `holders` rows with `file_ids` (an empty list: no holder now) and adds them to `note_files`. `in_trash: true` says every file that holds the content now is in the app's trash (SPEC-094): the child keeps the mark per content in a table `in_trash` of its index, and leaves the content out of every search, under both values of `versions` and with any filter. An absent field means false and clears the mark, so a restore is a send without it. The notes stay in the index: nothing is removed, and a restore needs no new embedding. The server sends the field only when it is true, sends a content again when its file list or its mark changed, and sends every mark in a full send. A key other than these three is `400`, and so is an `in_trash` that is not a boolean. An index made before the mark opens without a rebuild: the table is created empty and the next full send fills it. A content not indexed yet keeps its holders and its mark for when its note arrives. Answer `{ "updated": int }`.
+Body `{ "contents": [{ "content_id", "file_ids": [fileId, …], "in_trash"?: bool, "history_file_ids"?: [fileId, …] }] }`, 1–1,000 contents. Each file ID is a string of 1–200 characters. Unknown keys or malformed fields return `400`. The child commits one batch together and answers `{ "updated": int }`.
+
+The child replaces each content's current `holders` with `file_ids` and adds the IDs to `note_files`. An empty list clears current holders. Optional `history_file_ids` adds associations only to `note_files`, idempotently. During full reconciliation the server reads the workspace's distinct file-version pairs and sends them for every corresponding pipeline note, including unchanged ones. A failed history read or unacknowledged batch leaves reconciliation incomplete and the server retries.
+
+The live Lake determines current holders and trash (SPEC-094). The server sends `in_trash: true` when every file holding the content now is in the trash. The child excludes marked content from every search under both values of `versions` and with any filter. An omitted field clears the mark. The server sends changes to file lists and marks as well as every mark during full reconciliation. The notes stay indexed and restoring a file needs no new embedding.
+
+Holders, file associations and marks may precede a note. They survive a same-publisher index or cut upgrade. The child rebuilds derived tables and version markers in one SQLite transaction (SPEC-348). A publisher change clears those associations in the same transaction. An index predating the trash table gains it empty on open and the next full send fills it.
 
 ### `POST /v1/search`
 

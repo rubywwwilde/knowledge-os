@@ -10,6 +10,7 @@ import { Dialog } from "@kobalte/core/dialog"
 import { ArrowUp, Folder, Plus, X } from "lucide-solid"
 import { createSignal, For, type JSX, onMount, Show } from "solid-js"
 import { type Browsed, browseFolders, folderName, watchFolder } from "./folders.ts"
+import { typedMark } from "./screen/typed.ts"
 import { Button } from "./ui/button.tsx"
 import { inputClass } from "./ui/input.ts"
 
@@ -119,6 +120,7 @@ function FolderChooser(props: { readonly close: () => void }): JSX.Element {
           aria-label="Path of the folder"
           spellcheck={false}
           autocomplete="off"
+          data-typed={typedMark(typed(), shown()?.path)}
           value={typed()}
           onInput={(event) => {
             asked += 1

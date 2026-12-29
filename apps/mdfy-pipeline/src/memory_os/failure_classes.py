@@ -26,7 +26,7 @@ OWNER = frozenset({
     "environment_sync_failed", "invalid_model_config", "model_config_check_failed", "migration_failed",
     "unsupported_schema", "instance_in_use", "overlapping_storage", "profile_missing", "pilot_cap_unset",
     "docker_missing", "context_not_local", "image_missing", "image_mismatch",
-    "model_refused", "model_key_refused", "cloud_forbidden", "key_not_referenced", "model_allowance", "harness_provider_refused", "harness_provider_allowance", "provider_refused", "allowance_exhausted", "key_missing", "key_by_variable", "job_without_egress", "off", "scheduled_local_required", "harness_material_refused", "harness_route_refused", "harness_image_missing", "worker_binding",
+    "model_refused", "model_key_refused", "cloud_forbidden", "key_not_referenced", "model_allowance", "harness_provider_refused", "harness_provider_allowance", "provider_refused", "allowance_exhausted", "key_missing", "key_file_unsafe", "key_by_variable", "job_without_egress", "off", "scheduled_local_required", "harness_material_refused", "harness_route_refused", "harness_image_missing", "worker_binding",
 })
 PERMANENT = frozenset({
     "attempts_exhausted", "unsupported_format", "unsupported", "unsupported_source", "empty_source", "no_eligible_text",

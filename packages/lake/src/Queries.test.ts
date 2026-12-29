@@ -131,6 +131,79 @@ describe("Queries", () => {
       assert.deepStrictEqual([...all].sort(byId), found.sort(byId))
     })))
 
+  // Files with one content stay files of their own, and each can name the others (docs/model.md, "File").
+  const content = (digit: string) => `sha256:${digit.repeat(64)}`
+  const version = (digit: string, size = 12): Files.VersionInput => ({ contentId: content(digit), size, modifiedAt: "2026-11-08T14:03:12Z" })
+
+  it.live("the files with one content are found across an upload and two folders, and follow a change, a return, a move and the trash", () =>
+    inMemory(Effect.gen(function*() {
+      const archive = yield* Folders.record({ name: "Archive" })
+      const notes = yield* Folders.record({ name: "Notes" })
+      const uploaded = yield* Files.record({ name: "contract.pdf", version: version("a") })
+      const archived = yield* Files.record({ placement: { folderId: archive.id, path: "copy.pdf" }, version: version("a") })
+      const noted = yield* Files.record({ placement: { folderId: notes.id, path: "copy.pdf" }, version: version("a") })
+      yield* Files.record({ placement: { folderId: notes.id, path: "alone.md" }, version: version("c") })
+      const inOrder = (...states: ReadonlyArray<readonly [string, Queries.ContentHolder["state"]]>) => states.map(([id, state]) => ({ id, state }))
+      const here = [uploaded.id, archived.id, noted.id].sort()
+      assert.deepStrictEqual(yield* run(Queries.filesWithContent, content("a")), inOrder(...here.map((id) => [id, "here"] as const)))
+      assert.deepStrictEqual(yield* run(Queries.repeatedContents), { [content("a")]: { here: 3, gone: 0, inTrash: 0 } })
+      // A content one file has, and one no file has.
+      assert.deepStrictEqual(yield* run(Queries.filesWithContent, content("c")), inOrder([(yield* run(Queries.filesIn, notes.id))
+        .find((file) => file.path === "alone.md")!.id, "here"]))
+      assert.deepStrictEqual(yield* run(Queries.filesWithContent, content("d")), [])
+
+      // Changed: the mark goes from both sides. Changed back: it comes back.
+      yield* Objects.trash({ id: noted.id })
+      yield* Files.newVersion({ id: archived.id, version: version("b") })
+      assert.deepStrictEqual(yield* run(Queries.filesWithContent, content("a")), inOrder([uploaded.id, "here"], [noted.id, "inTrash"]))
+      yield* Objects.trash({ id: uploaded.id })
+      assert.deepStrictEqual(yield* run(Queries.repeatedContents), { [content("a")]: { here: 0, gone: 0, inTrash: 2 } })
+      yield* Objects.restore({ id: uploaded.id })
+      yield* Objects.restore({ id: noted.id })
+      yield* Files.newVersion({ id: archived.id, version: version("a") })
+      assert.deepStrictEqual(yield* run(Queries.repeatedContents), { [content("a")]: { here: 3, gone: 0, inTrash: 0 } })
+
+      // Here first, then gone, then in the trash, whatever the IDs are: a file made first has the smallest.
+      yield* Files.markGone({ id: archived.id })
+      yield* Objects.trash({ id: uploaded.id })
+      assert.deepStrictEqual(yield* run(Queries.filesWithContent, content("a")), inOrder([noted.id, "here"], [archived.id, "gone"], [uploaded.id, "inTrash"]))
+      assert.deepStrictEqual(yield* run(Queries.repeatedContents), { [content("a")]: { here: 1, gone: 1, inTrash: 1 } })
+      // Gone and in the trash is in the trash.
+      yield* Objects.trash({ id: archived.id })
+      assert.deepStrictEqual(yield* run(Queries.repeatedContents), { [content("a")]: { here: 1, gone: 0, inTrash: 2 } })
+    })))
+
+  it.live("empty files are no copies of each other, and 300 copies are one content", () =>
+    inMemory(Effect.gen(function*() {
+      const folder = yield* Folders.record({ name: "Archive" })
+      yield* Files.record({ placement: { folderId: folder.id, path: "a.md" }, version: version("e", 0) })
+      yield* Files.record({ placement: { folderId: folder.id, path: "b.md" }, version: version("e", 0) })
+      assert.deepStrictEqual(yield* run(Queries.filesWithContent, content("e")), [])
+      assert.deepStrictEqual(yield* run(Queries.repeatedContents), {})
+      for (let i = 0; i < 300; i++) {
+        yield* Files.record({ placement: { folderId: folder.id, path: `copies/${i}.md` }, version: version("a") })
+      }
+      assert.deepStrictEqual(yield* run(Queries.repeatedContents), { [content("a")]: { here: 300, gone: 0, inTrash: 0 } })
+      const holders = yield* run(Queries.filesWithContent, content("a"))
+      assert.strictEqual(holders.length, 300)
+      assert.deepStrictEqual(holders.map((holder) => holder.id), holders.map((holder) => holder.id).sort())
+    })))
+
+  it.live("firstOwnObjects gives nothing in a new Lake, and at most three objects, the trash included", () =>
+    inMemory(Effect.gen(function*() {
+      // Everything a device creates by itself, the built-in links included, isn't the person's.
+      assert.deepStrictEqual(yield* run(Queries.firstOwnObjects), [])
+      const type = yield* Types.create({ name: "a type" })
+      const first = yield* Objects.create({ name: "first", typeId: type.id })
+      yield* Objects.trash({ id: first.id })
+      const found = yield* run(Queries.firstOwnObjects)
+      assert.deepStrictEqual(found.map((object) => [object.id, object.name, object.trashed]), [[type.id, "a type", false], [first.id, "first", true]])
+      assert.deepStrictEqual(found[1]?.typeIds, [type.id])
+      yield* Folders.record({ name: "Archive" })
+      yield* Objects.create({ name: "fourth" })
+      assert.deepStrictEqual((yield* run(Queries.firstOwnObjects)).map((object) => object.name), ["a type", "first", "Archive"])
+    })))
+
   // A folder of some tens of thousands of files makes that many objects of `#file`. SQLite takes
   // at most 32,766 values in one statement (Read.ts, `inParts`). The objects arrive as another
   // device's events, a thousand to a commit, since an operation for each would take minutes.

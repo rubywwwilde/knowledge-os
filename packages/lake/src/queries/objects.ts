@@ -11,6 +11,10 @@ export const individual = query("individual", (read, id: string): LakeObject | u
   return found !== undefined && !found.trashed && read.isIndividual(found) ? found : undefined
 })
 
+// The first objects that aren't built in, in creation order, those in the trash included, and at most three: whether
+// somebody, or the graph's setup with its own type and object, has put anything into this Lake.
+export const firstOwnObjects = query("firstOwnObjects", (read): ReadonlyArray<LakeObject> => read.firstOwnObjects())
+
 // The fields its types record, each with its values, then its extra fields (docs/model.md,
 // "Field" and "Extra field").
 export const valuesOf = query("valuesOf", (read, id: string): ObjectValues | undefined => {

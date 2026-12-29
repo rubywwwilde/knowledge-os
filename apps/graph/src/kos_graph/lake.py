@@ -20,6 +20,9 @@ from kos_graph.errors import (LakeAddressRefused, LakeError, LakeProtocolError, 
 
 PROTOCOL = "2025-06-18"
 DEADLINE = 30.0
+# How long after the client has given a create up the server is still allowed to carry it out: a chosen allowance. The server sets no limit of
+# its own here; its 15 s (apps/server/src/SyncHistory.ts) are for a write with `expectedHistoryHead`, which the graph's commands never send.
+LATE_WRITE = 15.0
 READ_TOOLS = ("get_object", "list_objects", "list_types", "get_properties", "processing", "read_note", "inbox_list")
 _GUARD_TOKEN = object()
 
@@ -60,8 +63,9 @@ class HttpTransport:
             raise _failed(LakeProtocolError(f"http {error.code}", tool=tool)) from None
         except (urllib.error.URLError, OSError) as error:
             reason = getattr(error, "reason", None)
-            deadline = isinstance(reason, (socket.timeout, TimeoutError))
-            raise _failed(LakeUnreachable(deadline=deadline, tool=tool)) from None
+            failure = LakeUnreachable(deadline=isinstance(reason, (socket.timeout, TimeoutError)), tool=tool)
+            failure.unsent = isinstance(reason, ConnectionRefusedError)        # no connection, so the request never left
+            raise _failed(failure) from None
         if not raw.strip():
             return None
         if "event-stream" in kind:
@@ -126,6 +130,12 @@ def _failed(error: LakeError) -> LakeError:
               error_class=type(error).__name__)
     error.logged = True
     return error
+
+
+def changed_nothing(error: LakeError) -> bool:
+    """Whether a failed write certainly changed nothing: the app refused it ("A refused call changes nothing"), or there was no connection
+    to send it on. A timeout, a dropped connection, a server fault, an HTTP error and an answer that cannot be read prove nothing."""
+    return isinstance(error, LakeRefused) or getattr(error, "unsent", False)
 
 
 def _ms(started: float) -> int:

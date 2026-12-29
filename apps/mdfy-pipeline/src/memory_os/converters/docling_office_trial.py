@@ -12,6 +12,7 @@ import math
 import posixpath
 import re
 import struct
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 from urllib.parse import urlsplit
@@ -109,6 +110,8 @@ class Admission:
     scaled: list = field(default_factory=list)
     # What `_read_tables_once` left out of a PDF's items, in counts: `pages`, `lines`, `pictures` and `kept`.
     read_once: dict = field(default_factory=dict)
+    # The places of the left-out pictures, `{page, bbox}`: an earlier note may have a page model's text of one (`page_outcomes.not_accounted`).
+    in_tables: list = field(default_factory=list)
     # The pages of a PDF on which the OCR read some text.
     recognised: frozenset = frozenset()
     # The scanned pages whose text the OCR reads only the other way up.
@@ -1451,30 +1454,43 @@ def _annotation_boxes(page):
 
 
 def _painted_beside_text(page, regions):
-    """Yield each region of a page where an image, an annotation, or a painted shape that no text of the region vouches
-    for, stands.
+    """Yield each region of a page where something stands that is not surely in the words of its table: an image, an
+    annotation, a drawn mark (`page_objects`), a character that the file does not name, letters that it names wrongly, or a
+    painted shape that no text of the region vouches for.
 
     A shape is more than 3 pt both wide and high; a thinner one is a rule or a border. The text vouches for a shape that
-    holds one of its characters, and for a shape in the same row as such a one (an empty shaded cell)."""
+    holds one of its characters, and for a shape in the same row as such a one (an empty shaded cell). It vouches for no
+    drawn mark: a signature, a stamp or handwriting over a table has characters of the table inside its box."""
     from pypdfium2 import raw
     from .pdf_geometry import InspectionLimit, area, overlap, page_objects
     from .pdf_text import MAX_VISIBILITY_CHECKS
 
-    objects = page_objects(page)
+    objects = page_objects(page, drawn=True)
     shapes = [box for box in objects.shapes if min(box[2] - box[0], box[3] - box[1]) > 3]
-    characters = []
+    marks = [box for _, box in objects.images] + objects.drawn + _annotation_boxes(page)
+    characters, letters = [], []
     left, right, bottom, top = (c_double() for _ in range(4))
     with closing(page.get_textpage()) as text:
         for index in range(text.count_chars()):
             unit = raw.FPDFText_GetUnicode(text, index)
             if unit and not chr(unit).isspace() and raw.FPDFText_GetCharBox(text, index, left, right, bottom, top):
-                characters.append((left.value, bottom.value, right.value, top.value))
-    marks = [box for _, box in objects.images] + _annotation_boxes(page)
+                # A character without a name, or of private use: it is seen, and nobody can say that the table has it.
+                named = not raw.FPDFText_HasUnicodeMapError(text, index) and unicodedata.category(chr(unit)) != "Co"
+                box = (left.value, bottom.value, right.value, top.value)
+                (characters if named else marks).append(box)
+                if named and chr(unit).isalpha():
+                    letters.append((box, "\xc0" <= chr(unit) <= "\xff"))
     # A row of a table runs along the file's other axis on a page turned by 90 or 270 degrees.
     low, high = (0, 2) if page.get_rotation() in (90, 270) else (1, 3)
     checks = 0
     for region in regions:
         if any(area(overlap(region, box)) > 0 for box in marks):
+            yield region
+            continue
+        # Old files name Cyrillic letters by the accented Latin ones of the same bytes: the page is seen right, and its text is
+        # copied as "Ïðèâåò". No language writes more than half of its letters so: this table has not the words that are seen.
+        accented = [is_accented for box, is_accented in letters if _centre_in(box, region)]
+        if 2 * sum(accented) > len(accented):
             yield region
             continue
         inside = [box for box in characters if _centre_in(box, region)]
@@ -1496,9 +1512,10 @@ def _painted_beside_text(page, regions):
             yield region
 
 
-def _read_tables_once(items, admission):
+def _read_tables_once(items, admission, short=()):
     """The layout model can give one place of a page as a table and as a picture. Such a table's text is written once,
-    and a picture that is only that table is left out. Returns the items left and `{left-out id: table id}`."""
+    and a picture that is only that table is left out. Returns the items left and `{left-out id: table id}`. `short` names
+    the pages where a table lacks words that the reply has nowhere: there no picture is left out."""
     import pypdfium2
     from .pdf_geometry import InspectionLimit, contains
     from .pdf_text import _pdfium_lock
@@ -1557,7 +1574,7 @@ def _read_tables_once(items, admission):
             kept += 1
             if all(any(stands(item, table) for table in table_boxes) for item in texts[number] if reaches(item, box)):
                 candidates[picture["id"]] = (_own_box(page, box), owner)
-        if not candidates:
+        if not candidates or number in short:
             continue
         try:
             with (
@@ -1581,6 +1598,9 @@ def _read_tables_once(items, admission):
         pictures=lost_pictures,
         kept=kept,
     )
+    admission.in_tables = [
+        dict(page=item["location"]["page"], bbox=dict(item["location"]["bbox"])) for item in left_out if item["kind"] == "picture"
+    ]
     items = [item for item in items if item["id"] not in gone]
     by_id = {item["id"]: item for item in items}
     for item in items:
@@ -1642,7 +1662,9 @@ def reconcile(admission, kind, source, reply):
         ):
             hold("pdf_region_ownership")
         loc.update(page_width=page["width"], page_height=page["height"])
-    items, aliases = _read_tables_once(items, admission)
+    words = reply["metrics"].get("table_text")      # its form is checked after this (SPEC-121 part 1.8)
+    short = [entry.get("page") for entry in words if isinstance(entry, dict) and entry.get("dropped")] if isinstance(words, list) else ()
+    items, aliases = _read_tables_once(items, admission, short)
     left_out = _left_out(reply)
     for item in items:
         if item["kind"] == "picture":
@@ -2000,10 +2022,10 @@ def _clamp(value, high):
 
 
 def to_original_points(admission, records, metrics):
-    """SPEC-117 part 2: the boxes of the records, the slots and the worker's metrics, in the copy's points, become the
-    original's for each scaled page: every coordinate times the ratio of the original's size to the copy's on its own
-    axis, clamped to the original page, and every `page_width` and `page_height` the original's. A box object is mapped
-    once, whoever shares it (a picture item and its slot do). Page numbers do not change."""
+    """SPEC-117 part 2: the boxes of the records, the slots, the pictures left out for a table and the worker's metrics, in
+    the copy's points, become the original's for each scaled page: every coordinate times the ratio of the original's size
+    to the copy's on its own axis, clamped to the original page, and every `page_width` and `page_height` the original's. A
+    box object is mapped once, whoever shares it (a picture item and its slot do). Page numbers do not change."""
     ratios = {
         entry["page"]: (entry["width"] / entry["copy_width"], entry["height"] / entry["copy_height"],
                         entry["width"], entry["height"])
@@ -2044,7 +2066,7 @@ def to_original_points(admission, records, metrics):
 
     for record in records:
         place(record["location"])
-    for slot in admission.pictures:
+    for slot in (*admission.pictures, *getattr(admission, "in_tables", ())):
         box(slot.get("bbox"), slot.get("page"))
     for key in ("ocr_regions", "losses"):
         for entry in metrics.get(key, ()):

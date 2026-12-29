@@ -22,6 +22,7 @@ describe("the words of a state", () => {
     assert.strictEqual(row("not_described").title, "Enrichment is not set up on this server, so it isn't enriched.")
     assert.include(row("model_refused").title, "Enrichment failed (the model refused)")
     assert.include(row("model_key_refused").title, "Enrichment failed (the model provider did not accept the key)")
+    assert.include(row("key_missing").title, "the model's key is not there or cannot be used now; Models says which")
     assert.include(row("model_allowance").title, "the subscription's allowance for this period is used up; it resets later")
     assert.include(row("speech_text_not_authorized").title, "the recording isn't approved for enrichment")
   })
@@ -161,7 +162,11 @@ describe("what was not read, and a refused key", () => {
     const sentences: ReadonlyArray<readonly [string, string]> = [
       ["frame_limit", "the file has more than 16 pages"],
       ["frame_bytes_limit", "the file's pages are too large to read together"],
-      ["frame_time_limit", "the time for reading the file ran out"]
+      ["frame_time_limit", "the time for reading the file ran out"],
+      // A page model's key that was not there, or not safe, when the file was read is a loss too, not the owner's choice.
+      ["key_missing", "the page model's key was not there or could not be used"],
+      ["key_file_unsafe", "the file with the page model's key was not an ordinary file of your own that only you can read, so it was not used"],
+      ["model_key_refused", "the provider did not accept the page model's key"]
     ]
     for (const [reason, words] of sentences) {
       const got = row("ready", undefined, [{ job: "read_pages", reason, units: 4 }])
@@ -318,6 +323,31 @@ describe("what was not read, and a refused key", () => {
   })
 })
 
+describe("a file whose last reading failed and whose note stands", () => {
+  const row = (extra: object) => describeProcessing({ ...base, state: "ready", final: true, note: true, ...extra })
+  const words = "The last reading of the file failed (the converter took too long). The text from before it is kept. Retry now in Operations tries again."
+  it("says so in the label, the tooltip and the note's line, before what the note lacks", () => {
+    const got = row({ rereadFailed: "docling_timeout" })
+    assert.deepStrictEqual([got.label, got.title, got.notRead, got.tone], ["Reread failed", `Converted and enriched. ${words}`, words, "warn"])
+    const partly = row({ rereadFailed: "docling_timeout", notRead: [{ job: "read_pages", reason: "model_refused", units: 1 }] })
+    assert.strictEqual(partly.label, "Reread failed")
+    assert.strictEqual(partly.notRead, `${words} 1 picture or page was not read (the model refused).`)
+    assert.strictEqual(row({}).label, "Ready")
+  })
+  it("says of a new description that failed that it did, and not that the reading had", () => {
+    const got = row({ newDescriptionFailed: "docling_timeout" })
+    const said = "The file was read again, and its new description failed (the converter took too long). The text and the description from before are kept. Retry now in Operations tries again."
+    assert.deepStrictEqual([got.label, got.title, got.notRead, got.tone], ["New description failed", `Converted and enriched. ${said}`, said, "warn"])
+  })
+  it("says of a renewal that brought no full note that the note from before is kept", () => {
+    const got = row({ renewalFailed: "model_answer_invalid" })
+    const said = "The last renewal of the file brought no full note (the model's answer was unusable). The note from before is kept. Renew these files in Operations tries again."
+    assert.deepStrictEqual([got.label, got.title, got.notRead, got.tone], ["Not renewed", `Converted and enriched. ${said}`, said, "warn"])
+    assert.include(row({ renewalFailed: "text_incomplete" }).title, "(some of the text would be missing)")
+    assert.include(row({ renewalFailed: "model_unavailable" }).title, "(the model was busy or failing)")
+  })
+})
+
 describe("pictures that will be read later (SPEC-327 B2.6)", () => {
   const lost = [{ job: "read_pages", reason: "model_unreachable", units: 5 }]
   const row = (extra: object) => describeProcessing({ ...base, state: "ready", final: true, note: true, notRead: lost, ...extra })
@@ -353,9 +383,27 @@ describe("the answer's notRead", () => {
 })
 
 describe("Enrich again words (SPEC-114)", () => {
+  it("explains a past skip without claiming that the model is still absent", () => {
+    const shown = describeProcessing({ ...base, state: "ready_base", final: true, note: true, why: "model_not_configured", enrichAgain: true })
+    assert.strictEqual(shown.label, "Not enriched")
+    assert.include(shown.title, "Enrichment was skipped when this file was processed.")
+    assert.include(shown.title, "Enrich again")
+  })
+
+  it("explains the missing sections and offers a local reread only when eligible", () => {
+    const missing = { ...base, state: "ready_base", final: true, note: true, why: "section_map_unavailable" } as const
+    const title = describeProcessing({ ...missing, enrichAgain: true }).title
+    assert.include(title, "If the saved note is eligible")
+    assert.include(title, "may reread the original locally")
+    assert.include(title, "check the cause in Operations before retrying")
+    assert.notInclude(describeProcessing(missing).title, "Enrich again")
+    assert.notInclude(describeProcessing(missing).title, "section_map_unavailable")
+  })
+
   it("has a tooltip that says what a repeat costs and that it may end the same way", () => {
     const title = enrichAgainTitle({ state: "ready_base", why: "model_timeout" })
-    assert.include(title, "from its stored base, with no new conversion")
+    assert.include(title, "reread the original DOCX, PDF or CSV locally")
+    assert.notInclude(title, "no new conversion")
     assert.include(title, "up to USD 0.50")
     assert.include(title, "end the same way")
     assert.notInclude(title, "partial description")

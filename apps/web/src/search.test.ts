@@ -41,6 +41,8 @@ import {
   missingRemovedWords,
   showsMissingRemoved,
   removedWords,
+  documentsOf,
+  sameContentWords,
   sourcesWords,
   recallWritten,
   rememberWritten,
@@ -461,6 +463,9 @@ describe("the written answer", () => {
     assert.include(stateWordsOf(written("not_found"))!, "do not answer")
     assert.strictEqual(stateWordsOf(written("rejected"))!, "No statement of the answer could be shown.")
     assert.include(stateWordsOf(written("refused", { reason: "daily_cap_reached" }))!, "limit")
+    assert.include(stateWordsOf(written("refused", { reason: "update_in_progress" }))!, "being updated")
+    assert.isTrue(retryable(written("refused", { reason: "update_in_progress" })))
+    assert.isFalse(retryable(written("refused", { reason: "daily_cap_reached" })))
     assert.isTrue(retryable(written("timed_out")))
     assert.isFalse(retryable(written("answered")))
     for (const state of ["no_passages", "search_not_ready", "not_configured"]) assert.isFalse(showsBlock(written(state)))
@@ -650,10 +655,22 @@ describe("the written answer", () => {
     assert.deepStrictEqual(marksOf(statement({ facts: [3], check: "supported" }) as any), ["joined through the graph", "checked against the source"])
   })
 
+  it("counts the documents by their content, so copies of one count once", () => {
+    const from = (...contents: ReadonlyArray<string>) =>
+      written("answered", { passages: contents.map((contentId, i) => passage({ n: i + 1, contentId })) })
+    assert.strictEqual(documentsOf(from("sha256:a", "sha256:a", "sha256:b", "sha256:a")), 2)
+    assert.strictEqual(sourcesWords(6, 2), "Written by a model from 6 passages of 2 documents; check the sources.")
+  })
+
+  it("says how many other files have a result's content", () => {
+    assert.strictEqual(sameContentWords(1), "Same content in 1 more file")
+    assert.strictEqual(sameContentWords(299), "Same content in 299 more files")
+  })
+
   it("says how many links of the graph the answer used only when the graph gave some, and splits the two removals", () => {
-    assert.strictEqual(sourcesWords(3), "Written by a model from 3 passages; check the sources.")
-    assert.strictEqual(sourcesWords(1, 1), "Written by a model from 1 passage and 1 link of the graph; check the sources.")
-    assert.strictEqual(sourcesWords(4, 2), "Written by a model from 4 passages and 2 links of the graph; check the sources.")
+    assert.strictEqual(sourcesWords(3, 3), "Written by a model from 3 passages of 3 documents; check the sources.")
+    assert.strictEqual(sourcesWords(1, 1, 1), "Written by a model from 1 passage of 1 document and 1 link of the graph; check the sources.")
+    assert.strictEqual(sourcesWords(4, 1, 2), "Written by a model from 4 passages of 1 document and 2 links of the graph; check the sources.")
     const states = ["off", "not_read", "none_found", "absent", "unreadable", "timed_out"]
     for (const state of states) assert.isUndefined(linksOf(written("answered", { graph: { state, facts: [] } })), state)
     assert.strictEqual(linksOf(written("answered", { graph: { state: "used", facts: [{ n: 1 }, { n: 2 }] } })), 2)

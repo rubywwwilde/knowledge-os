@@ -391,7 +391,9 @@ def test_a_failed_reprocess_keeps_the_earlier_note_and_a_successful_one_replaces
         assert failed["previous_note"] == {"epoch": 0, "note": base}
         assert failed["previous_note"]["note"]["sha256"] == base["sha256"]
         stored = rows(instance, "SELECT previous_note, previous_epoch FROM items")[0]
-        assert json.loads(stored["previous_note"]) == base and stored["previous_epoch"] == 0
+        # The store also keeps what stood beside the note, for a start that must leave it as it was; no reply shows that.
+        kept = json.loads(stored["previous_note"])
+        assert kept.pop("beside")["provenance"] and kept == base and stored["previous_epoch"] == 0
         # A second failed reprocess still holds the first good note.
         again = service.again(digest, 5, "again-2")
         assert again["previous_note"]["note"] == base and again["previous_note"]["epoch"] == 0

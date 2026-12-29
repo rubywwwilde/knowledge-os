@@ -1,7 +1,11 @@
-import { createSignal, For, onMount, Show } from "solid-js"
+import { browserFetch } from "./replica.ts"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { lostSentence } from "./copyAge.ts"
+import { copyHealthSeen } from "./copyNotice.tsx"
 import type { Health } from "./models.ts"
 import { api } from "./workspace.ts"
-import { beforePress, pressAnswer, readOperationsAnswer, toChange, unreadLines, updateWords, vectorWords } from "./operationsWords.ts"
+import { beforePress, noPressHelps, pressAnswer, readOperationsAnswer, toChange, unreadLines, updateWords, vectorWords } from "./operationsWords.ts"
+import { type RenewalFacts, renewalWords } from "./renewalWords.ts"
 import { Button } from "./ui/button.tsx"
 import "./workspaceHealth.css"
 
@@ -10,7 +14,8 @@ const words = (code: string | null) => code?.replaceAll("_", " ") ?? ""
 const copyWords: Record<string, string> = {
   not_set_up: "store commands are not set up yet (run setup)",
   no_copy: "no copy has been made yet (run store backup)",
-  copy_missing: "the last copy is not in the backup folder"
+  copy_missing: "the last copy is not in the backup folder",
+  copy_record_unreadable: "the record of the last copy can't be read"
 }
 const duration = (ms: number | null) => {
   if (ms === null) return "—"
@@ -32,6 +37,9 @@ const serviceNames = ["pipeline", "search", "graph"] as const
 export function HealthPanel(props: { readonly health: Health }) {
   const h = () => props.health
   const backup = () => h().backup
+  // Opens when the notice becomes due, and not again at every read: the person may have closed it.
+  const due = createMemo(() => backup().noticeDue === true)
+  createEffect(() => copyHealthSeen(h()))
   return <section class="kos-health" aria-labelledby="health-title">
     <h2 id="health-title" class="kos-search-name">Workspace health</h2>
     <p class="kos-hint">{h().workspace} · {when(h().observedAt)} · {h().completeness} observation</p>
@@ -82,7 +90,7 @@ export function HealthPanel(props: { readonly health: Health }) {
         <Show when={vectors().reason}>{(reason) => <> · {vectorWords[reason()] ?? words(reason())}</>}</Show>
         <Show when={vectors().retryInMs !== null}> · retry in {duration(vectors().retryInMs)}</Show></p>}</Show>
     </details>
-    <details>
+    <details open={due()}>
       <summary>Storage and backup</summary>
       <table><thead><tr><th>Storage</th><th>Free bytes</th></tr></thead><tbody>
         <For each={h().storage}>{(item) => <tr><th scope="row">{words(item.role)}</th>
@@ -91,6 +99,10 @@ export function HealthPanel(props: { readonly health: Health }) {
       <Show when={backup().verifiedAt} fallback={<p>Last verified backup unknown · {copyWords[backup().reason ?? ""] ?? words(backup().reason)}</p>}>
         {(at) => <p>Last verified backup · {when(at())} · snapshot age {duration(backup().ageMs)}</p>}
       </Show>
+      <Show when={backup().cause === "no_schedule"}><p>Knowledge OS doesn't make daily copies by itself yet: no disk has been chosen for them.
+        Connect an external disk and open «Копия на диск» in the folder “Knowledge OS” in your home folder. A second installation on this Mac has its port
+        after that name.</p></Show>
+      <Show when={lostSentence(backup())}>{(sentence) => <p>{sentence()}</p>}</Show>
       <p class="kos-hint">Source · {words(backup().source)}. Freshness {words(backup().freshness)} · {words(backup().freshnessReason)}.
         Restorability {words(backup().restorability)} · {words(backup().restoreReason)}.</p>
     </details>
@@ -105,6 +117,7 @@ interface Operations {
   readonly groups: ReadonlyArray<{
     readonly stage: string; readonly state: string; readonly reason: string; readonly check?: string | null; readonly class: string; readonly count: number | null
     readonly retryInMs: number | null; readonly startsUsed: number | null; readonly startsLimit: number | null
+    readonly renewal?: RenewalFacts
   }>
   readonly release: { readonly commit: string | null }
   readonly update: { readonly known: boolean; readonly incomplete: boolean; readonly state: string | null; readonly reason: string | null; readonly journalUnreadable?: boolean }
@@ -117,20 +130,25 @@ interface Operations {
 
 // A group the person can press: every stage that has a retry, in every state that ends a unit or leaves it for the person (a held
 // group waits for its dependency on its own and has no button). The index and the graph have their own groups (Amendment 1, C3).
+// A group of `noPressHelps` is listed with its words and without the button.
 const retryable = (group: Operations["groups"][number]) =>
   ["convert", "describe", "graph", "index"].includes(group.stage) && ["failed", "exhausted", "skipped"].includes(group.state) && group.class !== "not_a_failure"
   || group.stage === "index" && group.state === "held"
 
-// What to change for a failure that is the owner's: one table of words, by the check when the group has one, else by the reason.
+// What to change for a failure that is the owner's, or why nothing can be: one table of words, by the check when the group has one, else by
+// the reason.
 // For any other group, what a press does and costs, when there is something to say.
 const changeWords = (group: Operations["groups"][number]) =>
-  group.class === "owner" || group.state === "skipped" ? toChange[group.check ?? ""] ?? toChange[group.reason] ?? null : beforePress[group.reason] ?? null
+  group.class === "owner" || group.state === "skipped" || noPressHelps.has(group.check ?? "") ? toChange[group.check ?? ""] ?? toChange[group.reason] ?? null : beforePress[group.reason] ?? null
 
 /** `changed` is called after each press has been answered, so that the page's health card is read again and does not stay as it was. */
 export function OperationsPanel(props: { readonly changed?: () => void | Promise<void> } = {}) {
   const [ops, setOps] = createSignal<Operations | undefined>()
   const [problem, setProblem] = createSignal("")        // what the read of the status could not give
   const [note, setNote] = createSignal("")              // the answer to the last press: kept until the next press
+  let following: ReturnType<typeof setTimeout> | undefined
+  let closed = false
+  onCleanup(() => { closed = true; clearTimeout(following) })
   const load = async () => {
     let status: number | undefined
     let body: unknown
@@ -144,11 +162,14 @@ export function OperationsPanel(props: { readonly changed?: () => void | Promise
     const read = readOperationsAnswer(status, body)
     setOps(read.ops as Operations | undefined)
     setProblem(read.problem ?? "")
+    // A renewal goes on for hours: while the page is open, what is left is followed.
+    clearTimeout(following)
+    if (!closed && ops()?.groups.some((group) => group.renewal?.running)) following = setTimeout(() => void load(), 10_000)
   }
   const post = async (path: string, body: object) => {
     setNote("")
     try {
-      const response = await fetch(api(path), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+      const response = await browserFetch(api(path), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
       setNote(pressAnswer(response.ok, await response.json() as Parameters<typeof pressAnswer>[1], words))
     } catch {
       setNote("The request did not reach the server.")
@@ -181,8 +202,14 @@ export function OperationsPanel(props: { readonly changed?: () => void | Promise
     }</For>
     <For each={data().groups.filter(retryable)}>{(group) =>
       <p>{group.count === null ? "The number of notes left is not known" : group.count === 0 ? "No note counted as waiting" : group.count} · {group.stage} · {words(group.reason)}{group.check ? " · " + words(group.check) : ""} · {words(group.class)} <Show when={group.startsUsed !== null}> · starts {group.startsUsed}<Show when={group.startsLimit}>{(limit) => <> of {limit()}</>}</Show></Show>
-        {" "}<Button type="button" variant="outline" size="sm" class="ml-2" onClick={() => void post("/operations/retry", { stage: group.stage, reason: group.reason })}>Retry now</Button>
+        {" "}<Show when={!noPressHelps.has(group.check ?? "")}><Button type="button" variant="outline" size="sm" class="ml-2" onClick={() => void post("/operations/retry", { stage: group.stage, reason: group.reason })}>Retry now</Button></Show>
         <Show when={changeWords(group)}>{(text) => <span class="kos-hint"> · {text()}</span>}</Show></p>
+    }</For>
+    <For each={data().groups.flatMap((group) => group.renewal !== undefined ? [{ group, words: renewalWords(group.renewal, words) }] : [])}>{({ group, words }) =>
+      <p>{words.first}
+        <Show when={words.button}>{(button) => <>{" "}<Button type="button" variant="outline" size="sm" class="ml-2" onClick={() =>
+          void (group.renewal!.running ? post("/operations/renewal/stop", {}) : post("/operations/retry", { stage: group.stage, reason: group.reason }))}>{button()}</Button></>}</Show>
+        <Show when={words.rest}><span class="kos-hint"> · {words.rest}</span></Show></p>
     }</For>
     <p><a href={api("/operations/diagnostics")} download="diagnostics.json">Save diagnostics</a></p>
   </section>}</Show>

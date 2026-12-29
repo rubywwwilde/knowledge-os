@@ -19,7 +19,7 @@ describe("the words of a file's index and graph rows", () => {
       ...["vectors_pending", "vectors_not_configured", "vectors_unavailable", "vectors_failed"].map(r => ["index", "words_only", r]),
       ["graph", "off", "graph_not_set_up"], ["graph", "unknown", "receipt_unavailable"], ["graph", "unknown", "store_unreadable"],
       ["graph", "no_note"], ["graph", "started"], ["graph", "waiting"], ["graph", "waiting", "note_changed"], ["graph", "processed"],
-      ...["transcripts_not_allowed", "attempts_exhausted", "reader_not_supported", "source_content_mismatch", "not_enriched"].map(r => ["graph", "skipped", r]),
+      ...["transcripts_not_allowed", "attempts_exhausted", "reader_not_supported", "source_content_mismatch", "not_enriched", "not_watched"].map(r => ["graph", "skipped", r]),
       ...["note_too_long", "schema_failed", "stopped", "model_unavailable"].map(r => ["graph", "failed", r])
     ] as const
     for (const [key, state, reason] of pairs) {

@@ -245,13 +245,13 @@ class Service:
             raise HttpError(400, "malformed")
         items = []
         for entry in contents:
-            if (not isinstance(entry, dict) or not {"content_id", "file_ids"} <= set(entry) <= {"content_id", "file_ids", "in_trash"}
+            if (not isinstance(entry, dict) or not {"content_id", "file_ids"} <= set(entry) <= {"content_id", "file_ids", "in_trash", "history_file_ids"}
                     or not isinstance(entry.get("in_trash", False), bool)
                     or not isinstance(entry["content_id"], str) or not CONTENT_ID.fullmatch(entry["content_id"])
-                    or not isinstance(entry["file_ids"], list)
-                    or not all(isinstance(f, str) and 1 <= len(f) <= 200 for f in entry["file_ids"])):
+                    or not all(isinstance(ids, list) and all(isinstance(f, str) and 1 <= len(f) <= 200 for f in ids)
+                               for ids in (entry["file_ids"], entry.get("history_file_ids", [])))):
                 raise HttpError(400, "malformed")
-            items.append((entry["content_id"], entry["file_ids"], entry.get("in_trash", False)))
+            items.append((entry["content_id"], entry["file_ids"], entry.get("in_trash", False), entry.get("history_file_ids", [])))
         self.index.put_holders(items)
         return {"updated": len(items)}
 

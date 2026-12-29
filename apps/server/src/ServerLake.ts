@@ -85,7 +85,7 @@ const inProcess = (history: SyncHistory["Service"], progress: Progress): SyncBac
           Stream.map(item)
         )
       },
-      push: (batch) => Effect.asVoid(history.append(storeId, batch)),
+      push: (batch) => Effect.asVoid((history.appendLocal ?? history.append)(storeId, batch)),
       metadata: { name: "in-process", description: "The sync history in the server process" },
       supports: { pullPageInfoKnown: true, pullLive: true }
     })

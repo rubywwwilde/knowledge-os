@@ -34,6 +34,7 @@ import { baseEnvironment, localModelsOnlyName, localModelsOnlyOf, stepEnvironmen
 import { contentIdForm, holdersByContent } from "./FileTrash.ts"
 import { buckets, type QueueGroup } from "./PipelineHealth.ts"
 import { PipelineView } from "./PipelineView.ts"
+import { SyncHistory } from "./SyncHistory.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 
 export const contract = "kos-search/1"
@@ -674,6 +675,7 @@ const childFilters = (filters: SearchRequest["filters"]) => ({
 
 /** What the search layer needs, so that a test can give it a fake pipeline and its own child. */
 export interface SearchDeps {
+  readonly versionFiles?: ReturnType<SyncHistory["Service"]["versionFiles"]>
   readonly view: Pick<PipelineView["Service"], "availability" | "health" | "items" | "changes" | "note" | "searchPublisher" | "searchChanges">
   readonly store: LakeStore["Service"]
   readonly dataDir: string
@@ -895,18 +897,21 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   }
 
   // Sends the holders of these contents, a thousand at a time. Gives whether every batch was taken.
-  const putHolders = Effect.fnUntraced(function*(on: Child, contents: ReadonlyArray<readonly [string, Held]>) {
+  const putHolders = Effect.fnUntraced(function*(
+    on: Child, contents: ReadonlyArray<readonly [string, Held]>, history?: ReadonlyMap<string, ReadonlyArray<string>>
+  ) {
     for (let from = 0; from < contents.length; from += 1000) {
       const batch = contents.slice(from, from + 1000)
       const operationId = randomUUID()
       const started = performance.now()
       const answer = yield* call(on, "PUT", "/v1/holders", operationId, {
-        // The mark is sent only when it is true, so with no file in the trash the body is as it was.
         contents: batch.map(([contentId, held]) => ({
-          content_id: contentId, file_ids: held.files, ...(held.inTrash ? { in_trash: true } : {})
+          content_id: contentId, file_ids: held.files, ...(held.inTrash ? { in_trash: true } : {}),
+          ...(history?.has(contentId) ? { history_file_ids: history.get(contentId) } : {})
         }))
       }).pipe(Effect.result)
-      if (answer._tag === "Failure" || answer.success.status !== 200) {
+      if (answer._tag === "Failure" || answer.success.status !== 200 ||
+        (answer.success.json as { updated?: number } | undefined)?.updated !== batch.length) {
         if (!holdersFailing) {
           trace("HOLDERS_SEND_FAILED", {
             operation_id: operationId, contents: batch.length,
@@ -937,7 +942,9 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   })
 
   // The holders of every content the Lake or the index knows: an empty list for a content that has none now.
-  const sendAllHolders = Effect.fnUntraced(function*(on: Child, indexed?: Iterable<string>) {
+  const sendAllHolders = Effect.fnUntraced(function*(
+    on: Child, indexed?: Iterable<string>, history?: ReadonlyMap<string, ReadonlyArray<string>>
+  ) {
     return yield* holdersLock.withPermit(Effect.gen(function*() {
       const known = indexed === undefined ? (yield* listIndexed(on).pipe(Effect.result)) : undefined
       if (known !== undefined && known._tag === "Failure") {
@@ -950,10 +957,10 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
       holdersDirty = false
       const desired = desiredHolders()
       const targets = new Set<string>([...desired.keys(), ...sentHolders.keys()])
+      if (history !== undefined) for (const contentId of history.keys()) targets.add(contentId)
       for (const contentId of indexed ?? (known !== undefined && known._tag === "Success" ? known.success.keys() : [])) targets.add(contentId)
       const all = [...targets].sort().map((contentId) => [contentId, desired.get(contentId) ?? noHolders] as const)
-      sentHolders.clear()
-      const ok = yield* putHolders(on, all)
+      const ok = yield* putHolders(on, all, history)
       if (ok && child !== undefined && child.generation === on.generation) baselined = on.generation
       holdersAt = clock()
       return { ok, sent: ok ? all.length : 0 }
@@ -1109,6 +1116,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     const notes = new Map<string, { readonly epoch: number; readonly noteContentId: string;
       readonly publicationSeq: number | undefined; readonly fragmentMetadataSha256: string | undefined }>()
     const items = new Map<string, string>()
+    // Files that are read again: they have no note now, and what the index holds is of the one from before.
+    const again = new Set<string>()
     let after = 0
     let head: number | undefined
     while (true) {
@@ -1120,10 +1129,11 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
       head ??= page.head
       for (const row of page.rows) {
         if (row.itemId !== null) items.set(row.itemId, row.contentId)
+        if (row.note === null && row.previousNote && row.convert.state === "waiting") again.add(row.contentId)
         if (row.note !== null) notes.set(row.contentId, { epoch: row.epoch, noteContentId: `sha256:${row.note.sha256}`,
           publicationSeq: row.publicationSeq, fragmentMetadataSha256: row.fragmentMetadataSha256 })
       }
-      if (!page.more) return { notes, items, head, cursor: page.next }
+      if (!page.more) return { notes, items, again, head, cursor: page.next }
       if (page.next <= after) return yield* new ChildUnreachable({ errorClass: "items_not_advancing" })
       after = page.next
     }
@@ -1133,7 +1143,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     const operationId = randomUUID()
     const started = performance.now()
     trace("RECONCILE_STARTED", { operation_id: operationId, trigger })
-    const stats = { pipeline_notes: 0, indexed_before: 0, sent: 0, epoch_updated: 0, unchanged: 0, removed: 0, failed: 0, holders_sent: 0 }
+    const stats = { pipeline_notes: 0, indexed_before: 0, sent: 0, epoch_updated: 0, unchanged: 0, removed: 0, failed: 0, holders_sent: 0, history_links: 0 }
     const finish = (reason?: string) => {
       trace("RECONCILE_FINISHED", {
         operation_id: operationId, trigger, ...stats, ...(reason === undefined ? {} : { reason }),
@@ -1152,15 +1162,39 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     stats.indexed_before = held.size
     heldAtComparison.clear()
     for (const [contentId, entry] of held) heldAtComparison.set(contentId, entry)
-    // The holders go first: they need nothing of the pipeline, and a note's holders are then in when it arrives.
-    const holders = yield* sendAllHolders(on, held.keys())
+    // Older rebuilds could lose note_files even when every note is up to date. Repair those links
+    // from this workspace's events. Only the live Lake determines current holders and trash.
+    const history = new Map<string, string[]>()
+    if (walk._tag === "Success" && deps.versionFiles !== undefined) {
+      const versions = yield* deps.versionFiles.pipe(Effect.result)
+      if (versions._tag === "Failure") {
+        stats.failed += 1
+        return finish(versions.failure)
+      }
+      for (const { contentId, fileId } of versions.success) {
+        if (!walk.success.notes.has(contentId) && !walk.success.again.has(contentId)) continue
+        if (typeof fileId !== "string" || fileId.length === 0 || fileId.length > 200) {
+          stats.failed += 1
+          return finish("history_unreadable")
+        }
+        const files = history.get(contentId) ?? []
+        files.push(fileId)
+        history.set(contentId, files)
+      }
+    }
+    const holders = yield* sendAllHolders(on, held.keys(), history)
     stats.holders_sent = holders.sent
+    if (!holders.ok) {
+      stats.failed += 1
+      return finish("holders_failed")
+    }
+    for (const files of history.values()) stats.history_links += files.length
     if (walk._tag === "Failure") {
       // No complete view of the pipeline: nothing is removed, and the walk is tried again later.
       stats.failed += 1
       return finish("pipeline_unreadable")
     }
-    const { notes, items, head, cursor } = walk.success
+    const { notes, items, again, head, cursor } = walk.success
     stats.pipeline_notes = notes.size
     itemContents.clear()
     for (const [itemId, contentId] of items) itemContents.set(itemId, contentId)
@@ -1203,7 +1237,7 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
     // A content the pipeline has no note for, after a walk that read everything: removed from the index.
     if (!aborted) {
       for (const contentId of held.keys()) {
-        if (notes.has(contentId)) continue
+        if (notes.has(contentId) || again.has(contentId)) continue
         const operationOfRemoval = randomUUID()
         const removal = yield* call(on, "DELETE", `/v1/notes/${encodeURIComponent(contentId)}`, operationOfRemoval).pipe(Effect.result)
         if (removal._tag === "Failure") {
@@ -1363,7 +1397,8 @@ export const make = Effect.fnUntraced(function*(deps: SearchDeps): Effect.fn.Ret
   const progress = Effect.sync((): IndexProgress => ({
     ...lastCounts,
     pendingNotes: pending.size,
-    complete: child !== undefined && reconciledKey !== undefined && reconciledKey === currentKey && pending.size === 0
+    complete: child !== undefined && baselined === child.generation && !feedReset && !holdersFailing &&
+      reconciledKey !== undefined && reconciledKey === currentKey && pending.size === 0
   }))
 
   // The answer (SPEC-091): the child searches itself when it holds no search of the one the page shows, then writes the answer;
@@ -1508,5 +1543,9 @@ export const layer = Layer.effect(Search, Effect.gen(function*() {
   const dataDir = yield* DataDir.ensured
   const disabled = yield* Config.Boolean("SEARCH_DISABLED").pipe(Config.withDefault(false))
   const workspace = yield* CurrentWorkspace
-  return yield* make({ view, store, dataDir, blobDir: blobs.directory, disabled, env: workspace.env, workspace: workspace.id })
+  const history = yield* SyncHistory
+  return yield* make({
+    view, store, dataDir, blobDir: blobs.directory, disabled, env: workspace.env, workspace: workspace.id,
+    versionFiles: history.versionFiles(workspace.storeId)
+  })
 }))

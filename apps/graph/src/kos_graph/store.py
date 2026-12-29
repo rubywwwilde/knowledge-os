@@ -141,6 +141,8 @@ class Store:
         self.path = path
         self._lock_fd = lock_fd
         self.schema_version = len(MIGRATIONS)   # the version the file is at (a read-only open may find an older one)
+        self._changes: dict = {}
+        self._read_to = 0
 
     # --- opening
     @classmethod
@@ -325,6 +327,25 @@ class Store:
 
     def set_written(self, key) -> None:
         self.conn.execute("UPDATE asrt_assertions SET state='written' WHERE key=?", (key,))
+
+    def last_change(self) -> int:
+        """The number of the last status change: what an entry finds, before it makes its own (the rows are only ever added)."""
+        return self.conn.execute("SELECT COALESCE(MAX(rowid),0) FROM asrt_status_changes").fetchone()[0]
+
+    def changes(self, keys) -> list:
+        """The rows of `asrt_status_changes` about these facts, in order, each with its number `n`. The table has no index by fact, so it is read
+        once, and then only what was added."""
+        for r in self.q("SELECT rowid AS n, * FROM asrt_status_changes WHERE rowid>? ORDER BY rowid", (self._read_to,)):
+            self._changes.setdefault(r["key"], []).append(r)
+            self._read_to = r["n"]
+        return sorted((r for key in keys for r in self._changes.get(key, ())), key=lambda r: r["n"])
+
+    def add_note(self, key, run_id, reason) -> str:
+        """A row that changes no status and keeps what an entry saw of the fact's value on the page (`byhand`). Returns its time."""
+        at = now_iso()
+        self.conn.execute("INSERT INTO asrt_status_changes (key, old, new, run_id, at, reason) "
+                          "SELECT key, status, status, ?, ?, ? FROM asrt_assertions WHERE key=?", (run_id, at, reason, key))
+        return at
 
     def set_status(self, key, old, new, run_id, reason=None, entry=None, basis=None) -> None:
         with self.tx():

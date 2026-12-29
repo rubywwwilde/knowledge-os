@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { readFileSync } from "node:fs"
-import { beforePress, couldNotBeRead, operationsShapeOk, pressAnswer, readOperationsAnswer, toChange, unavailableForThisRead, unreadLines, unreadWords, updateWords } from "./operationsWords.ts"
+import { beforePress, couldNotBeRead, noPressHelps, operationsShapeOk, pressAnswer, readOperationsAnswer, toChange, unavailableForThisRead, unreadLines, unreadWords, updateWords } from "./operationsWords.ts"
 
 // The owner's class is a list in the server's table; every code in it must tell the person what to change.
 const ownerCodes = (): ReadonlyArray<string> => {
@@ -14,6 +14,19 @@ describe("what to change", () => {
     const codes = ownerCodes()
     assert.isAbove(codes.length, 40)
     for (const code of codes) assert.isString(toChange[code], `no words for ${code}`)
+  })
+
+  it("says why a local reread was refused, by the check of the group, and offers no press that would only start other files", () => {
+    const page = readFileSync(new URL("./workspaceHealth.tsx", import.meta.url), "utf8")
+    assert.include(page, 'group.state === "skipped" || noPressHelps.has(group.check ?? "") ? toChange[group.check ?? ""]')
+    assert.match(page, /<Show when=\{!noPressHelps\.has\(group\.check \?\? ""\)\}><Button [^\n]*>Retry now<\/Button><\/Show>/u)
+    assert.deepEqual([...noPressHelps].sort(), ["page_model_text_would_be_lost", "text_would_be_lost"])
+    assert.include(toChange["page_model_text_would_be_lost"], "would lose the text a page model read from its pictures or pages")
+    assert.include(toChange["text_would_be_lost"], "would leave out some of its text")
+    for (const code of noPressHelps) {
+      assert.match(toChange[code] ?? "", /^Not enriched: .* The note is unchanged\.$/u)
+      assert.notInclude(toChange[code], "Retry now")
+    }
   })
 
   it("names only controls and places that exist in the page", () => {
@@ -75,6 +88,27 @@ describe("what to change", () => {
     assert.strictEqual(pressAnswer(false, { reason: "busy" }, say), "Refused \u00b7 busy")
     assert.strictEqual(pressAnswer(true, { outcome: "nothing_to_retry", units: 0 }, say), "nothing to retry \u00b7 0 unit(s)")
     assert.strictEqual(pressAnswer(true, { outcome: "queued", units: 2 }, say), "queued \u00b7 2 unit(s)")
+    // The files that the press found and that could not be started are said too: "nothing to retry" alone would be untrue.
+    assert.strictEqual(pressAnswer(true, { outcome: "nothing_to_retry", units: 0, refused: 3 }, say),
+      "Nothing was started. 3 file(s) were not started: a model or its key is not there or cannot be used now (Models says which), or one press takes no more.")
+    assert.strictEqual(pressAnswer(true, { outcome: "queued", units: 2, refused: 1 }, say),
+      "queued \u00b7 2 unit(s) \u00b7 1 file(s) were not started: a model or its key is not there or cannot be used now (Models says which), or one press takes no more.")
+  })
+
+  it("sends the person whose key was refused to Models and promises no time: a key outside a file needs a restart", () => {
+    for (const code of ["model_key_refused", "harness_key_refused"]) {
+      assert.match(toChange[code]!, /Models says where it is kept and what to do after you replace it\. Then press Retry now\.$/u, code)
+    }
+  })
+
+  it("says one true sentence for a key file that is not used, whatever is wrong with it", () => {
+    const rule = "it must be an ordinary file, not a link, that belongs to you and that only you can read (chmod 600)."
+    assert.include(toChange["key_file_unsafe"]!, rule)
+    for (const [file, code] of [["graphRunWords.ts", "key_file_unsafe"], ["../../server/src/EnrichAgain.ts", "The key's file is not used"], ["models.ts", "unusableKeyFile"]]) {
+      const text = readFileSync(new URL(file!.startsWith(".") ? file! : `./${file}`, import.meta.url), "utf8")
+      assert.include(text, code!)
+      assert.notMatch(text, /[Oo]thers can(?: read)?/u)
+    }
   })
 
   it("says what a list that could not be read started: nothing, or what was found (SPEC-324 C3, test 23)", () => {

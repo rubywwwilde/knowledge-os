@@ -475,6 +475,25 @@ describe("processing", () => {
       assert.deepStrictEqual([answer.versions[2].state, answer.versions[2].readLater, answer.versions[2].notRead], ["enriching", true, convert.jobsNotRun])
     })), 60_000)
 
+  it.live("says rereadFailed of a file whose last whole start failed and whose note stands", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const base = { final: true, describe: { state: "done" as const }, note: { sha256: "b".repeat(64), bytes: 12 } }
+      pipeline.views[idOf("a")] = withService(known({ ...base, convert: { state: "done", rereadFailed: "docling_timeout" } }))
+      pipeline.views[idOf("b")] = withService(known({ ...base, convert: { state: "done" } }))
+      pipeline.views[idOf("c")] = withService(known({ ...base, convert: { state: "done" }, describe: { state: "done", rereadFailed: "model_timeout" } }))
+      const h = yield* harness(pipeline)
+      const files = [yield* h.file(idOf("a"), "a.md"), yield* h.file(idOf("b"), "b.md"), yield* h.file(idOf("c"), "c.md")]
+      const answer = yield* h.processing({ fileIds: files.map((file) => file.id) })
+      assert.deepStrictEqual([answer.versions[0].state, answer.versions[0].rereadFailed], ["ready", "docling_timeout"])
+      assert.deepStrictEqual([answer.versions[2].state, answer.versions[2].newDescriptionFailed], ["ready", "model_timeout"])
+      assert.deepStrictEqual(answer.versions.map((version: object) => ["rereadFailed" in version, "newDescriptionFailed" in version]),
+        [[true, false], [false, false], [false, true]])
+      pipeline.views[idOf("b")] = withService(known({ ...base, convert: { state: "done", renewalFailed: "model_answer_invalid" } }))
+      const renewed = (yield* h.processing({ fileIds: [files[1]!.id] })).versions[0]
+      assert.deepStrictEqual([renewed.state, renewed.renewalFailed, "rereadFailed" in renewed], ["ready", "model_answer_invalid", false])
+    })), 60_000)
+
   it.live("read_note and GET /notes carry no notRead, though the service's stage has jobs_not_run (SPEC-111 W2)", () =>
     live(Effect.gen(function*() {
       const pipeline = fake()
@@ -1241,6 +1260,10 @@ describe("enrich_again (SPEC-114, AC-8)", () => {
       const without = yield* harness(fake())
       assert.isUndefined((yield* without.tools).find((tool) => tool.name === "enrich_again"))
       const h = yield* harness(fake(), { page: enrichOn() })
+      const read = (yield* h.tools).find((each) => each.name === "processing")!
+      assert.include(read.description, "section_map_unavailable")
+      assert.include(read.description, "reread the original locally")
+      assert.include(read.description, "up to USD 0.50")
       const tool = (yield* h.tools).find((each) => each.name === "enrich_again")!
       assert.deepStrictEqual(tool.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true })
       assert.strictEqual(tool.inputSchema.type, "object")
@@ -1248,7 +1271,7 @@ describe("enrich_again (SPEC-114, AC-8)", () => {
       assert.sameMembers(tool.inputSchema.required, ["fileId", "contentId"])
       assert.strictEqual(tool.inputSchema.properties.contentId.pattern, "^sha256:[0-9a-f]{64}$")
       for (const words of [
-        "stored base", "up to USD 0.50", "daily limit for agents", "off unless the workspace's models file turns it on",
+        "stored base", "reread the original DOCX, PDF or CSV locally", "up to USD 0.50", "daily limit for agents", "off unless the workspace's models file turns it on",
         "enrichAgain: true", "read the outcome with processing"
       ]) assert.include(tool.description, words)
     })), 60_000)
@@ -1325,13 +1348,23 @@ describe("enrich_again (SPEC-114, AC-8)", () => {
       assert.include(notAllowed, "not_allowed")
       assert.include(notAllowed, "state: ready")
       assert.deepStrictEqual(pipeline.reprocessed, [])
-      // The limit of USD 0.50 holds one accepted call; the second is refused and starts nothing.
-      pipeline.views[idOf("a")] = offered()
+      // A skipped document uses the same limit. Reading its offer never starts the description.
+      pipeline.views[idOf("a")] = withService(known({
+        kind: "docx", final: true, convert: { state: "done" }, describe: { state: "skipped", reason: "model_not_configured" },
+        note: { sha256: "c".repeat(64), bytes: 9 }
+      }))
+      assert.strictEqual((yield* h.processing({ fileIds: [created.id] })).versions[0].enrichAgain, true)
+      assert.isEmpty(pipeline.reprocessed)
       assert.isFalse((yield* h.call("enrich_again", { fileId: created.id, contentId: idOf("a") })).isError)
+      pipeline.views[idOf("a")] = withService(known({
+        kind: "pdf", final: true, convert: { state: "done" }, describe: { state: "skipped", reason: "section_map_unavailable" },
+        note: { sha256: "d".repeat(64), bytes: 9 }
+      }))
+      assert.strictEqual((yield* h.processing({ fileIds: [created.id] })).versions[0].enrichAgain, true)
       const limit = yield* refusal(created.id, idOf("a"))
       assert.include(limit, "mcp_daily_limit")
       assert.include(limit, "limitUsd: 0.5")
-      assert.lengthOf(pipeline.reprocessed, 1)
+      assert.deepStrictEqual(pipeline.reprocessed, [[idOf("a"), "describe"]])
     })), 60_000)
 
   it.live("answers an error inside the server as internal_error with the operation ID, logging the file ID of the Lake's shape", () =>
@@ -1373,7 +1406,7 @@ describe("enrich_again (SPEC-114, AC-8)", () => {
       assert.notInclude(text, "models file")
     })), 60_000)
 
-  it.live("leaves `processing` with enrichAgain: true exactly on the failed and capped final versions", () =>
+  it.live("offers the same eligible final versions through processing and the web column", () =>
     live(Effect.gen(function*() {
       const pipeline = fake()
       const h = yield* harness(pipeline)
@@ -1382,7 +1415,7 @@ describe("enrich_again (SPEC-114, AC-8)", () => {
         ["b", withService(known({ convert: { state: "done" }, describe: { state: "done", reason: "described_capped" }, note: { sha256: "c".repeat(64), bytes: 9 }, final: true })), true],
         ["c", withService(known({ convert: { state: "done" }, describe: { state: "done", reason: "described" }, note: { sha256: "c".repeat(64), bytes: 9 }, final: true })), false],
         ["d", withService(failedService("section_map_invalid")), false],
-        ["e", withService(known({ convert: { state: "done" }, describe: { state: "skipped", reason: "model_not_configured" }, note: { sha256: "c".repeat(64), bytes: 9 }, final: true })), false],
+        ["e", withService(known({ convert: { state: "done" }, describe: { state: "skipped", reason: "model_not_configured" }, note: { sha256: "c".repeat(64), bytes: 9 }, final: true })), true],
         ["f", withService(known({ ...failedService(), final: false })), false]
       ]
       const files: Array<string> = []

@@ -61,7 +61,8 @@ def test_13_every_code_the_graph_can_produce_has_a_class():
         block = re.search(rf"const {name} = new Set\(\[(.*?)\]\)", text, re.S).group(1)
         for code in re.findall(r'"([a-z][a-z0-9_]+)"', block):
             found.setdefault(code, "GraphProcessResult.ts")
-    # A skip that only says the note is not ready is no failure: the table need not class what the run never reports as one.
-    quiet = {"not_final", "not_enriched", "no_note", "reader_not_supported", "source_content_mismatch", "transcripts_not_allowed"}
+    # A skip that only says the note is not ready, or that the file is not in a watched folder now, is no failure: the table need not
+    # class what the run never reports as one.
+    quiet = {"not_final", "not_enriched", "no_note", "not_watched", "reader_not_supported", "source_content_mismatch", "transcripts_not_allowed"}
     missing = {code: where for code, where in found.items() if code not in known and code not in quiet}
     assert not missing, missing

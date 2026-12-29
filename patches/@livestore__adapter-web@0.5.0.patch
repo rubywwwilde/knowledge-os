@@ -1,3 +1,103 @@
+diff --git a/dist/web-worker/client-session/persisted-adapter.js b/dist/web-worker/client-session/persisted-adapter.js
+index c44c6cee7587082882b2a2e4552451002012d3ed..0246d5cb5da066a165e43d222cf076784dae43df 100644
+--- a/dist/web-worker/client-session/persisted-adapter.js
++++ b/dist/web-worker/client-session/persisted-adapter.js
+@@ -4,7 +4,7 @@ import { IntentionalShutdownCause, liveStoreVersion, makeClientSession, StateHea
+ // import LiveStoreSharedWorker from '@livestore/adapter-web/internal-shared-worker?sharedworker'
+ import { sqliteDbFactory } from '@livestore/sqlite-wasm/browser';
+ import { isDevEnv, omitUndefineds, shouldNeverHappen, tryAsFunctionAndNew } from '@livestore/utils';
+-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Queue, RpcClient, RpcWorker, Schema, Stream, Subscribable, SubscriptionRef, } from '@livestore/utils/effect';
++import { Cause, Deferred, Effect, Exit, Fiber, FiberHandle, Layer, Option, Queue, RpcClient, RpcWorker, Schema, Stream, Subscribable, SubscriptionRef, } from '@livestore/utils/effect';
+ import { BrowserWorker, Opfs, WebError, WebLock } from '@livestore/utils/effect/browser';
+ import { nanoid } from '@livestore/utils/nanoid';
+ import { makeSingleTabAdapter } from '../../single-tab/single-tab-adapter.js';
+@@ -118,6 +118,7 @@ export const makePersistedAdapter = (options) => (adapterArgs) => Effect.gen(fun
+     const sessionId = options.sessionId ?? getPersistedId(`sessionId:${storeId}`, 'session');
+     const workerDisconnectChannel = yield* makeWorkerDisconnectChannel(storeId);
+     yield* shutdownChannel.listen.pipe(Stream.mapEffect(Effect.fromResult), Stream.tap((cause) => shutdown(cause._tag === 'IntentionalShutdownCause' ? Exit.succeed(cause) : Exit.fail(cause))), Stream.runDrain, Effect.interruptible, Effect.tapCauseLogPretty, Effect.forkScoped);
++    const connectSharedWorker = Effect.gen(function* () { // Knowledge OS patch, see `sharedWorker`; the lines keep their indentation
+     const sharedWebWorker = tryAsFunctionAndNew(options.sharedWorker, { name: `livestore-shared-worker-${storeId}` });
+     if (options.experimental?.awaitSharedWorkerTermination === true) {
+         // Relying on the lock being available is currently the only mechanism we're aware of
+@@ -125,7 +126,26 @@ export const makePersistedAdapter = (options) => (adapterArgs) => Effect.gen(fun
+         yield* Effect.addFinalizer(() => WebLock.waitForLock(LIVESTORE_SHARED_WORKER_TERMINATION_LOCK));
+     }
+     const sharedWorkerContext = yield* Layer.build(RpcClient.layerProtocolWorker({ size: 1, concurrency: 100 }).pipe(Layer.provide(BrowserWorker.layer(() => sharedWebWorker))));
+-    const sharedWorker = yield* RpcClient.make(WorkerSchema.SharedWorkerRpcs).pipe(Effect.provide(sharedWorkerContext), Effect.tapCauseLogPretty, UnknownError.mapToUnknownError, Effect.tapCause((cause) => shutdown(Exit.failCause(cause))), Effect.withSpan('@livestore/adapter-web:client-session:setupSharedWorker'));
++    const client = yield* RpcClient.make(WorkerSchema.SharedWorkerRpcs).pipe(Effect.provide(sharedWorkerContext), Effect.tapCauseLogPretty, UnknownError.mapToUnknownError, Effect.tapCause((cause) => shutdown(Exit.failCause(cause))), Effect.withSpan('@livestore/adapter-web:client-session:setupSharedWorker'));
++    return { client, ended: yield* Deferred.make() };
++    });
++    // Knowledge OS patch (patches/@livestore__adapter-web@0.5.0.patch). The browser runs the shared worker in the process of one
++    // of the tabs, so it dies when that tab crashes. LiveStore 0.5 went on waiting for its answers in every other tab: they got
++    // nothing more and sent nothing more, without a word. A tab now connects again. A request that has no answer yet is made
++    // again, and a stream ends, as it does when the leader changes.
++    //
++    // A page that is reloaded, closed or crashes doesn't tell the shared worker, which kept the page's streams open for good. So a
++    // page holds a lock of its own while it lives, and a stream it asks for names that lock.
++    const pageLock = `livestore-page-lock-${storeId}-${nanoid()}`;
++    yield* WebLock.waitForDeferredLock(yield* Deferred.make(), pageLock);
++    let connection = yield* connectSharedWorker;
++    const sharedWorker = new Proxy({}, {
++        get: (_, tag) => (payload) => Stream.isStream(connection.client[tag](payload)) === true
++            ? Stream.suspend(() => Stream.merge(connection.client[tag](payload, { headers: { page: pageLock } }), Stream.unwrap(Effect.as(Deferred.await(connection.ended), Stream.empty)), { haltStrategy: 'either' }))
++            : Effect.suspend(function ask() {
++                return Effect.raceFirst(Effect.asSome(connection.client[tag](payload)), Effect.as(Deferred.await(connection.ended), Option.none())).pipe(Effect.flatMap(Option.match({ onNone: () => Effect.suspend(ask), onSome: Effect.succeed })));
++            }),
++    });
+     const lockDeferred = yield* Deferred.make();
+     // It's important that we resolve the leader election in a blocking way, so there's always a leader.
+     // Otherwise events could end up being dropped.
+@@ -147,6 +167,8 @@ export const makePersistedAdapter = (options) => (adapterArgs) => Effect.gen(fun
+         // NOTE we're adding the `storeId` to the worker name to make it unique
+         // and adding the `sessionId` to make it easier to debug which session a worker belongs to in logs
+         const worker = tryAsFunctionAndNew(options.worker, { name: `livestore-worker-${storeId}-${sessionId}` });
++        // Knowledge OS patch: only when the shared worker has died, see `leading`
++        yield* Effect.addFinalizer(() => connection.leadAgain === true ? Effect.sync(() => worker.terminate()) : Effect.void);
+         const outerWorkerContext = yield* Layer.build(RpcClient.layerProtocolWorker({ size: 1 }).pipe(Layer.provide(BrowserWorker.layer(() => worker)), Layer.provide(RpcWorker.layerInitialMessage(WorkerSchema.LeaderWorkerOuterInitialMessage.payloadSchema, Effect.succeed({ port: mc.port1, storeId, clientId })))));
+         yield* RpcClient.make(WorkerSchema.LeaderWorkerOuterRpcs).pipe(Effect.provide(outerWorkerContext), UnknownError.mapToUnknownError, Effect.tapCause((cause) => shutdown(Exit.failCause(cause))), Effect.withSpan('@livestore/adapter-web:client-session:setupDedicatedWorker'), Effect.tapCauseLogPretty);
+         yield* workerDisconnectChannel.send(DedicatedWorkerDisconnectBroadcast.make({}));
+@@ -168,17 +190,39 @@ export const makePersistedAdapter = (options) => (adapterArgs) => Effect.gen(fun
+         yield* Deferred.succeed(waitForSharedWorkerInitialized, undefined);
+         return yield* Effect.never;
+     }).pipe(Effect.withSpan('@livestore/adapter-web:client-session:lock'));
++    // Knowledge OS patch, see `sharedWorker`: the leader's own connection is a message port that died with the shared worker, so
++    // the tab that has the lock starts its leader again. The shared worker holds its lock alone (`exclusive`) while it lives.
++    const leading = yield* FiberHandle.make();
++    const lead = FiberHandle.run(leading, runLocked.pipe(Effect.scoped, Effect.interruptible, Effect.tapCauseLogPretty));
++    const sharedWorkerLives = Effect.promise(() => navigator.locks.query()).pipe(Effect.map(({ held }) => held.some((lock) => lock.name === LIVESTORE_SHARED_WORKER_TERMINATION_LOCK && lock.mode === 'exclusive')));
++    yield* Effect.gen(function* () {
++        while (true) {
++            // It takes the lock as it starts. The script can be gone when the app was updated meanwhile.
++            for (let tries = 0; (yield* sharedWorkerLives) === false; tries++) {
++                if (connection.leadAgain !== undefined && tries > 300)
++                    return yield* shutdown(Exit.fail(new UnknownError({ cause: new Error('The part of the app that its tabs share ended and did not start again') })));
++                yield* Effect.sleep(100);
++            }
++            yield* Effect.promise((signal) => navigator.locks.request(LIVESTORE_SHARED_WORKER_TERMINATION_LOCK, { mode: 'shared', signal }, () => { }).catch(() => { }));
++            yield* Effect.logWarning('[@livestore/adapter-web:client-session] The shared worker ended; connecting again');
++            const { ended } = connection;
++            connection = { ...(yield* connectSharedWorker), leadAgain: gotLocky };
++            if (gotLocky === true)
++                yield* lead;
++            yield* Deferred.succeed(ended, undefined);
++        }
++    }).pipe(Effect.interruptible, Effect.tapCauseLogPretty, Effect.forkScoped);
+     // TODO take/give up lock when tab becomes active/passive
+     if (gotLocky === false) {
+         yield* Effect.logDebug(`[@livestore/adapter-web:client-session] ⏳ Waiting for lock '${LIVESTORE_TAB_LOCK}' (sessionId: ${sessionId})`);
+         // TODO find a cleaner implementation for the lock handling as we don't make use of the deferred properly right now
+         yield* WebLock.waitForDeferredLock(lockDeferred, LIVESTORE_TAB_LOCK).pipe(Effect.andThen(() => {
+             gotLocky = true;
+-            return runLocked;
++            return lead;
+         }), Effect.interruptible, Effect.tapCauseLogPretty, Effect.forkScoped);
+     }
+     else {
+-        yield* runLocked.pipe(Effect.interruptible, Effect.tapCauseLogPretty, Effect.forkScoped);
++        yield* lead;
+     }
+     const runInWorker = (tag, effect) => Deferred.await(waitForSharedWorkerInitialized).pipe(
+     // NOTE we need to wait for the shared worker to be initialized before we can send requests to it
 diff --git a/dist/web-worker/common/persisted-sqlite.js b/dist/web-worker/common/persisted-sqlite.js
 index 2053c46440977109a2710b604d04ff7daa2bede1..039bdab581d3aa7032843fdbed3ef4ac3de0d03a 100644
 --- a/dist/web-worker/common/persisted-sqlite.js
@@ -34,3 +134,104 @@ index 2053c46440977109a2710b604d04ff7daa2bede1..039bdab581d3aa7032843fdbed3ef4ac
      // Given the access handle pool always eagerly creates files with empty non-header data,
      // we want to return undefined if the file exists but is empty
      if (stateDbBuffer.byteLength === 0) {
+diff --git a/dist/web-worker/leader-worker/make-leader-worker.js b/dist/web-worker/leader-worker/make-leader-worker.js
+index bda0b86cee78f0b07a05cddb0f088a457b76f2b9..306e4495c2ec7aa9694715f6ed3c3679046c515e 100644
+--- a/dist/web-worker/leader-worker/make-leader-worker.js
++++ b/dist/web-worker/leader-worker/make-leader-worker.js
+@@ -169,7 +169,9 @@ const makeWorkerRunnerInner = ({ schema, sync: syncOptions, syncPayloadSchema })
+             // const cachedSnapshot =
+             //   result._tag === 'Recreate' ? yield* Ref.getAndSet(result.snapshotRef, undefined) : undefined
+             // return cachedSnapshot ?? workerCtx.db.export()
+-            const snapshot = workerCtx.dbState.export();
++            // Knowledge OS patch (patches/@livestore__adapter-web@0.5.0.patch): never a copy with half of a batch, or one the
++            // tab would be told of again (patches/@livestore__common@0.5.0.patch, `savedAndToldSemaphore`).
++            const snapshot = yield* workerCtx.syncProcessor.snapshot;
+             return { snapshot, migrationsReport: workerCtx.initialState.migrationsReport };
+         }).pipe(provideLeaderThread),
+         PullStream: ({ cursor }) => Effect.gen(function* () {
+diff --git a/dist/web-worker/shared-worker/make-shared-worker.js b/dist/web-worker/shared-worker/make-shared-worker.js
+index 4af6e7729adc9795a12b296e65c26882703d5e6e..061017441348fc4fb448345ed94d1ecbcbb954e0 100644
+--- a/dist/web-worker/shared-worker/make-shared-worker.js
++++ b/dist/web-worker/shared-worker/make-shared-worker.js
+@@ -13,9 +13,12 @@ const storeId = self.name.replace('livestore-shared-worker-', '');
+ // This way, when the shared worker is terminated (e.g. by the browser when the page is closed),
+ // the lock is released and any thread waiting for the lock can be notified.
+ const LIVESTORE_SHARED_WORKER_TERMINATION_LOCK = `livestore-shared-worker-termination-lock-${storeId}`;
+-navigator.locks.request(LIVESTORE_SHARED_WORKER_TERMINATION_LOCK, { steal: true }, 
++// Knowledge OS patch (patches/@livestore__adapter-web@0.5.0.patch): another version of the app has a shared worker of its own,
++// which steals the lock. This one takes it again after that, so that its tabs don't take it for dead for longer than a moment.
++const holdLock = (options) => navigator.locks.request(LIVESTORE_SHARED_WORKER_TERMINATION_LOCK, options, 
+ // We use a never-resolving promise to hold the lock
+-async () => new Promise(() => { }));
++async () => new Promise(() => { })).catch(() => holdLock({}));
++holdLock({ steal: true });
+ if (isDevEnv() === true) {
+     globalThis.__debugLiveStoreUtils = {
+         blobUrl: (buffer) => URL.createObjectURL(new Blob([buffer], { type: 'application/octet-stream' })),
+@@ -29,12 +32,29 @@ const makeWorkerRunner = Effect.gen(function* () {
+     const waitForWorker = SubscriptionRef.waitUntil(leaderWorkerContextSubRef, isLeaderWorkerContext);
+     const forwardRequest = (tag, f) => 
+     // Forward the request to the active worker and convert transport errors to defects.
+-    waitForWorker.pipe(Effect.flatMap(({ client }) => f(client)), dieOnRpcClientError, Effect.interruptible, Effect.logWarnIfTakesLongerThan({
++    // Knowledge OS patch (patches/@livestore__adapter-web@0.5.0.patch): a request that a leader ends without answering is made
++    // again of the next one. A tab that was opening when the leading tab was closed couldn't open. A tab repeats its own pushes.
++    Effect.gen(function* () {
++        const { client, scope } = yield* waitForWorker;
++        if (tag === 'PushToLeader')
++            return yield* f(client);
++        const ended = yield* Deferred.make();
++        yield* Scope.addFinalizer(scope, Deferred.succeed(ended, undefined));
++        const answer = yield* Effect.raceFirst(Effect.exit(f(client)), Deferred.await(ended));
++        return yield* answer === undefined || (Exit.isSuccess(answer) === false && Deferred.isDoneUnsafe(ended) === true)
++            ? forwardRequest(tag, f)
++            : answer;
++    }).pipe(dieOnRpcClientError, Effect.interruptible, Effect.logWarnIfTakesLongerThan({
+         label: `@livestore/adapter-web:shared-worker:forwardRequest:${tag}`,
+         duration: 500,
+     }), Effect.tapCauseLogPretty);
+-    const forwardRequestStream = (tag, f) => Effect.gen(function* () {
++    const forwardRequestStream = (tag, f, { headers }) => Effect.gen(function* () {
+         yield* Effect.logDebug(`forwardRequestStream: ${tag}`);
++        // Knowledge OS patch (patches/@livestore__adapter-web@0.5.0.patch): a stream is stopped when its page is gone and has let go of
++        // its lock (client-session/persisted-adapter.js, `pageLock`). It is interrupted, not ended: a page that goes before it
++        // took what it was sent last would keep the stream waiting. A page's other requests, such as its last changes, go on.
++        const stream_ = yield* Effect.fiber;
++        yield* Effect.promise((signal) => navigator.locks.request(headers.page, { mode: 'shared', signal }, () => { }).then(() => stream_.interruptUnsafe(), () => { })).pipe(Effect.forkScoped);
+         const { client, scope } = yield* SubscriptionRef.waitUntil(leaderWorkerContextSubRef, isLeaderWorkerContext);
+         const stream = f(client).pipe(dieOnRpcClientErrorStream);
+         // It seems the request stream is not automatically interrupted when the scope shuts down
+@@ -108,7 +128,9 @@ const makeWorkerRunner = Effect.gen(function* () {
+             yield* Effect.gen(function* () {
+                 const shutdownChannel = yield* makeShutdownChannel(initial.storeId);
+                 yield* shutdownChannel.listen.pipe(Stream.mapEffect(Effect.fromResult), Stream.tap(() => reset), Stream.runDrain, Effect.tapCauseLogPretty, Effect.forkScoped);
+-                const clientContext = yield* Layer.build(RpcClient.layerProtocolWorker({ size: 1, concurrency: 100 }).pipe(Layer.provide(BrowserWorker.layer(() => port)), Layer.provide(RpcWorker.layerInitialMessage(WorkerSchema.LeaderWorkerInnerInitialMessage.payloadSchema, Effect.succeed(initial)))));
++                // Knowledge OS patch (patches/@livestore__adapter-web@0.5.0.patch): no limit. At most 100 requests of all tabs together
++                // were open at once, and every open tab holds two for good, so 50 of them left no place for anybody's changes.
++                const clientContext = yield* Layer.build(RpcClient.layerProtocolWorker({ size: 1, concurrency: Number.POSITIVE_INFINITY }).pipe(Layer.provide(BrowserWorker.layer(() => port)), Layer.provide(RpcWorker.layerInitialMessage(WorkerSchema.LeaderWorkerInnerInitialMessage.payloadSchema, Effect.succeed(initial)))));
+                 const client = yield* RpcClient.make(WorkerSchema.LeaderWorkerInnerRpcs).pipe(Effect.provide(clientContext), Effect.withSpan('@livestore/adapter-web:shared-worker:makeWorkerProxyFromPort'));
+                 // Prepare the web mesh connection for leader worker to be able to connect to the devtools
+                 const { node } = yield* WebmeshWorker.CacheService;
+@@ -125,18 +147,18 @@ const makeWorkerRunner = Effect.gen(function* () {
+             }).pipe(Effect.tapCauseLogPretty, Scope.provide(scope), Effect.forkIn(scope));
+         }).pipe(Effect.withSpan('@livestore/adapter-web:shared-worker:updateMessagePort'), Effect.tapCauseLogPretty),
+         // Proxied requests
+-        BootStatusStream: (payload) => forwardRequestStream('BootStatusStream', (client) => client.BootStatusStream(payload)),
++        BootStatusStream: (payload, options) => forwardRequestStream('BootStatusStream', (client) => client.BootStatusStream(payload), options),
+         PushToLeader: (payload) => forwardRequest('PushToLeader', (client) => client.PushToLeader(payload)),
+-        PullStream: (payload) => forwardRequestStream('PullStream', (client) => client.PullStream(payload)),
+-        StreamEvents: (payload) => forwardRequestStream('StreamEvents', (client) => client.StreamEvents(payload)),
++        PullStream: (payload, options) => forwardRequestStream('PullStream', (client) => client.PullStream(payload), options),
++        StreamEvents: (payload, options) => forwardRequestStream('StreamEvents', (client) => client.StreamEvents(payload), options),
+         Export: (payload) => forwardRequest('Export', (client) => client.Export(payload)),
+         GetRecreateSnapshot: (payload) => forwardRequest('GetRecreateSnapshot', (client) => client.GetRecreateSnapshot(payload)),
+         ExportEventlog: (payload) => forwardRequest('ExportEventlog', (client) => client.ExportEventlog(payload)),
+         GetLeaderSyncState: (payload) => forwardRequest('GetLeaderSyncState', (client) => client.GetLeaderSyncState(payload)),
+-        SyncStateStream: (payload) => forwardRequestStream('SyncStateStream', (client) => client.SyncStateStream(payload)),
++        SyncStateStream: (payload, options) => forwardRequestStream('SyncStateStream', (client) => client.SyncStateStream(payload), options),
+         GetLeaderHead: (payload) => forwardRequest('GetLeaderHead', (client) => client.GetLeaderHead(payload)),
+         GetNetworkStatus: (payload) => forwardRequest('GetNetworkStatus', (client) => client.GetNetworkStatus(payload)),
+-        NetworkStatusStream: (payload) => forwardRequestStream('NetworkStatusStream', (client) => client.NetworkStatusStream(payload)),
++        NetworkStatusStream: (payload, options) => forwardRequestStream('NetworkStatusStream', (client) => client.NetworkStatusStream(payload), options),
+         Shutdown: (payload) => forwardRequest('Shutdown', (client) => client.Shutdown(payload)),
+         ExtraDevtoolsMessage: (payload) => forwardRequest('ExtraDevtoolsMessage', (client) => client.ExtraDevtoolsMessage(payload)),
+         // Accept devtools connections (from leader and client sessions)

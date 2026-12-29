@@ -24,7 +24,9 @@ import http.client
 import urllib.error
 from xml.parsers.expat import ExpatError
 import urllib.request
+from contextlib import closing
 from datetime import datetime, timezone
+from itertools import zip_longest
 from pathlib import Path
 
 ROOTS = ("data", "blob", "graph")
@@ -72,6 +74,39 @@ def connect_ro(path: Path) -> sqlite3.Connection:
             raise
         db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=10)
     return db
+
+
+def keep_identity(failed: Path, returned: Path, workspaces: list) -> list:
+    """After a failed update: which workspaces of the copy in the data folder `returned` stay the same history as in `failed`, the folder the
+    newer version ran on.
+
+    The server gives a history whose file was copied new backend IDs, and a browser that synced with the former ones then stops, with the
+    change it still holds (apps/server/src/SyncHistory.ts, `layerChecked`; the row of `history_file` names the file). That is right when the
+    newer version added something: a browser may have received it. When both files hold the same backend IDs and the same events, no browser
+    can be ahead, so the row is made to name the returned file and the server keeps the IDs. It names the file, and is not only taken out,
+    so that a copy made of it before a server opened it still gets new IDs. What cannot be read is not the same, and neither is a failed
+    store whose own row names another file: it is itself a returned copy that waits for new IDs. It is here and not in `store_copy.py`
+    because this file can stand beside a former one."""
+    kept = []
+    for workspace in workspaces:
+        relative = Path("sync.sqlite") if workspace is None else Path("workspaces", workspace, "sync.sqlite")
+        try:
+            with closing(connect_ro(failed / relative)) as before, \
+                    closing(sqlite3.connect((returned / relative).as_uri() + "?mode=rw", uri=True, timeout=30)) as after:
+                named = before.execute("SELECT inode FROM history_file").fetchall()
+                if named not in ([], [((failed / relative).stat().st_ino,)]):
+                    continue
+                if any(one != other for question in ("SELECT store_id, backend_id FROM stores ORDER BY store_id",
+                                                     "SELECT store_id, seq_num, parent_seq_num, name, args, client_id, session_id FROM events ORDER BY store_id, seq_num")
+                       for one, other in zip_longest(before.execute(question), after.execute(question))):
+                    continue
+                after.execute("INSERT INTO history_file (id, inode) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET inode = excluded.inode",
+                              ((returned / relative).stat().st_ino,))
+                after.commit()
+                kept.append(workspace)
+        except (OSError, sqlite3.Error):
+            continue
+    return kept
 
 
 def _lsof(*arguments: str) -> subprocess.CompletedProcess:
@@ -192,7 +227,7 @@ class Ops:
     def _ordinary_state(self) -> dict:
         """The head of the history and the shape of each store file of the default workspace, read as they are (no program holds them)."""
         sc = _store_copy()
-        names, schemas, head = sc.named_schemas(self.clone), {}, 0
+        names, schemas, head = sc.named_schemas(self.clone), {}, None
         data = Path(self.profile["data"])
         for name, path in (("sync.sqlite", data / "sync.sqlite"), ("graph.sqlite", Path(self.profile["graph"]) / "graph.sqlite"),
                            ("door.sqlite3", data / "mdfy-pipeline" / "door.sqlite3")):
@@ -240,7 +275,8 @@ class Ops:
         digest = sc.sha256_file(Path(record["folder"]) / sc.COPY_FILE)
         return {"id": record["id"], "digest": digest, "counts": {"events": sum(record["history_heads"].values())},
                 "history_head": state["history_head"], "schemas": state["schemas"], "generation": self.generation,
-                "captured": record["finished"], "complete": record["complete"]}
+                "captured": record["finished"], "complete": record["complete"], "store": sc.store_mark(ctx.roots),
+                "accepted_losses": not record["complete"] and sc.copy_serves_update(record, data_root=Path(record["folder"]) / "data")}
 
     def snapshot(self) -> dict:
         if self.kind == "ordinary":
@@ -257,14 +293,28 @@ class Ops:
     def _manifest(self, snapshot_id: str, digest: str) -> dict:
         return self._library().receipt(self.backup_parent() / snapshot_id, digest)
 
+    def _verified_update_copy(self, snapshot_id: str, digest: str, *, restoring: bool = False) -> dict:
+        """A checksum covers the files we copied. The history may also name originals we never found: only those the person has accepted as lost."""
+        sc = _store_copy()
+        folder = self._copy_folder(snapshot_id)
+        if not digest:
+            raise sc.CopyError("copy_damaged", sc.COPY_FILE)
+        record = sc.read_copy(folder, expected_digest=digest)
+        if record.get("id") != snapshot_id:
+            raise sc.CopyError("copy_damaged", sc.COPY_FILE)
+        # Earlier updates saved the completeness flag only in the journal. When recovering such an update,
+        # require the original digest and the full, clean inventory. New updates also require the flag on disk.
+        if not sc.copy_serves_update(record, allow_legacy=restoring, data_root=folder / "data"):
+            raise sc.CopyError("snapshot_incomplete")
+        sc.verify_copy(folder, record)
+        return record
+
     def verify(self, snapshot_id: str, digest: str) -> bool:
         if self.kind == "ordinary":
             sc = _store_copy()
             try:
-                folder = self._copy_folder(snapshot_id)
-                record = sc.read_copy(folder)
-                sc.verify_copy(folder, record)
-                return sc.sha256_file(folder / sc.COPY_FILE) == digest
+                self._verified_update_copy(snapshot_id, digest)
+                return True
             except (sc.CopyError, OSError):
                 return False
         try:
@@ -282,19 +332,19 @@ class Ops:
         return max(0.0, (datetime.now(timezone.utc) - captured).total_seconds())
 
     # -- generations ---------------------------------------------------------------------------------------------------
-    def _ordinary_restore(self, snapshot_id: str) -> int:
+    def _ordinary_restore(self, snapshot_id: str, digest: str) -> int:
         """Returns the copy made before the update into new folders beside the present ones, without comparing, and switches the pointer.
         There is no former store to go back to: the newer code has written in it (SPEC-329, B3). `left` names it for Status."""
         sc = _store_copy()
         ctx = self._context()
         folder = self._copy_folder(snapshot_id)
-        record = sc.read_copy(folder)
-        sc.verify_copy(folder, record)
+        record = self._verified_update_copy(snapshot_id, digest, restoring=True)
         generation, new = sc.new_roots_for(ctx.roots, ctx.next_generation(), None)
         if not sc.room_for_restore(record, new):
             raise SystemExit("insufficient_space")
         sc.restore_files(folder, record, new, {role: sc.store_file_content(ctx.install, role) for role in sc.ROLES})
         sc.rewrite_paths(new, record["roots"], record)
+        keep_identity(Path(ctx.roots["data"]), Path(new["data"]), record.get("workspaces", [None]))
         sc.write_pointer(self.state, {"generation": generation, "kind": "ordinary", "roots": new, "install": ctx.install,
                                       "release": record.get("release"), "previous": None, "after_failed_update": True,
                                       "left": {"roots": ctx.roots, "why": "failed_update", "at": sc.utc_now()}})
@@ -305,7 +355,7 @@ class Ops:
         then switches the pointer. The old generation is left as it is."""
         # A failed attempt leaves its roots as they are (KwizBackup's rule): the next attempt takes the next number.
         if self.kind == "ordinary":
-            return self._ordinary_restore(snapshot_id)
+            return self._ordinary_restore(snapshot_id, digest)
         taken = [int(p.name[1:]) for p in (self.state / "generations").glob("g[0-9]*") if p.name[1:].isdigit()]
         generation = max([self.generation, *taken]) + 1
         base = self.state / "generations" / f"g{generation}"
@@ -424,8 +474,34 @@ class Ops:
         return all((module / ".venv" / "bin" / "python").exists() for module in modules)
 
     NOT_RUNNING = frozenset({"disabled", "pipeline_disabled", "not_configured", "model_not_configured"})
+    # The graph gives the first reason only (`GraphRun.ts`): the pipeline, then a key that is waited for, then the settings and the data.
+    KEY_WAITED = frozenset({"key_missing", "key_file_unsafe", "harness_key_missing"})
+    BEHIND_A_KEY = frozenset({"key_by_variable", "egress_none", "harness_not_configured", "harness_key_by_variable", "harness_egress_none",
+                              "harness_profile_refused", "spend_cap_invalid", "graph_not_set_up"})
+    SETTINGS = BEHIND_A_KEY - {"graph_not_set_up"}       # of the models file and the LaunchAgent: no version of the app changes them
 
-    def healthy(self, status: dict, snapshot_events: int, graph_before: str | None = None) -> bool:
+    @staticmethod
+    def graph_well(service: dict, before: str | None, key_absent, set_up) -> bool:
+        """The graph has no phase and no start count (SPEC-329, D1): it is well when it is idle or busy, or when it gives the reason it gave
+        before the update (`graph_not_set_up`); stopped is not, and neither is a reason that is new. Two new ones are no fault of the version:
+        a key that is really not to be had on this Mac (`key_absent(reason)`), and a setting or a graph not set up where the reason before,
+        the pipeline or a key, hid what stood behind it. A graph whose file is there (`set_up()`) is not one that is not set up."""
+        state, reason = service.get("state"), service.get("reason")
+        if state in ("idle", "busy"):
+            return True
+        if state == "stopped" or reason is None:
+            return False
+        if reason in Ops.KEY_WAITED:
+            return reason == before or key_absent(reason)
+        if reason == before:
+            return True
+        return reason in Ops.BEHIND_A_KEY and (before == "pipeline_not_ready" or before in Ops.KEY_WAITED) and not (reason == "graph_not_set_up" and set_up())
+
+    def _graph_file(self, workspace: str | None) -> Path:
+        folder = Path(self.profile["graph"]) if workspace is None else Path(self.profile["data"]) / "workspaces" / workspace / "graph"
+        return folder / "graph.sqlite"
+
+    def healthy(self, status: dict, snapshot_events: int, graph_before: str | None = None, workspace: str | None = None) -> bool:
         """"Complete health" (SPEC-324, B5) is that every service reports and the start events are read: each service has either
         a phase or the code that says why it has none (disabled, not configured), and a service that has a phase is past
         starting and has its start count. The migrations are finished and the history holds the snapshot's."""
@@ -437,10 +513,9 @@ class Ops:
             if reason in self.NOT_RUNNING or service.get("state") == "disabled":
                 continue   # documented: the service is switched off or has nothing configured to run
             if name == "graph":
-                # The graph has no phase and no start count (SPEC-329, D1): it is well when it is idle or busy, or when it gives the reason
-                # it gave before the update (`graph_not_set_up`); stopped is not, and neither is a reason that is new.
-                state = service.get("state")
-                if state not in ("idle", "busy") and (state == "stopped" or reason is None or reason != graph_before):
+                if not Ops.graph_well(service, graph_before,
+                                      lambda key: _store_copy().graph_key_absent(self.profile["data"], workspace, self.agent_environment(), key),
+                                      lambda: self._graph_file(workspace).is_file()):
                     return False
                 continue
             # Anything else must be `ready` with its start count read: a child that is down, starting, stopping or unknown fails.
@@ -450,7 +525,7 @@ class Ops:
         pinned = _store_copy().named_schemas(self.clone) if self.kind == "ordinary" else self._library().SCHEMAS
         if any(pinned.get(name) != shape for name, shape in state["schemas"].items()):
             return False
-        return state["history_head"] >= snapshot_events
+        return state["history_head"] is not None and state["history_head"] >= snapshot_events
 
     def _statuses(self) -> dict:
         """The status answer of every workspace by its name (`-` is the default one)."""
@@ -473,7 +548,7 @@ class Ops:
         least the copy's head."""
         sc = _store_copy()
         roots = self._context().roots
-        if not all(self.healthy(answer, 0, graph_before.get(name)) for name, answer in self._statuses().items()):
+        if not all(self.healthy(answer, 0, graph_before.get(name), None if name == "-" else name) for name, answer in self._statuses().items()):
             return False
         if sc.schema_differences(roots, sc.named_schemas(self.clone), live=True):
             return False

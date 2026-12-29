@@ -1,5 +1,7 @@
 # Install from scratch
 
+Already running the November build or the corrected pilot? See [First upgrade from November or the pilot](#first-upgrade-from-november-or-the-pilot). **KWIZ.command** can download and build a release for you.
+
 This is the order in which a person, or an agent working for one, installs Knowledge OS on a clean Mac and brings every stage to work: a file in a watched folder becomes a Markdown note, the note gets a description, search finds it by words and by meaning, and "Update graph" turns people, organisations and tasks in it into objects with links.
 
 [deployment.md](deployment.md) is the reference for running an installed copy: the LaunchAgent, HTTPS, the watched folders, updates and going back. This guide follows it where it already says enough, and adds what it doesn't: the large files, the Harness, Docling, the graph and the order of the first start. Paths below are examples: replace `/Users/USER`, `<DATA_DIR>` and the other placeholders with the machine's own, and keep those values on the machine, never in this repository.
@@ -7,6 +9,7 @@ This is the order in which a person, or an agent working for one, installs Knowl
 ## What you need
 
 - **A Mac with Apple Silicon.** Node is installed as its `darwin-arm64` build, the Harness container image is `linux/arm64`, and Docling runs under macOS's `/usr/bin/sandbox-exec`.
+- **A Mac that only you use.** Knowledge OS has no sign-in. Every program, under every account of this Mac, can open the page and MCP and read and change the whole library. Don't install it on a Mac that others use, don't add an account for someone else later, and let only your own devices reach it.
 - **About 20 GB free disk** for the tools and models below: the search module's environment with torch (about 1 GB), the BGE-M3 model (about 2.3 GB), the Docling runtime and its weights (about 2 GB), the Whisper file (1.6 GB), the Harness image (about 2.3 GB), plus the Lake, the blobs and the notes, which grow with the watched folders.
 - **The network during the install.** After it, conversion, search by words and Whisper run on the Mac; the models declared `cloud` in the models file need the network.
 - **An administrator** for Homebrew, Docker and Full Disk Access.
@@ -236,6 +239,8 @@ unset KEY
 
 Or keep it in the Keychain ([deployment.md](deployment.md), the same section). Search, the graph and the Update graph button take a key only from a file or the Keychain, never from a variable.
 
+A key that is missing, unsafe or refused stops only the jobs that need it. What to do then is in [operations.md](operations.md#a-key-that-is-missing-or-refused).
+
 ## The models file
 
 `<DATA_DIR>/models.toml` says which model does each job, with which key, and what may leave the Mac. [models.example.toml](models.example.toml) explains every section; the file below is a complete working one for an `owner` instance with every stage on, with the provider orders every stage was checked with. The search index keeps the size of the vectors it was built with: change the `embed` model, or set its `dimensions`, only on an empty index ([deployment.md](deployment.md), "The search module", how to delete it). Create `DATA_DIR` first (`mkdir -p "<DATA_DIR>"`), write the file there and `chmod 600` it. For an install with local models only, use [the complete file for local models only](#a-complete-file-for-local-models-only) instead of this one.
@@ -371,6 +376,8 @@ Check it before the first start; it sends nothing and prints what leaves the Mac
 cd ~/Applications/knowledge-os/apps/mdfy-pipeline
 uv run --locked memory-os config check --config "<DATA_DIR>/models.toml"
 ```
+
+A `WAITING` line names a key that is not there or not safe, the place where it is expected and the jobs that wait for it. After a restore put each named key back. Notes, intake and word search work meanwhile.
 
 ## Nothing leaves this Mac
 
@@ -570,21 +577,37 @@ Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) ca
    - `CONFIG_CHECKED`, then `MODEL_JOB_CONFIGURED` for each job of the models file;
    - `DOCLING_RUNTIME_CHECKED outcome=available`;
    - `READY_VALIDATED`.
-2. **Set up the graph, best before the first folder.** The graph writes only into a Lake it marked itself. Do it first if you can: the first descriptions then have typed mentions, and the graph's cost comes file by file. Folders and files that are there already stay as they are, and the same commands set the graph up after them. After a refusal or a stop at any point, run the same four commands again, the last one too, since it writes the list of types. From the clone, with the server running:
+2. **Set up the graph, best before the first folder.** For an eligible first upgrade in Finder, use [the installer’s graph dialog](#set-up-the-first-graph-in-finder). The following commands cover manual setup. The graph writes only into a Lake it marked itself. Do it first if you can: the first descriptions then have typed mentions, and the graph's cost comes file by file. Folders and files that are there already stay as they are, and the same commands set the graph up after them. For an upgraded installation, use its current Library address and active graph folder. The installed service records its active roots in `<state folder>/generation.json`. A named workspace uses its own address and store as shown below. If a graph has run here before, recover its original store and mark before proceeding. From the clone, with the server running:
 
    ```sh
-   G="<GRAPH_DATA_DIR>"
+   G="<active graph folder>"
+   MCP="http://127.0.0.1:<PORT>/mcp"  # for a named workspace use /w/<id>/mcp
    run() { PYTHONPATH=apps/graph/src apps/mdfy-pipeline/.venv/bin/python -B -m kos_graph "$@"; }
    run prepare --data "$G"
    run owner --data "$G" --name "<the owner's full name>" --alias "<another form of it>" --alias "<the short name as in the notes>"
-   run lake mark-test --url http://127.0.0.1:<PORT>/mcp --data "$G" --with-files
+   run lake mark-test --url "$MCP" --data "$G" --with-files
+   ```
+
+   If marking reports `own_types`, check that this workspace has **never had a graph**. A fresh store or a missing mark cannot establish that. Check the active folder and take a verified whole-store backup. On an upgraded installation run `./store backup` from the installed commands folder and require exit 0. To keep graph definitions separate in **this same library**, repeat marking with the additional option. You can also choose this policy for an empty library by using this command for its first mark:
+
+   ```sh
+   run lake mark-test --url "$MCP" --data "$G" --with-files --separate-user-types
+   ```
+
+   Check for `"mark": "new"`, a marker and `"mode": "separate_user_types"` in the result. Graph types can share a label such as Person with the user's type. Open the original objects by ID in the Library to check their fields and links. On a later check, the ordinary command with `--with-files` reports `"mark": "already"` and the same marker and mode. The scripted upgrade leaves graph setup to the operator.
+
+   If setup stops, run the same command again with the same address and folder. It first looks in the Lake for the write that was cut off and can wait up to 45 seconds. A first marking finished this way reports `"mark": "resumed"`, or `new` if nothing of it had been recorded. If it refuses, do what its `message` says and see [the reason below](#when-a-stage-does-not-run).
+
+   After marking succeeds, export the registry:
+
+   ```sh
    run registry show --data "$G" --json > "$G/mention-types.json"
    ```
 
-   Give every form of the owner's name in this step, each with its own `--alias` (the option can be repeated), before the first "Update graph": the full name, and the short name as it stands in the notes. A form given later does not join the persons already made. For example, for an invented owner: `run owner --data "$G" --name "Alex Q. Example" --alias "Alex Example" --alias "Alex"`.
+   Use the same library owner's name and aliases whenever repeating setup. Give every form of the owner's name, each with its own `--alias` (the option can be repeated), before the first "Update graph": the full name, and the short name as it stands in the notes. A form given later does not join the persons already made. For example, for an invented owner: `run owner --data "$G" --name "Alex Q. Example" --alias "Alex Example" --alias "Alex"`.
 
-   The last line writes the list of types that format-2 descriptions sort mentions into. Write it again after each release of new types applied from the inbox; each description reads it anew.
-   For another workspace, make it first (the sidebar's head, "New workspace…", or `curl -X POST -H 'content-type: application/json' -d '{"name": "<name>"}' http://127.0.0.1:<PORT>/workspaces`, which answers its `id`), then set up its own graph store the same way, with its own address and store, before or after its folders:
+   The registry export writes the list of types that format-2 descriptions sort mentions into. Write it again after each release of new types applied from the inbox; each description reads it anew.
+   To set up a different workspace intentionally, make it first (the sidebar's head, "New workspace…", or `curl -X POST -H 'content-type: application/json' -d '{"name": "<name>"}' http://127.0.0.1:<PORT>/workspaces`, which answers its `id`), then set up its own graph store the same way, with its own address and store, before or after its folders:
 
    ```sh
    G="<data directory>/workspaces/<id>/graph"
@@ -597,15 +620,19 @@ Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) ca
    Then, with the server stopped, add `"settings": {"MEMORY_OS_MENTION_TYPES_FILE": "<data directory>/workspaces/<id>/graph/mention-types.json"}` to that workspace's entry in `<data directory>/workspaces.json` (the path is absolute and inside its directory), and start the server again; without it the workspace's format-2 descriptions leave mentions untyped. Write the file again after each release of new types, as above.
 
    A new workspace has no `models.toml` and no Harness settings, and nothing of it leaves the Mac until they are written ([deployment.md](deployment.md), "Workspaces"). Its folders are added in the web app at `/w/<id>/`.
-3. **Start the app once, then run `setup`.** `setup` needs the app to have started once (`app_never_started` otherwise), a `DATA_DIR` in the plist (`data_dir_not_set`), a store of this release (`store_from_earlier_build`, naming the store) and a backup folder that holds no root, state folder, clone or watched folder (`backup_folder_unsuitable`). Choose the backup folder on another disk if you can. From the clone:
+3. **Start the app once, then run `setup`.** `setup` needs the app to have started once (`app_never_started` otherwise), a `DATA_DIR` in the plist (`data_dir_not_set`), a store of this release (`store_from_earlier_build`, naming the store) and a backup folder that holds no root, state folder, clone or watched folder (`backup_folder_unsuitable`). Choose the backup folder on another disk if you can. `setup` makes the backup folder when the folder around it exists, and a missing graph folder. `store_missing` means that the folder with the data or the originals is not there. **Update** and a restore of another version need git. If this Mac has none, run `xcode-select --install`; without it they end with `git_missing`.
+
+   Choose a place for the state folder outside `DATA_DIR`, `BLOB_DIR` and `GRAPH_DATA_DIR`, such as `~/Library/Application Support/Knowledge OS state`. `setup` does not check this, and a state folder inside one of them stops the daily copy. From the clone:
 
    ```sh
    /usr/bin/python3 apps/updater/updater.py setup --clone "<clone>" --state "<state folder>" --plist ~/Library/LaunchAgents/<label>.plist --backups "<backup folder>"
    ```
 
-   It writes `knowledge-os-store.json` into each of the three folders and the backup folder, and a pointer to the current folders. It leaves a small folder (`<state folder>/commands`) with **Update**, **Status** and the command `store`, and in it the folder `package`, where the files of a new version go ([operations.md](operations.md), "Updating"). To name another backup folder later, run `setup` again: it changes only that and never the store in use. A backup folder that holds the copies of another install is refused. From now on the launcher looks for the three store files before each start: if a disk is away it starts no server, creates nothing, looks every 10 seconds and starts by itself when the disk is back; **Status** names the missing path.
+   It writes `knowledge-os-store.json` into each of the three folders and the backup folder, and a pointer to the current folders. It leaves a small folder (`<state folder>/commands`) with **Update**, **Status** and the command `store`, and in it the folder `package`, where the files of a new version go ([operations.md](operations.md), "Updating"). It records where this Terminal finds pnpm and uv, and **Update** builds with them later: if pnpm is not in a usual place, run `setup` from a Terminal where `pnpm` works. To name another backup folder later, run `setup` again: it changes only that and never the store in use. A backup folder that holds the copies of another install is refused. From now on the launcher looks for the three store files before each start, and waits when a disk is away ([operations.md](operations.md#a-disk-that-is-away-full-or-closed)).
+
+   Then open **Копия на диск** in the `Knowledge OS` folder of your home folder, or in `Knowledge OS (<port>)` for a second installation, and choose an external disk ([operations.md](operations.md#copies-by-themselves)). Until you do, the only copies are in the backup folder, and no copy is made by itself.
 4. **Make a first copy and a restore, on a folder with invented files.** Add a folder with a few invented files (step 5), then `store backup`: it closes the app, copies, checks and starts the app again; exit 0 is a whole copy, 3 a copy with originals missing (named), 1 no copy. Then `store restore` lists the copies, `store restore <ID>` restores into new folders `knowledge-os-g<N>` beside the old ones, `store back` returns to the former folders ([operations.md](operations.md), "Backing up and restoring"). To leave the test behind, run `store new-store`: it starts an empty store beside the old one with only `models.toml`, switches to it and deletes nothing; delete by hand the folders it prints, the test copies, the test folder and the logs. The reset by hand in [deployment.md](deployment.md) is not for an install that was set up. Then run the graph set-up of step 2 again, all of it, before or after the person's own folders (before is better: the new store has no list of mention types until its last line writes one, and descriptions made earlier leave mentions untyped; the graph reads the whole note and types what it finds itself, so nothing has to be described again). `G` is now the new store's graph folder, not the one in the plist: `store new-store` prints the new folders (a graph folder inside the data folder is `graph` in `knowledge-os-g<N>`), and `roots` in `<state folder>/generation.json` names it at any time. Other workspaces are made anew too.
-5. **Add the watched folders**, in the web app: [deployment.md](deployment.md), "The watched folders". Give the `node` binary Full Disk Access first if a folder is in Documents, Desktop, Downloads or iCloud Drive.
+5. **Add the watched folders**, in the web app: [deployment.md](deployment.md), "The watched folders". If a folder is in Documents, Desktop, Downloads or iCloud Drive or on another disk, stay at the server's Mac and answer "Allow" when macOS asks, or first give Full Disk Access to the program the LaunchAgent starts (`python3` with the updater, `node` without it).
 
 ## Check each stage
 
@@ -620,11 +647,155 @@ Add a folder that holds one small PDF, one scanned page, one DOCX and one short 
 | Search | `PORT=<PORT> pnpm --silent run search "<a word from the PDF>"` in the clone finds the file ([development.md](development.md), "Search by hand"). The command takes `PORT` from its own shell, not from the plist, and asks port 8100 when it is not set, so with another port it answers "No Knowledge OS server answered" without it; the search page finds it by a phrase it does not contain word for word |
 | Graph | In the Library, "Update graph" is offered; after a run the owner and the people named in the files are objects with links. The first press reads every described file's note: with a cloud model it costs what the notes would have cost one by one, in one go. On the Harness route the line under the button shows the cap of one run, and a run that reaches it stops; on the direct route the page shows neither the number of notes nor a cost before the first press, and a run stops after two hours. The next press goes on and does not read the finished notes again |
 
+## Find local installations on a Mac
+
+This inspection is optional. The [first upgrade](#first-upgrade-from-november-or-the-pilot) lists the installations for you.
+
+From the prepared checkout, run `./apps/updater/Upgrade.command --list` as the signed-in user. This read-only command prints JSON. It checks regular plist files owned by that user in `~/Library/LaunchAgents`, including stopped services. It recognizes direct Node launches and the installed launcher. Manual starts, other wrappers and plists elsewhere are outside its scope.
+
+- Match the `checkout`, `label` and configured `port`. For a scripted upgrade, keep the full `plist` path. The filename can differ from the label.
+- `running` confirms that the matching job or its server child owns the listener. `inactive` means absent or idle. For `unconfirmed`, check `reason` before proceeding.
+- `revision` is the checkout's Git HEAD when known. It cannot establish which code is in memory, the active data location or whether an upgrade is safe. `pilotPatch: true` requires both corrected broker files. A `managed` launch form says nothing about the release date.
+- Check `skippedErrors` even for an empty list. A failure to read the directory exits with an error.
+
+An authorized local MCP client can start `./apps/updater/Upgrade.command --mcp` over stdio and call `list_installations` with `{}` for the same inventory. Diagnostics go to stderr. Match `operationId` to `operation_id` there. Neither discovery mode selects an installation or starts an upgrade.
+
+## First upgrade from November or the pilot
+
+Use this once for a **running ordinary LaunchAgent** on November `d01c2d5` or pilot `edc0298` with its two-broker input correction. It upgrades one library at the same address. It cannot merge libraries, adopt a protected profile or handle additional workspaces.
+
+With two installations, upgrade one, check it, then open the same file again for the other. Each keeps its own address, folders and history. Nothing joins two libraries into one.
+
+Keep the old checkout, data folders and watched files in place. Use absolute paths for tools and model assets outside the old checkout and data folders. Leave room in your home folder for the application and its dependencies, a verified copy of your library, a new store and migration scratch space: at least four times the size of the library.
+
+Put every key the models file names in its place before you begin ([Keys](#keys)). A missing key does not stop this upgrade, but the jobs that need it wait. A setup without a models file refuses the start of the pipeline without its key.
+
+### First upgrade with one file
+
+1. Sign in on the Apple Silicon Mac as the user running the service. Keep its Node 24 or newer in place. You need Apple's Command Line Tools with Git and system Python 3.9 or newer, the Mac's `launchctl`, `lsof`, `ps`, `osacompile`, `codesign`, `curl` and `tar`, and internet access. Check that the service is running.
+2. Double-click the executable **KWIZ.command** in Finder. It can be anywhere, by itself. Leave Terminal open to follow progress. macOS can hold back a file that a browser, mail or a messenger brought. Go on only if the file came from the maintainer:
+   - It says **Not Opened**: press **Done**. Open **System Settings → Privacy & Security** («Системные настройки → Конфиденциальность и безопасность»), scroll to **Security** and press **Open Anyway** («Все равно открыть») beside KWIZ.command. The button stays for about an hour after your try. macOS asks for the login password of this Mac.
+   - It says that you do not have the access privileges to run it: the transfer took its executable permission. Run `chmod +x ~/Downloads/KWIZ.command` in Terminal, with the file's own place, and open it again.
+3. Wait for the Russian dialog. The old service stays available during download and build. Finish syncing, close browser tabs and MCP clients and pause changes to watched folders. Continue with [Upgrade in Finder](#upgrade-in-finder), step 3.
+
+The file asks GitHub for the latest published stable release of `rubywwwilde/knowledge-os`. Its tag must be `vX.Y.Z` with three decimal numbers without extra leading zeros, and its commit must be part of `main`. The command checks out that exact commit, even if development has moved on. If there is no release, the release lacks the upgrade tools or a check fails, the command stops. Check the message in Terminal. A missing compatible release requires the maintainer to publish one.
+
+Each service gets a separate checkout and build tools under `~/Library/Application Support/KWIZ Releases/`. This file downloads and verifies Node 24.15.0, pnpm 11.10.0 and uv 0.11.7. The release must specify that pnpm version. The command installs from the frozen pnpm lockfile, builds the web app and syncs the locked pipeline and search environments with Python 3.14. No GitHub login, manual build or global package installation is required.
+
+The service keeps its original absolute Node path and looks for uv in its new tools folder first. Keep the existing Node installation and the `KWIZ Releases` folder available across restarts. An interrupted build may leave a partial folder. A fresh build uses a separate folder.
+
+The download covers the application. Configure [media and conversion tools](#tools), [model files and runtimes](#large-files), Docker, model servers and [provider permissions](#the-models-file) separately as needed.
+
+**After an interruption**, correct any reported problem and open **KWIZ.command** again. An unfinished switch takes priority over a new download. Check the same service and destination, then confirm recovery. Cancel leaves the attempt available. If the saved files or target disagree, keep both stores and the recovery folders and ask the maintainer for help. Never start the old service manually.
+
+What the file does next depends on how far the earlier attempt went:
+
+- **It did not start, or it failed and the library stayed on its old version.** The file asks GitHub for the latest release. Choose the saved version or the latest one, then the library if asked. Without a connection it continues with the saved version. You can correct the service's settings before you reopen the file. If the upgrade had started and was returned, choose the latest version after such a change.
+- **The saved build no longer passes its checks, and no switch is unfinished.** The file prepares the latest release and asks for confirmation in the next window.
+- **It finished, but the present state cannot be confirmed.** The file says so, then prepares the latest release for another library. It names the commands folder and, when it can, the address and backup. If the service was only stopped or still starting, start it and open the **Upgrade.command** named there to see the result and graph setup again.
+
+Starting again keeps the earlier build and attempt folders.
+
+**After success**, the downloaded file can be moved or removed. Follow the backup instructions below. Use the installed **Update** for subsequent packages. It uses the tools of this installation. Keep `KWIZ Releases` and the app's own Node in place.
+
+### Prepare a checkout yourself
+
+For the checkout's **Upgrade.command** or the scripted mode, give each LaunchAgent its own permanent Git checkout of the new release. A later **Update** changes the code in that folder. A folder already in use by another installation or reserved for its unfinished upgrade cannot take a second library.
+
+Follow [Clone and build](#clone-and-build) for the new folder, including the web build and both Python environments. The command needs the existing Node 24 or newer, Python 3.9 or newer, `uv`, Git and the Mac's `launchctl` and `lsof`. It records where it finds pnpm and uv, and the installed **Update** builds with them later. If pnpm is not in a usual place, start the command from a Terminal where `pnpm` works.
+
+### Upgrade in Finder
+
+Upgrade only on [a Mac that only you use](#what-you-need).
+
+1. Sign in as the user who runs the service. Let pending edits sync, close the app's tabs and disconnect MCP clients. Pause changes in watched folders. The old server cannot count open clients. Keep it running until the command stops it.
+2. In the **new** folder open `apps/updater` and double-click **Upgrade.command**. Terminal opens and shows progress. Leave it open until the result appears. Look for **KWIZ** in the Dock while each dialog is open. The command uses macOS's `osacompile` and `codesign` to create a temporary app for each dialog with its own identifier and a local ad hoc signature. It removes the app when the dialog exits.
+3. In the Russian dialog, match the **old** installation by version, port and service name. Select it and click **Далее** (Next). Unavailable rows show the reason. If the service is missing, check [which installations the command can find](#find-local-installations-on-a-mac).
+4. Check the service address and the destination folder and revision. Click **Обновить** (Upgrade) to proceed. **Отмена** (Cancel) is the default in both dialogs. It leaves the service and any unfinished work as they were.
+
+The command checks the selection again before stopping that agent. If the installation has changed, reopen the command and check the selection afresh. The upgrade verifies the originals and migrates a separate copy offline. The old code and data stay where they were. The new store, private recovery files, launcher and commands live under `~/Library/Application Support/KWIZ Upgrades/`. Keep that directory and the new checkout in place.
+
+The original label, port and watched folders carry over. The pilot keeps its model settings. The November build had no pipeline, so the upgrade stops if it finds an unexpected `models.toml` in that installation. Without a models file the new service defaults to local models only. Choose providers and permissions separately under [The models file](#the-models-file).
+
+**After an interruption or error**, resolve the reported problem and reopen the file you started with. For **Upgrade.command**, use the same prepared folder. If a failed attempt left the library on its old version, you can also use another prepared folder or a newer release. It starts from the service's current settings. For **KWIZ.command**, follow [the one-file recovery instructions](#first-upgrade-with-one-file). If there is an unfinished upgrade, select **Продолжить** (Resume) for that service and confirm again. If the command stopped before saving an upgrade, select the original service again. Keep both stores and the journal. Before activation is committed, recovery can restart the old service. After commitment it resumes only the new store, even if startup failed. Never start the old service manually.
+
+When the upgrade stops, the dialog and Terminal give a code in brackets. An installation that cannot be chosen shows the reason in words in its row instead: `inactive` is «запустите старую службу», `port_in_use` is «порт занят другой программой», `launcher_waits` is «новая версия ждёт, причину назовёт её страница». A stop during the download shows «Код проверки» and says what to do. These are the ones you can put right yourself; then open the same file again:
+
+| Code | What it means and what to do |
+|---|---|
+| `inactive` | The old service does not run. Start it |
+| `history_missing`, `store_missing` | The library's history, or one of its folders, is not there. Connect its disk or give access to it |
+| `insufficient_space` | Free space on the disk of your home folder: at least four times the size of the library |
+| `incomplete_backup` | The app's own copy of a file is missing or damaged. The old service runs again and its library is unchanged. Open it, upload each named file again with **Upload file**, an earlier version as that version, and open the same file again. Without the file the upgrade does not pass. If the message names no file, there is nothing to upload: ask the maintainer |
+| `store_in_use` | Another program holds a file of the library. Quit it |
+| `store_changed` | A file of the library itself changed while it was copied, although the old service was stopped. Close every program that uses the library's folders, such as a sync or clean-up program |
+| `source_changes` | The old checkout has local changes. Ask the maintainer |
+| `unsupported_workspaces` | The library has, or had, workspaces besides the default one. This upgrade does not take it |
+| `store_overlap`, `watched_overlap` | The library, the program's folder or a watched folder lies inside another of them. Ask the maintainer |
+| `git_missing` | Run `xcode-select --install` and wait for its end |
+| `service_preparing` | A long history takes long, and the work goes on by itself. Wait, then open the same file again |
+| `port_in_use` | Another program has the port. If the switch was already confirmed, quit that program or restart the Mac, and do not start the former version |
+| `launcher_waits` | The new version waits. Open its address: the page says what is missing, usually the folder of the library, access to it, or space on the disk. Correct that |
+
+**The way back.** Until the switch is confirmed, a failed attempt starts the old service on its own library. After it, no command returns the old release, and the pilot refuses the new store. The old checkout and data folders stay as they were. The attempt's folder under `~/Library/Application Support/KWIZ Upgrades/` holds a verified copy of the old library in `legacy` and a copy of the new library, made before its first start, in `backups`. Keep all of them. Work added after the switch is only in the new library, so ask the maintainer before you use an old one.
+
+**On success**, the dialog shows the release, the verified legacy copy and the commands folder, and names the next step. When you close it, the folder with this installation's files opens: `Knowledge OS`, or `Knowledge OS (<port>)` for a second installation on this Mac. You can copy the paths from the dialog. Open the same address and go to **Models → Storage and backup**. The upgrade keeps the legacy archive for the earlier release and verifies a separate whole-store backup of the migrated installation before starting it. Check the time and health of that backup there. After adding new work, run `./store backup` from the commands folder. Use **Update** there for later releases. Both initial copies are on this Mac's own disk. Open **Копия на диск** in that folder and choose an external disk. Each installation needs its own choice. Until you do, no other copy is made by itself ([operations.md](operations.md#copies-by-themselves)).
+
+What the new version makes again by itself, what waits for your press and what stays as it is: [operations.md](operations.md#what-an-update-makes-again).
+
+The browser opens a separate local copy for the installation. If the old copy holds changes the server had not confirmed, or the browser can't tell, a notice says so, with the least number of changes when it is known. Keep the site data and the old tabs. **Close** hides the notice for that copy and deletes nothing. In a rare case, when the earlier release was stopped while it was receiving changes, it had already lost some, so no notice is not proof that everything arrived. A tab of the earlier release that stayed open says that the server's history was replaced. Do not clear the site's data, although its text suggests that: it deletes the old copy at once. Copy any local-only work out of that tab, then reload it. Refresh the new tab if it was open during the change. Server history cannot recover a draft that never reached it.
+
+Adding a model does not automatically send existing notes for enrichment. In the Note panel, use **Enrich again** for a current document that retained its base when enrichment was unavailable. If an older DOCX, PDF or CSV lacks the sections needed for enrichment, this same request rereads the retained original locally before asking the model for a description. A note is kept as it is, and no model is asked, when it holds text that a page model read from pictures or pages, or when the local reading of a Word file reports missing text that the note has. Operations then says why. The same happens when the original cannot be read here: it is missing or changed, or Docling is not set up ([The Docling runtime](#the-docling-runtime)). Correct that, then use **Enrich again**. A PDF is not compared: rereading it leaves out running page headers and footers. Reading a Word file keeps the words of a link but not its address, and leaves out the description written for a picture. The original file keeps all of these. No new upload is needed. The description may cost up to USD 0.50. The same model policy, authorization and spending checks apply. Multiple files with identical bytes share the result. Verify the search model separately. For manual graph setup or a named workspace, see [First start, step 2](#first-start-in-order).
+
+### Set up the first graph in Finder
+
+When you double-click **KWIZ.command** or a prepared **Upgrade.command** in Finder, the installer verifies the first upgrade before offering graph setup for the eligible default library. Check the service name and address in the Russian dialog. The upgrade is already complete. You can choose **Позже** (Later) and use the library immediately.
+
+To set up now, confirm that this library has **never had a graph**, enter the library owner's full name, add any other forms used in notes one at a time, and confirm setup. If you are unsure about the library's history, choose **Позже**. The installer creates separate graph definitions alongside your own types, even if both have a label such as Person. It also saves the mention types used by format-2 descriptions. Setup makes no model calls and costs nothing. Configure models and search separately. Running **Update graph** in the Library is a later action that can incur model charges.
+
+To return after **Позже**, open the active installation's checkout in Finder and double-click **apps/updater/Upgrade.command**. It checks the same installation and asks for fresh confirmation. Its verified whole-store backup must still match the current library history. If the history has advanced, follow the backup guidance in the dialog. If setup reports a partial write, keep the library and its graph store together and ask the maintainer for recovery help before another attempt.
+
+### Scripted first upgrade
+
+The same preparation and pause in edits apply. This command proceeds **without dialogs** and performs only the upgrade. The stdio MCP tool provides discovery only. Use the absolute path of one existing plist from [Find local installations on a Mac](#find-local-installations-on-a-mac), replacing the example below. For recovery, repeat it with the same path from the same checkout.
+
+```sh
+./apps/updater/Upgrade.command --plist "$HOME/Library/LaunchAgents/<filename>.plist"
+```
+
+On success, the `UPGRADE_COMPLETED` event lists the release, the verified legacy copy and the commands folder. Its `counts.history_without_notes` counts older versions that lacked a note. Their original files are preserved.
+
 ## Update
 
 [deployment.md](deployment.md), "Update", then the parts below that changed.
 
 With the **Update** command ([operations.md](operations.md)), an open browser tab of the app holds the update: it waits for up to an hour, and goes on by itself when every tab is closed.
+
+Files read by the earlier version keep their text. If this version reads or describes them better, the Models page says under Operations how many; press **Renew these files** when the models may be busy. After the update from the pilot that is every finished file; after the update from the November version there are none, because its files are converted at the first start. Set up the models first: files whose text came from a model that is not set up are left as they are.
+
+On an ordinary installation, **Update** checks the backup before installing anything. It asks about lost originals first ([operations.md](operations.md#updating)). It stops if you do not go on without them, if it cannot read the inventory of originals, or if it cannot verify the copy against its receipt. A copy that lacks only the originals you accepted as lost serves the update. Check the reason in **Status**. A manual `store backup` keeps an incomplete copy with a warning and exit code 3. Protected installations use their own backup checks.
+
+After `setup`, **Status** reports `history_missing` if the default or a registered workspace has lost its `sync.sqlite`, or the workspace registry cannot be read. The launcher keeps the app stopped to avoid creating an empty history in its place. Restore access to the original file at the path shown in **Status**, then double-click **Status** to retry startup.
+
+These checks require the updated **Update** command, its helpers and the updated launcher to be installed together before the update starts. Downloading a package that contains them leaves the current commands and launcher in place.
+
+**The first update to this release** is still run by the commands installed before it. Put every key the models file names in its place first: those commands judge by their own rule, and with a missing key they can undo the update after 10 minutes. Move the directory of a workspace that was removed from the registry out of `DATA_DIR` ([deployment.md](deployment.md#workspaces)). Close every page of the app, and do not type in it until the Update window has finished. What to do in the browser afterwards depends on how it ended:
+
+- **The update succeeded.** A tab that stayed open from before does not send its changes and says that the history was replaced. Do not press its button. Copy what you need, then reload the page.
+- **The update was undone.** If the new version had already started, every browser used before usually says that the history was replaced, also after a reload and also when nothing was typed. What you typed during the update is then only in that browser page. Copy what you need first, then press **Load restored history** once in each browser. The page of the earlier release deletes that browser's copy at once, without asking. If no page says so, the library in use did not change, and there is nothing to do.
+
+If a page stays on "Opening the Knowledge Lake" after the update, tabs from before it are still open. First copy out what you typed since the update in any tab still open, then close all tabs of the app, then open one.
+
+From the next update on, what you type meanwhile waits in the browser and is usually sent to the library that comes back. If the page says that the history was replaced, it was not sent: copy it before you press **Load restored history** ([operations.md, "Updating"](operations.md#updating)).
+
+Whoever builds this release's package states this with `--risk`, once for each sentence (`apps/updater/build_package.py`): the installed updater shows the sentences under "Risks" before anything changes. For this release:
+
+```sh
+  --risk "Put every key the models file names in its place first: with a missing key this update can be undone after 10 minutes" \
+  --risk "Close every page of the app and do not type in it until this window has finished" \
+  --risk "Afterwards copy what you typed meanwhile, then reload each open page; if the update was undone, press Load restored history once in each browser" \
+  --risk "The former version cannot open the new store: only the copy made by this update leads back"
+```
 
 A Mac installed from a bundle takes the git step from a bundle of the commits since the last one it got. Whoever gives it, with `main` at the commit to install (with nothing new since the last bundle, git refuses to make an empty one):
 
@@ -681,13 +852,17 @@ The parts that changed:
 | `egress_not_allowed`, `route_refused` | The Harness jobs differ from the models file above (model, address or provider order), or no `[[egress]]` rule matches their model |
 | `egress_not_allowed`, `source_refused` | No `[[egress]]` rule lets this material go to that model |
 | `HARNESS_MODEL_REFUSED` (a description) or `HARNESS_BROKER_REFUSED` (the graph) with `"reason":"content"`, or "No answer this time" again and again, with a local model | The model may think before it answers: switch that off at its server, as in "A complete file for local models only" |
-| Update graph not offered: `graph_not_set_up`, `key_by_variable`, `key_missing`, `pipeline_not_ready` | "First start", step 2 (the files already here stay as they are); a key from a file or the Keychain; wait for `READY_VALIDATED` |
-| Run refused `store_not_bound` | The set-up was begun and not finished: run the third command again |
-| Run refused `no_marker` or `marker_mismatch`, or the third command's `store_already_bound` | The graph's mark was not found here. Check the address and the folder (`other_folder`); if both are right, the mark was renamed or is in the trash: give the type and its object back the names in `mark_type` and `mark_object` of the command's line (in the web app, click the name on its page; an agent uses the MCP tool `rename` with `id` and `name`); what is in the trash an agent restores with the MCP tool `restore` (`id`; the web app has no control for it), or make it again under the same name, not both. Leave the folder's files where they are. A graph that has never written (the line says so) can instead have its `graph.sqlite*` files moved away, and the four commands run again. After a reset by hand, [deployment.md](deployment.md) says what to do |
+| Update graph not offered: `graph_not_set_up`, `key_by_variable`, `key_missing`, `key_file_unsafe`, `pipeline_not_ready` | "First start", step 2 (the files already here stay as they are); a key from a file or the Keychain; make the key file readable only by you (`chmod 600`); wait for `READY_VALIDATED` |
+| Run refused `store_not_bound` | Check the active graph folder. For a known first setup, complete the marking step. If this workspace already had a graph, recover its matching store and mark |
+| Run refused `no_marker` or `marker_mismatch`, or marking refused `store_already_bound` | Check the port, active folder and workspace. Recover the original marker type and object if renamed or trashed. For a separate graph, restore the Lake and its graph store together from a verified backup if their binding cannot be confirmed. For ordinary setup, the command's message gives the expected names and recovery options |
 | `mark-test` refused `other_workspace` | The address and the folder belong to different workspaces. Take both from the same one |
 | `mark-test` refused `other_folder` | The server at this address uses another graph folder, or cannot read this one. Check the port. The folder is `GRAPH_DATA_DIR` of the plist, or `<DATA_DIR>/graph` when it is not set; once `setup` has run, `roots` in `<state folder>/generation.json`; for another workspace `workspaces/<id>/graph` |
-| `mark-test` refused `other_graph` | The graph's mark is here together with other types. If the other graph's folder exists, use it (after `store restore` or `store new-store` it is `roots` in `generation.json` of the state folder, not the one in the plist): nothing needs setting up. If it is lost, restore the last copy, or make a new workspace, set up its graph and add the folders there; the files are converted and described again, at the models' price |
-| `mark-test` refused `own_types` | There are types here that are not the app's own. If a graph has worked here before, check its folder and its mark first (the mark may be renamed or in the trash). Otherwise they were made by hand, and the graph would take one of the same name as its own. Nothing was changed. Make a new workspace, set up its graph and add the folders there; the files are converted and described again, at the models' price, and this one stays as it is |
+| `mark-test` refused `other_graph` | This library already contains a graph mark. Locate its original graph folder and mark, or restore them together from a verified backup |
+| `mark-test` refused `own_types` | If this library has ever had a graph, recover its store and mark. For a first graph alongside hand-made types, follow [First start, step 2](#first-start-in-order) |
+| `separation_not_enabled` | This store already has an ordinary binding. Keep it and repeat marking with `--with-files` alone |
+| `assertion_conflict` | A user type has the exact name `Assertion`, which the history view reserves for the graph. Keep the user type. Separate setup stops here |
+| `setup_incomplete` | An earlier write of the graph was cut off, and it is not certain whether the Lake has it. With the same address and folder, run `run lake mark-test --url "$MCP" --data "$G" --with-files --separate-user-types` ([First start, step 2](#first-start-in-order)). It can wait up to 45 seconds. If it reports `new`, `resumed` or `already`, start the graph again. If it refuses, do what its `message` says and repeat it. Restore the Lake and graph store together from a verified backup only when that message says so |
+| `registry_id_missing` in separate mode | Recover the missing graph definition by its original ID, or restore the matching Lake and graph store from a verified backup |
 | `mark-test` refused `marker_ambiguous` | The graph's mark is there more than once. Nothing was changed; send the command's line to whoever installed the app |
 | `mark-test` refused `lake_not_empty` (the older option `--new-empty-lake`) | Run the command with `--with-files`; nothing has to be deleted |
 

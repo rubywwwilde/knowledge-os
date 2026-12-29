@@ -17,7 +17,7 @@ import {
   type Availability, PipelineView, ReprocessRefused, type ServiceView, type VersionView
 } from "./PipelineView.ts"
 import { makePipelineQueue, noStatusReads } from "./PipelineQueue.ts"
-import { freshHistory, serverCopy } from "./testing.ts"
+import { freshHistory, serverCopy, updater } from "./testing.ts"
 
 // When the models check was read: a fixed time, made outside Effect code.
 const readAt = new Date(0)
@@ -194,7 +194,7 @@ describe("S2: the checks, in order", () => {
       })
       pipeline.service = failed("section_map_invalid")
       assert.deepStrictEqual((yield* refusal(current.id, idOf("a"))).details, { state: "ready_base", why: "section_map_invalid" })
-      pipeline.service = known({ describe: { state: "skipped", reason: "model_not_configured" } })
+      pipeline.service = known({ kind: "media", describe: { state: "skipped", reason: "model_not_configured" } })
       assert.strictEqual((yield* refusal(current.id, idOf("a"))).reason, "not_allowed")
       pipeline.service = undefined
       pipeline.handOff = { kind: "not_handed_over", reason: "not_watched" }
@@ -228,18 +228,20 @@ describe("S2: the checks, in order", () => {
       const refuse = (reason: string, retryable = false) => () => Effect.fail(new ReprocessRefused({ reason, retryable }))
       const table: Array<[string, number]> = [
         ["digest_busy", 409], ["epoch_not_final", 409], ["base_unavailable", 409], ["model_not_configured", 409],
-        ["egress_not_allowed", 409], ["speech_text_not_authorized", 409], ["pipeline_unavailable", 503], ["something_new", 502]
+        ["egress_not_allowed", 409], ["speech_text_not_authorized", 409], ["key_missing", 409], ["key_file_unsafe", 409], ["model_key_refused", 409],
+        ["pipeline_unavailable", 503], ["something_new", 502]
       ]
       for (const [reason, status] of table) {
         pipeline.reprocess = refuse(reason)
         const error = yield* h.ask("web", created.id, idOf("a"))
         assert.deepStrictEqual([error.reason, error.status], [reason, status], reason)
+        if (reason === "model_key_refused") assert.match(error.message, /says where it is kept and what to do after you replace it\. Then ask again\.$/u)
       }
       assert.lengthOf(pipeline.asked.reprocess, table.length)
       // An unknown code is the server's: importance 10 with the class; the known refusals are 9.
       const lines = h.lines.filter((each) => each.block === "ENRICH_AGAIN_REFUSED")
-      assert.deepStrictEqual(lines.map((each) => each.importance), [9, 9, 9, 9, 9, 9, 9, 10])
-      assert.strictEqual(lines[7]!.error_class, "ReprocessRefused")
+      assert.deepStrictEqual(lines.map((each) => each.importance), [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 10])
+      assert.strictEqual(lines[10]!.error_class, "ReprocessRefused")
       // The queue's late answer: asked, not acknowledged, no epoch.
       pipeline.reprocess = refuse("not_acknowledged", true)
       const late = yield* h.accepted("web", created.id, idOf("a"))
@@ -418,6 +420,24 @@ describe("S3 and AC-11: the agents' setting and daily limit", () => {
       // A refusal before step 9 reserves nothing.
       pipeline.service = described()
       assert.strictEqual((yield* h.ask("mcp", created.id, idOf("a"))).reason, "not_allowed")
+      assert.lengthOf(h.ledger(), 1)
+    })))
+
+  it.live("is refused while an update can still be undone: the view is not asked and nothing is counted", () =>
+    live(Effect.gen(function*() {
+      const update = yield* updater
+      const pipeline = fake()
+      const h = yield* harness(pipeline)
+      const created = yield* h.file(idOf("a"))
+      yield* Effect.sync(update.pause)
+      for (const origin of ["web", "mcp"] as const) {
+        const refused = yield* h.ask(origin, created.id, idOf("a"))
+        assert.deepStrictEqual([refused.reason, refused.status], ["update_in_progress", 503])
+      }
+      assert.deepStrictEqual(pipeline.asked, { availability: 0, states: 0, reprocess: [] })
+      assert.isFalse(yield* (yield* FileSystem.FileSystem).exists(join(h.dataDir, ledgerFile)))
+      yield* Effect.sync(update.resume)
+      assert.isTrue((yield* h.accepted("mcp", created.id, idOf("a"))).acknowledged)
       assert.lengthOf(h.ledger(), 1)
     })))
 

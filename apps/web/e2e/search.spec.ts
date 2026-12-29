@@ -151,6 +151,39 @@ test("a search finds a note, and its passage opens in the Note panel, marked", a
   expect(errors).toEqual([])
 })
 
+test("a result names the other files with the same content, also when its own file is lost", async ({ lake, open, page }) => {
+  await open("/")
+  const fileId = await upload(page)
+  // The same bytes under another name, kept as a file of their own.
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "Upload file" }).click()
+  ])
+  await chooser.setFiles({ name: "Supply copy.md", mimeType: "text/markdown", buffer: file })
+  await page.getByRole("button", { name: "Create separate copy" }).click()
+  await page.getByRole("link", { name: "Open Supply copy.md", exact: true }).click()
+  await expect(page).toHaveURL(/\/objects\/[^/?]+$/)
+  const copyId = new URL(page.url()).pathname.split("/")[2]!
+
+  await page.route((url) => url.pathname === "/notes/search", (route) => {
+    const answer = answerFor(fileId, Buffer.from(note))
+    return json(route, { ...answer, notes: answer.notes.map((hit) => ({ ...hit, fileIds: [fileId, copyId] })) })
+  })
+  await page.goto("/search?q=delivery")
+  await expect(page.getByRole("link", { name: passageText })).toHaveCount(1)
+  await expect(page.getByText("Same content in 1 more file: Supply copy.md", { exact: true })).toBeVisible()
+  await page.getByRole("link", { name: "Supply copy.md", exact: true }).click()
+  await expect(page).toHaveURL(new RegExp(`/objects/${copyId}$`))
+
+  // The file the result is shown under goes to the trash; Back shows the remembered result, which still names the copy.
+  await lake.mcp.call("trash", { id: fileId })
+  await expect(page.getByRole("listitem").filter({ hasText: "In the trash" })).toHaveCount(1)
+  await page.goBack()
+  await expect(page.getByRole("link", { name: passageText })).toHaveCount(1)
+  await expect(page.getByText("Same content in 1 more file: Supply copy.md", { exact: true })).toBeVisible()
+})
+
 test("a question of more than 1,000 characters is not sent", async ({ open, page }) => {
   let asked = 0
   await page.route((url) => url.pathname === "/notes/search", (route) => {

@@ -6,7 +6,10 @@ import { makeAdapter } from "@livestore/adapter-node"
 import { makeWsSync } from "@livestore/sync-cf/client"
 import { Context, Duration, Effect, Layer, Schedule, type Scope } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import * as ServerLake from "./ServerLake.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncRoutes } from "./SyncServer.ts"
@@ -69,3 +72,22 @@ export const eventually = <E, R>(check: Effect.Effect<boolean, E, R>) =>
     Effect.repeat({ until: (holds) => holds, schedule: Schedule.spaced(Duration.millis(20)) }),
     Effect.timeout(Duration.seconds(20))
   )
+
+// The updater's state directory as the server knows it (`KWIZ_UPDATER_STATE`), until `remove`: `pause` puts the marker
+// that stands while an update can still be undone (UpdatePause.ts), `resume` takes it away.
+export const updaterState = () => {
+  const state = mkdtempSync(join(tmpdir(), "updater-state-"))
+  const marker = join(state, "intake-paused")
+  // @effect-diagnostics-next-line processEnv:off
+  process.env.KWIZ_UPDATER_STATE = state
+  return {
+    pause: () => writeFileSync(marker, ""),
+    resume: () => rmSync(marker, { force: true }),
+    remove: () => {
+      // @effect-diagnostics-next-line processEnv:off
+      delete process.env.KWIZ_UPDATER_STATE
+      rmSync(state, { recursive: true, force: true })
+    }
+  }
+}
+export const updater = Effect.acquireRelease(Effect.sync(updaterState), ({ remove }) => Effect.sync(remove))

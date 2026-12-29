@@ -154,7 +154,7 @@ def authorize(roles, profile, digest, material="text"):
         if not key and local and provider.key_ref is None:
             key = LOCAL_WITHOUT_KEY     # a local server that takes no key: the broker still sends a bearer, which it ignores
         if not key:
-            raise HarnessFailure("model_not_configured", name)
+            raise HarnessFailure(model_config.waiting_key(eff, recipient["provider"]) or "model_not_configured", name)
         keys.append(key)
     if recipients[0] != recipients[1]:
         raise HarnessFailure("egress_not_allowed", "route_refused")   # both jobs on one recipient

@@ -15,7 +15,7 @@
 // against the operation's own input.
 import { Caller, owner } from "@knowledge-os/lake/Caller"
 import { type DateAssertion, dayBasis } from "@knowledge-os/lake/DateBasis"
-import { LakeStore } from "@knowledge-os/lake/LakeStore"
+import { atHistoryPosition, LakeStore } from "@knowledge-os/lake/LakeStore"
 import {
   ChangeRefused,
   InvalidName,
@@ -30,7 +30,7 @@ import {
 } from "@knowledge-os/lake/operations"
 import * as Queries from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import { EnrichAgainTool } from "./McpEnrichAgain.ts"
 import { InboxToolHandlers, InboxTools } from "./McpInbox.ts"
@@ -44,8 +44,14 @@ import { VersionTool } from "./KwizReadback.ts"
 import { SearchToolHandlers, SearchTools } from "./McpSearch.ts"
 import { reportingStoreErrors } from "./LakeStoreError.ts"
 import { ReadFileTool } from "./ReadFile.ts"
+import { SyncHistory } from "./SyncHistory.ts"
+import { updatePaused } from "./UpdatePause.ts"
+import { CurrentWorkspace } from "./Workspace.ts"
 
 const Id = (description: string) => Schema.String.annotate({ description })
+
+// How many of the files with the same bytes get_object names.
+const filesNamed = 5
 
 // What the Lake has about a file now (docs/model.md, "File"): where it is, and its current
 // version. Its bytes are read with read_file (ReadFile.ts).
@@ -69,7 +75,19 @@ const FileView = Schema.Struct({
     modifiedAt: Schema.String.annotate({
       description: "The file's modification time when this version was first seen, in UTC."
     })
-  })).annotate({ description: "The current version: the bytes the folder has now, or had last." })
+  })).annotate({ description: "The current version: the bytes the folder has now, or had last." }),
+  sameContent: Schema.optionalKey(Schema.Struct({
+    here: Schema.Int.annotate({ description: "How many of them are here." }),
+    gone: Schema.Int.annotate({ description: "How many are gone from their folder." }),
+    inTrash: Schema.Int.annotate({ description: "How many are in the trash." }),
+    files: Schema.optionalKey(Schema.Array(Schema.Struct({
+      id: Schema.String,
+      state: Schema.Literals(["here", "gone", "inTrash"])
+    })).annotate({ description: `Only in get_object: at most ${filesNamed} of them, those that are here first.` }))
+  })).annotate({
+    description: "The other files whose current version has the same bytes. Each is a file of its own, with its own history. " +
+      "They hold the same bytes, so they don't confirm each other. Absent when there is no other file, and for an empty file."
+  })
 })
 
 // An object as an agent sees it. A type has a direct supertype; every other
@@ -190,6 +208,10 @@ const Format = Schema.Literals([SystemTypeId.plaintext, SystemTypeId.markdown, S
   description: `The text's format: ${formats}`
 })
 
+const expectedHistoryHead = Schema.optionalKey(Schema.Int.annotate({
+  description: "Only create if the shared history and local Lake are still at this event number."
+}))
+
 const CreateObject = Tool.make("create_object", {
   description: "Create an individual object: the record of one thing, such as a book or a person. Each thing has " +
     "at most one record, so look for it with list_objects first, and create one only when there is none. A record " +
@@ -200,6 +222,7 @@ const CreateObject = Tool.make("create_object", {
     "a text only from its creation. To give an object a title or a description, add a text as a value with " +
     "add_value instead.",
   parameters: Schema.Struct({
+    expectedHistoryHead,
     name: Schema.optionalKey(Schema.String.annotate({
       description: "Omit it to leave the object unnamed. A text without a name shows its words."
     })),
@@ -220,6 +243,7 @@ const CreateType = Tool.make("create_type", {
   description: "Create a type, such as books, under another type. Type names may repeat. " +
     `A type under ${SystemTypeId.text}, such as notes, is only for texts.`,
   parameters: Schema.Struct({
+    expectedHistoryHead,
     name: Schema.String,
     supertypeId: Schema.optionalKey(Id(
       `The direct supertype: ${SystemTypeId.thing}, ${SystemTypeId.text} or a type under either. ` +
@@ -400,6 +424,17 @@ const asMcpClient = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 
 export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
   const store = yield* LakeStore
+  const { storeId } = yield* CurrentWorkspace
+  const history = yield* Effect.serviceOption(SyncHistory)
+  const withHead = Option.getOrUndefined(history)?.withHead
+  const guarded = Effect.fnUntraced(function*<A, E, R>(expected: number | undefined, change: Effect.Effect<A, E, R>) {
+    if (expected === undefined) return yield* change
+    if (withHead) {
+      const result = yield* withHead(storeId, expected, atHistoryPosition(storeId, expected, change))
+      if (Option.isSome(result)) return result.value
+    }
+    return yield* new ChangeRefused({ id: storeId, message: "The expected history head changed or could not be verified." })
+  })
   const lake = yield* Effect.context<Lake | LakeStore>()
   // Each tool names itself and the Lake operation it runs, for the log of a store error
   // (LakeStoreError.ts), which goes to stderr while the client gets the framework's generic text.
@@ -407,29 +442,60 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
   // A read, on this Lake.
   const asRead = <A, E>(tool: string, operation: string, effect: Effect.Effect<A, E, LakeStore>) =>
     effect.pipe(Effect.provideContext(lake), reporting(tool, operation))
-  // A change, on this Lake, as the MCP client that sent the request.
+  // A change, on this Lake, as the MCP client that sent the request. None is made while an update can still be undone
+  // (UpdatePause.ts): the agent would be told of a change that the return of the copy takes back.
   const asChange = <A, E>(tool: string, operation: string, effect: Effect.Effect<A, E, Lake | LakeStore | Caller>) =>
-    asMcpClient(effect.pipe(Effect.provideContext(lake))).pipe(reporting(tool, operation))
+    Effect.gen(function*() {
+      if (updatePaused()) {
+        return yield* new ChangeRefused({
+          id: storeId, message: "The app is being updated, so nothing was changed. Repeat the call in a few minutes."
+        })
+      }
+      return yield* asMcpClient(effect.pipe(Effect.provideContext(lake)))
+    }).pipe(reporting(tool, operation))
 
-  const fileView = (facts: Queries.FileFacts): typeof FileView.Type => ({
-    path: facts.path,
-    folderId: facts.folderId,
-    gone: facts.gone,
-    mediaType: facts.mediaType,
-    version: facts.version
-  })
-
-  const view = (object: Queries.LakeObject): typeof ObjectView.Type => {
-    const file = store.run(Queries.file, object.id)
+  // `sameContent` counts the files that have the file's content, the file itself among them, in the state it has.
+  const fileView = (
+    facts: Queries.FileFacts, trashed: boolean, sameContent: Queries.HolderCounts | undefined
+  ): typeof FileView.Type => {
+    const own = trashed ? "inTrash" : facts.gone ? "gone" : "here"
     return {
-      id: object.id,
-      name: object.name,
-      typeIds: object.typeIds,
-      supertypeId: object.supertypeId,
-      text: object.text,
-      file: file === undefined ? null : fileView(file),
-      trashed: object.trashed
+      path: facts.path,
+      folderId: facts.folderId,
+      gone: facts.gone,
+      mediaType: facts.mediaType,
+      version: facts.version,
+      ...(sameContent === undefined ? {} : { sameContent: { ...sameContent, [own]: sameContent[own] - 1 } })
     }
+  }
+
+  // The view of one answer's objects. The contents that several files have are read once for all of them, and only when one
+  // of them is a file.
+  const views = () => {
+    let repeated: Readonly<Record<string, Queries.HolderCounts>> | undefined
+    return (object: Queries.LakeObject): typeof ObjectView.Type => {
+      const file = store.run(Queries.file, object.id)
+      const contentId = file?.version?.contentId
+      return {
+        id: object.id,
+        name: object.name,
+        typeIds: object.typeIds,
+        supertypeId: object.supertypeId,
+        text: object.text,
+        file: file === undefined ? null : fileView(file, object.trashed,
+          contentId === undefined ? undefined : (repeated ??= store.run(Queries.repeatedContents))[contentId]),
+        trashed: object.trashed
+      }
+    }
+  }
+  const view = (object: Queries.LakeObject) => views()(object)
+
+  // The object an agent reads by itself also names the files that have its bytes.
+  const naming = (object: typeof ObjectView.Type): typeof ObjectView.Type => {
+    const file = object.file
+    if (!file?.version || file.sameContent === undefined) return object
+    const files = store.run(Queries.filesWithContent, file.version.contentId).filter(({ id }) => id !== object.id).slice(0, filesNamed)
+    return { ...object, file: { ...file, sameContent: { ...file.sameContent, files } } }
   }
 
   // A property's expected types are the values of its built-in property
@@ -441,7 +507,7 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
   })
 
   // A day that an assertion of the graph made says where its year comes from (SPEC-330); the assertions are read once for the object.
-  const withValues = (assertions: ReadonlyArray<DateAssertion>) => (entry: Queries.PropertyValues) => ({
+  const withValues = (assertions: ReadonlyArray<DateAssertion>, view: ReturnType<typeof views>) => (entry: Queries.PropertyValues) => ({
     ...describe(entry.property),
     values: entry.values.map((value) => {
       const basis = value.object.typeIds.includes(SystemTypeId.date) ? dayBasis(assertions, entry.property.id, value.object.name) : []
@@ -458,10 +524,11 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
     const values = yield* Queries.Reads.valuesOf(id)
     const dated = [...values.fields, ...values.extra].some((entry) => entry.values.some((value) => value.object.typeIds.includes(SystemTypeId.date)))
     const assertions = dated ? store.run(Queries.assertionsAbout, id) : []
+    const view = views()
     return {
-      object: view(object),
-      properties: values.fields.map(withValues(assertions)),
-      extraProperties: values.extra.map(withValues(assertions))
+      object: naming(view(object)),
+      properties: values.fields.map(withValues(assertions, view)),
+      extraProperties: values.extra.map(withValues(assertions, view))
     }
   })
 
@@ -498,7 +565,7 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
   return LakeTools.of({
     get_object: ({ id }) => asRead("get_object", "Reads.valuesOf", details(id)),
     list_objects: ({ typeId }) =>
-      asRead("list_objects", "Reads.elementsOf", Queries.Reads.elementsOf(typeId ?? SystemTypeId.thing).pipe(Effect.map((objects) => ({ objects: objects.map(view) })))),
+      asRead("list_objects", "Reads.elementsOf", Queries.Reads.elementsOf(typeId ?? SystemTypeId.thing).pipe(Effect.map((objects) => ({ objects: objects.map(views()) })))),
     // Relation classes are types too, but an agent meets them as properties.
     list_types: () =>
       asRead("list_types", "Reads.elementsOf", Queries.Reads.elementsOf(SystemTypeId.type).pipe(Effect.map((types) => ({
@@ -506,8 +573,10 @@ export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {
       })))),
     get_properties: ({ typeId }) =>
       asRead("get_properties", "Reads.fieldsOf", Queries.Reads.fieldsOf(typeId).pipe(Effect.map((properties) => ({ properties: properties.map(describe) })))),
-    create_object: (input) => asChange("create_object", "Objects.create", Objects.create(input).pipe(Effect.map(view))),
-    create_type: (input) => asChange("create_type", "Types.create", Types.create(input).pipe(Effect.map(view))),
+    create_object: ({ expectedHistoryHead, ...input }) =>
+      asChange("create_object", "Objects.create", guarded(expectedHistoryHead, Objects.create(input)).pipe(Effect.map(view))),
+    create_type: ({ expectedHistoryHead, ...input }) =>
+      asChange("create_type", "Types.create", guarded(expectedHistoryHead, Types.create(input)).pipe(Effect.map(view))),
     create_property: (input) => asChange("create_property", "Properties.create", createProperty(input)),
     add_property: ({ id, propertyId }) =>
       asChange("add_property", "Properties.record", Effect.gen(function*() {
@@ -565,7 +634,9 @@ export const instructions = [
   `- The owner's files, from the folders the server watches, are objects of ${SystemTypeId.file}: list_objects ` +
   `with typeId ${SystemTypeId.file} lists them, each with its path and current version under file, and read_file ` +
   "gives a file's bytes. Only the server records files and their bytes: no tool creates a file or changes its " +
-  "bytes, though rename, set_type and trash work on a file as on any object.",
+  "bytes, though rename, set_type and trash work on a file as on any object. Files with the same bytes stay files of " +
+  "their own: file.sameContent counts the others, and get_object names some of them. They hold the same bytes, so they " +
+  "don't confirm each other.",
   "- The pipeline makes a Markdown note from a file's current version. The note is not a text of the Lake: it is " +
   "kept outside it for now. processing says where the pipeline stands with files, by file ID, or with contents, by " +
   "content ID: each version's state, whether it is final and the note's content ID. read_note gives the note in " +

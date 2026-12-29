@@ -124,11 +124,11 @@ def test_an_unsure_identity_keeps_the_link_and_goes_to_review(tmp_path):
 # ---- dates (B5)
 
 
-def due(tmp_path, text, written, *, reading=None, **extra):
+def due(tmp_path, text, written, *, reading=None, note_date="2029-05-01", **extra):
     more = {**extra, **({"reading": reading} if reading else {})}
     items = [obj("p", "person", "Зарин", text), obj("t", "task", "Send the invoice", text),
              link("a", "assigned_to", "t", "p", text, doer_text="Зарин"), value("v", "t", "due_date", written, text, **more)]
-    return Stand(tmp_path).run(1, text, items)
+    return Stand(tmp_path).run(1, text, items, note_date=note_date)
 
 
 def test_a_year_the_note_does_not_write_is_marked_with_its_basis(tmp_path):
@@ -136,7 +136,7 @@ def test_a_year_the_note_does_not_write_is_marked_with_its_basis(tmp_path):
     evidence = facts(run)["due_date"]["evidence"]
     assert "year_inferred" in evidence["marks"] and evidence["inferred"] is True
     assert evidence["asWritten"] == "15 May"
-    assert evidence["yearQualifier"]["written"] == "15 May" and evidence["yearQualifier"]["basis"] == evidence["dates"][0]["rule"]
+    assert evidence["yearQualifier"]["written"] == "15 May" and evidence["yearQualifier"]["basis"] == evidence["dates"][0]["rule"] == "document_date"
 
 
 def test_a_written_year_is_never_marked_inferred(tmp_path):

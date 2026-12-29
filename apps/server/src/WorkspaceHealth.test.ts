@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Schema } from "effect"
 import { randomUUID } from "node:crypto"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { failureClasses } from "./FailureClasses.ts"
@@ -45,6 +45,17 @@ describe("Workspace health evidence", () => {
     for (const code of codes) assert.equal(read({ ...summary, groups: [group(code)] }).groups[0]!.reason, code)
     assert.equal(read({ ...summary, groups: [group("model_not_configured", "skipped", "image_missing")] }).groups[0]!.check, "image_missing")
     assert.throws(() => read({ ...summary, groups: [group("private_marker")] }))
+  })
+
+  it("knows every check code of the worker, and reads the groups of refused local rereads with their checks", () => {
+    const worker = readFileSync(new URL("../../mdfy-pipeline/src/memory_os/door_health.py", import.meta.url), "utf8")
+    const codes = /^CHECK_CODES = frozenset\(\{([\s\S]*?)\}\)/mu.exec(worker)?.[1] ?? ""
+    assert.deepEqual([...codes.matchAll(/"([a-z_]+)"/gu)].map((match) => match[1]!).sort(), [...checkCodes].sort())
+    // As `test_legacy_reread.py` sees it leave the worker.
+    const groups = (["page_model_text_would_be_lost", "text_would_be_lost"] as const).map((check) =>
+      ({ stage: "describe", state: "skipped", reason: "section_map_unavailable", attempts: 0, count: 1, oldestWaitMs: 0, retryInMs: null, check }) as const)
+    const read = Schema.decodeUnknownSync(WorkerHealth, { onExcessProperty: "error" })
+    assert.deepEqual(read({ operation: "019063d0-b3a3-74de-a863-52dd960ea9fe", activity: "idle", attemptLimit: 3, groups, latestError: null }).groups, groups)
   })
 
   it("says a stop at the first failure by its own code, not as repeating failures", () => {

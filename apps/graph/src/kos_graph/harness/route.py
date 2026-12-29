@@ -597,7 +597,7 @@ class HarnessRoute:
                 gone.add(item["id"])
                 remarks.append(passes_mod.Remark(item["id"], item["kind"], "quote_not_found", False,
                                                  passes_mod._written(original.get(item["id"], item)), place.get(item["id"], -1)))
-        if task.stage == "extract" and task.index is not None:       # SPEC-103 part A3: a Task has a doer; what fails leaves with a remark
+        if task.stage == "extract" and task.index is not None:       # SPEC-103 part A3: the task check; what fails leaves with a remark
             checked = taskcheck.check(validated.items, ranges=ranges, registry=task.view.registry, labels=task.label_map.labels,
                                       index=task.index, eligible=task.read.eligible,
                                       mentions=task.read.seeds.mentions(task.view.resolve_object_type))
@@ -607,6 +607,10 @@ class HarnessRoute:
                 gone.add(item["id"])
                 remarks.append(passes_mod.Remark(item["id"], item["kind"], item["dropped"], False,
                                                  passes_mod._written(original.get(item["id"], item)), place.get(item["id"], -1)))
+            for item in validated.items:                    # kept, and the review pass is asked for its doer
+                if item.get("doer_not_named"):
+                    remarks.append(passes_mod.Remark(item["id"], item["kind"], taskcheck.WITHOUT_DOER, True,
+                                                     passes_mod._written(original.get(item["id"], item)), place.get(item["id"], -1)))
         previous = {"items": [s for s in survivors if s["id"] not in gone]}
         counts = dict(quotes=found + missing, quotes_found=found, match_unknown=screened.match_unknown, known_named=len(extra))
         return KeptPass(number, validated.items, block, previous, remarks, validated.info), remarks, counts

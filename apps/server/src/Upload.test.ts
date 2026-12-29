@@ -52,9 +52,9 @@ const serverWith = (
   const original = yield* freshHistory
   const history: SyncHistory["Service"] = {
     ...original,
-    append: (id, batch) => Effect.gen(function*() {
+    appendLocal: (id, batch) => Effect.gen(function*() {
       while (delay?.() && batch.some((event) => event.name === "v1.FileVersionStarted")) yield* Effect.sleep("25 millis")
-      return yield* original.append(id, batch)
+      return yield* original.appendLocal!(id, batch)
     })
   }
   const workspace = yield* CurrentWorkspace
@@ -415,6 +415,89 @@ describe("Upload", () => {
         assert.deepStrictEqual(yield* blobs, [])
         assert.strictEqual((yield* upload("?name=a.txt", bytes)).status, 409)
         assert.deepStrictEqual(yield* blobs, [contentHash(idOf(bytes))])
+      })), 60_000)
+
+    it.live("says in a field of its own that a lost or damaged original is back, and says nothing when nothing was lost", () =>
+      live(Effect.gen(function*() {
+        const { ask, blobDir, blobs, upload } = yield* server
+        const fs = yield* FileSystem.FileSystem
+        const first = (yield* upload("?name=a.txt", bytes)).json
+        const blob = `${blobDir}/${contentHash(idOf(bytes))}`
+        // Nothing lost: the answer is as it was, with no such field.
+        const kept = yield* upload("?name=a.txt", bytes)
+        assert.strictEqual(kept.status, 409)
+        assert.notProperty(kept.json, "originalRestored")
+        assert.strictEqual(kept.json.message, "Choose what to do with this upload.")
+        // The blob is gone.
+        yield* fs.remove(blob)
+        const back = yield* upload("?name=a.txt", bytes)
+        assert.strictEqual(back.status, 409)
+        assert.deepInclude(back.json, { code: "choice_required", originalRestored: true, expectedContentId: idOf(bytes) })
+        assert.strictEqual(back.json.candidates[0].id, first.id)
+        assert.include(back.json.message, "press Retry now")
+        assert.deepStrictEqual((yield* ask(`/content/${idOf(bytes)}`)).body, bytes)
+        assert.deepStrictEqual(yield* blobs, [contentHash(idOf(bytes))])
+        // The same upload again: it is there now, so nothing is said.
+        assert.notProperty((yield* upload("?name=a.txt", bytes)).json, "originalRestored")
+        // The blob is there but damaged (the same size, other bytes): the upload mends it, and says so.
+        yield* fs.writeFile(blob, new Uint8Array(bytes).reverse())
+        const mended = yield* upload("?name=a.txt", bytes)
+        assert.strictEqual(mended.json.originalRestored, true)
+        assert.deepStrictEqual((yield* ask(`/content/${idOf(bytes)}`)).body, bytes)
+        // The same bytes sent to make a version of the file they already are: refused as before, and says the original is back.
+        yield* fs.remove(blob)
+        const same = yield* upload(
+          `?name=a.txt&action=version&fileId=${first.id}&baseContentId=${idOf(bytes)}&expectedContentId=${idOf(bytes)}`, bytes)
+        assert.strictEqual(same.status, 409)
+        assert.deepInclude(same.json, { code: "unchanged", originalRestored: true })
+        assert.deepStrictEqual((yield* ask(`/content/${idOf(bytes)}`)).body, bytes)
+        assert.notProperty((yield* upload(
+          `?name=a.txt&action=version&fileId=${first.id}&baseContentId=${idOf(bytes)}&expectedContentId=${idOf(bytes)}`, bytes)).json,
+          "originalRestored")
+      })), 60_000)
+
+    it.live("brings back the original of an earlier version, and of a file in the trash beside an open file of the same name", () =>
+      live(Effect.gen(function*() {
+        const { ask, blobDir, run, upload } = yield* server
+        const fs = yield* FileSystem.FileSystem
+        const blobOf = (content: Uint8Array) => `${blobDir}/${contentHash(idOf(content))}`
+        // Two versions of a.txt, both originals lost, the first uploaded again: the first comes back, the current one does not.
+        const first = (yield* upload("?name=a.txt", bytes)).json
+        const version = yield* upload(
+          `?name=a.txt&action=version&fileId=${first.id}&baseContentId=${idOf(bytes)}&expectedContentId=${idOf(third)}`, third)
+        assert.strictEqual(version.status, 200)
+        yield* fs.remove(blobOf(bytes))
+        yield* fs.remove(blobOf(third))
+        const older = yield* upload("?name=a.txt", bytes)
+        assert.deepInclude(older.json, { code: "choice_required", originalRestored: true })
+        assert.deepInclude(older.json.candidates[0], { earlierMatch: true, sameContent: false })
+        assert.notInclude(older.json.message, "nothing more is needed")
+        // The current original is still lost, so a retry would not help.
+        assert.notInclude(older.json.message, "press Retry now")
+        assert.deepStrictEqual((yield* ask(`/content/${idOf(bytes)}`)).body, bytes)
+        assert.notStrictEqual((yield* ask(`/content/${idOf(third)}`)).status, 200)
+
+        // A file with these bytes in the trash and another open file of the same name with other bytes.
+        const trashed = (yield* upload("?name=t.txt", other)).json
+        yield* run(Objects.trash({ id: trashed.id }))
+        yield* upload("?name=t.txt", new Uint8Array([9, 9, 9]), {})
+        yield* fs.remove(blobOf(other))
+        const back = yield* upload("?name=t.txt", other)
+        assert.deepInclude(back.json, { code: "choice_required", originalRestored: true })
+        assert.deepInclude(back.json.candidates[0], { sameContent: false, earlierMatch: false, trashed: false })
+        assert.notInclude(back.json.message, "press Retry now")
+        assert.deepStrictEqual((yield* ask(`/content/${idOf(other)}`)).body, other)
+      })), 60_000)
+
+    it.live("of two uploads at once that bring back a lost original, only the first says it did", () =>
+      live(Effect.gen(function*() {
+        const { blobDir, upload } = yield* server
+        const fs = yield* FileSystem.FileSystem
+        yield* upload("?name=a.txt", bytes)
+        yield* fs.remove(`${blobDir}/${contentHash(idOf(bytes))}`)
+        const both = yield* Effect.all([upload("?name=a.txt", bytes), upload("?name=a.txt", bytes)], { concurrency: 2 })
+        assert.deepStrictEqual(both.map((r) => r.status), [409, 409])
+        assert.deepStrictEqual(both.map((r) => r.json.originalRestored === true).sort(), [false, true])
       })), 60_000)
 
     it.live("logs the question with the number of matches and hands nothing over", () =>

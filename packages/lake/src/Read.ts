@@ -19,7 +19,7 @@ import {
   relationEnds,
   texts
 } from "./Schema.ts"
-import { formatTypeIds, isSystemObject, recordedTypeIds, SystemPropertyId, SystemTypeId } from "./SystemObjects.ts"
+import { formatTypeIds, isSystemObject, recordedTypeIds, systemObjectIds, SystemPropertyId, SystemTypeId } from "./SystemObjects.ts"
 
 type Store = Pick<LiveStore<LiveStoreSchema>, "query">
 
@@ -76,6 +76,19 @@ export interface FileFacts {
   // last path gave it. A file without a path has no name the Lake can read it from.
   readonly mediaType: string
 }
+
+// How a file stands that has a content as its current version: here, gone from its folder, or, whether gone or not, with its
+// object in the trash.
+export type HolderState = "here" | "gone" | "inTrash"
+
+// A file that has a content as its current version.
+export interface ContentHolder {
+  readonly id: string
+  readonly state: HolderState
+}
+
+// How many files have a content as their current version, by how they stand.
+export type HolderCounts = { readonly [State in HolderState]: number }
 
 const fileFacts = (row: FileRow): FileFacts => ({
   id: row.id,
@@ -169,6 +182,28 @@ export const lastStoredKeyQuery = `SELECT max("order") AS "order" FROM relation_
 export const missingKeysQuery = `SELECT "relationId" FROM relation_ends WHERE ${sideOf} AND "orderValid" = 0`
 const LastKeyRows = Schema.Array(Schema.Struct({ order: Schema.NullOr(Schema.String) }))
 const RelationIdRows = Schema.Array(Schema.Struct({ relationId: Schema.String }))
+
+// Files with one content (docs/model.md, "File"). Worked out from the current versions and stored nowhere, so it is right at
+// once after an upgrade, a restore or a new folder. An empty file is no copy of another: its size, 0, leaves it out, as it
+// does a file whose first version hasn't arrived. SQLite finds the few files that share a content, so a table of tens of
+// thousands of files doesn't decode them all to show who has a copy. Neither read has an index of its own: each looks through
+// the files once.
+const holderState = `CASE WHEN o.trashed THEN 'inTrash' WHEN f.gone THEN 'gone' ELSE 'here' END`
+const holdersQuery = `SELECT f.id AS id, ${holderState} AS state
+  FROM files f JOIN objects o ON o.id = f.id
+  WHERE f."contentId" = $contentId AND f.size > 0`
+const repeatedContentsQuery = `SELECT f."contentId" AS "contentId", ${holderState} AS state, count(*) AS files
+  FROM files f JOIN objects o ON o.id = f.id
+  WHERE f."contentId" IN (SELECT "contentId" FROM files WHERE size > 0 GROUP BY "contentId" HAVING count(*) > 1)
+  GROUP BY 1, 2`
+const HolderStates = Schema.Literals(["here", "gone", "inTrash"])
+const HolderRows = Schema.Array(Schema.Struct({ id: Schema.String, state: HolderStates }))
+const RepeatedRows = Schema.Array(Schema.Struct({ contentId: Schema.String, state: HolderStates, files: Schema.Int }))
+const holderOrder: Record<HolderState, number> = { here: 0, gone: 1, inTrash: 2 }
+
+// The first objects that aren't the built-in ones, by when they were made. Built-in links have UUIDs, so their IDs say it and
+// not a prefix.
+const firstOwnObjectsQuery = `SELECT * FROM objects WHERE id NOT IN (SELECT value FROM json_each($ids)) ORDER BY "createdAt", id LIMIT 3`
 
 // An object with a name, as a list of names shows it.
 export interface Named {
@@ -346,6 +381,26 @@ export const makeRead = (store: Store) => {
 
   // Every file, in no order, trash included.
   const allFiles = (): Array<FileFacts> => store.query(files.where({})).map(fileFacts)
+
+  // The files that have the content as their current version: those that are here, then the gone ones, then those in the
+  // trash, each by ID. None for the content of an empty file.
+  const filesWithContent = (contentId: string): Array<ContentHolder> =>
+    [...store.query({ query: holdersQuery, bindValues: { contentId }, schema: HolderRows })]
+      .sort((a, b) => holderOrder[a.state] - holderOrder[b.state] || compare(a.id, b.id))
+
+  // Every content that more than one file has as its current version, with how those files stand. A plain object, so the web
+  // app shares what didn't change (apps/web/src/lake/share.ts).
+  const repeatedContents = (): Readonly<Record<string, HolderCounts>> => {
+    const found: Record<string, HolderCounts> = {}
+    for (const { contentId, state, files } of store.query({ query: repeatedContentsQuery, bindValues: {}, schema: RepeatedRows })) {
+      found[contentId] = { ...(found[contentId] ?? { here: 0, gone: 0, inTrash: 0 }), [state]: files }
+    }
+    return found
+  }
+
+  // At most three of the objects this Lake holds beside the built-in ones, the trash included, in creation order.
+  const firstOwnObjects = (): Array<LakeObject> =>
+    withTypes(store.query({ query: firstOwnObjectsQuery, bindValues: { ids: JSON.stringify([...systemObjectIds]) }, schema: ObjectRows }))
 
   // Every folder, in the trash or not, in no order.
   const folders = (): Array<LakeObject> =>
@@ -627,6 +682,9 @@ export const makeRead = (store: Store) => {
     recordedTypeOf,
     folders,
     allFiles,
+    filesWithContent,
+    repeatedContents,
+    firstOwnObjects,
     fileVersionAt,
     fileOf,
     filesIn,

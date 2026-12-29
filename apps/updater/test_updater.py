@@ -11,10 +11,12 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import build_package
 import launcher
 import updater
+from test_upgrade_picker import disks_numbered_anew
 from updater import Config, Platform, Refused, run_update
 
 HERE = Path(__file__).parent
@@ -270,6 +272,20 @@ class Applying(Base):
         self.assertEqual(journal["data_source"], "kept_roots")
         self.assertFalse((self.state / "update-incomplete").exists())
         self.assertNotIn("remove_superseded", self.platform.calls)
+
+    def test_the_failed_starts_of_the_new_version_do_not_count_against_the_one_that_is_back(self):
+        pkg, left, start = self.package(), [self.state / name for name in ("start-failures.json", "status.json")], self.platform.bootstrap
+
+        def bootstrap():
+            if self.head() == self.first:
+                self.assertEqual([path.name for path in left if path.exists()], [])
+            else:
+                left[0].write_text("[]")
+                left[1].write_text('{"stopped": true, "reason": "repeating_failure"}')
+            start()
+        self.platform.check_ok, self.platform.bootstrap = False, bootstrap
+        self.assertEqual(run_update(pkg, self.config, self.platform, "u3"), "rolled_back")
+        self.assertIsNone(updater.status(self.config)["start_failure"])
 
     def test_a_changed_schema_restores_the_snapshot_into_the_next_generation(self):
         pkg = self.package()
@@ -627,6 +643,220 @@ class InstallSteps(Base):
         self.assertEqual(run_update(self.package(), self.config, platform, "s1"), "rollback_failed")
 
 
+class Tooled(Fake):
+    """The machine of `Fake` with the real search for node, pnpm and uv, and the real start of them."""
+
+    def __init__(self, config):
+        super().__init__(config.clone)
+        self.mac = updater.MacPlatform(config)
+
+    def missing_tools(self): return self.mac.missing_tools()
+    def check_tools(self, *package): self.mac.check_tools(*package)
+
+    def run_install(self, commands, cwd, env=None):
+        super().run_install(commands, cwd, env)
+        self.mac.run_install(commands, cwd, env)
+
+
+class BuildTools(Base):
+    """The installed Update builds with the programs its installation has, though neither its own PATH nor a usual place has them."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = Path(os.path.realpath(self.tmp.name))
+        self.seen = self.root / "seen"
+        self.private = self.tools("KWIZ Releases/one/tools/bin")
+        self.plist = self.root / "agent.plist"
+        self.agent(f"{self.private}:/usr/bin:/bin")
+        self.config = Config(clone=self.clone, state=self.state, plist=self.plist, client_poll_seconds=0.01)
+        (self.state / "launcher-installed").write_text("x")
+        self.platform = Tooled(self.config)
+        for patch in (mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "HOME": str(self.root / "home"), "SEEN": str(self.seen)}),
+                      mock.patch.object(updater, "USUAL_TOOL_FOLDERS", (), create=True),
+                      mock.patch.object(updater, "_ordinary", return_value=False)):   # `setup.json` is here for the tools only
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def tools(self, folder, names=("node", "pnpm", "uv"), refuses=""):
+        """Stand-ins that write down who was called with what, and by which Node. `refuses` is a word of the arguments they fail on."""
+        path = self.root / folder
+        path.mkdir(parents=True)
+        for name in names:
+            (path / name).write_text(f"""#!/bin/sh
+[ "$1" = --version ] && ! [ -f package.json ] && exit 0      # only whether it starts
+printf '%s %s node=%s\\n' "$0" "$*" "$(readlink "$(command -v node)")" >> "$SEEN"
+case " $* " in *" {refuses or 'nothing-at-all'} "*) echo "the tool's own words"; exit 1;; esac
+case " $* " in *" --engine-strict "*) ! grep -q "^# too-old" "$(command -v node)" || exit 1;; esac
+[ "$1 $2" != "python list" ] || [ "$3" = ">=99" ] || echo cpython
+[ "$1" != --version ] || ! [ -f package.json ] || ! grep -q refused package.json || exit 1
+""")
+            (path / name).chmod(0o755)
+        return path
+
+    def agent(self, path, node="/usr/bin/true"):
+        import plistlib
+        self.plist.write_bytes(plistlib.dumps({"Label": "com.example.t", "EnvironmentVariables": {"PATH": path},
+                                               "ProgramArguments": ["/usr/bin/python3", "launcher.py", "--state", "s", "--", str(node), "main.ts"]}))
+
+    def next(self, python="", **package):
+        """A new version with its tools' settings and one locked module."""
+        (self.clone / "package.json").write_text(json.dumps({"name": "x", "dependencies": {"y": "1"}, "scripts": {"prepare": "exit 9"}, **package}))
+        module = self.clone / "apps" / "alpha"
+        module.mkdir(parents=True)
+        (module / "pyproject.toml").write_text(f'[project]\nrequires-python = "{python}"\n' if python else "[project]\n")
+        (module / "uv.lock").write_text("version = 1\n")
+        git(self.clone, "add", "-A")
+        git(self.clone, "commit", "-qm", "next")
+        commit = git(self.clone, "rev-parse", "HEAD")
+        git(self.clone, "reset", "-q", "--hard", self.first)
+        out = self.root / "next"
+        return build_package.build(self.clone, commit, self.first, out, schemas_before={"history": "s1"}, schemas_after={"history": "s1"})
+
+    def used(self):
+        return self.seen.read_text().splitlines() if self.seen.exists() else []
+
+    def refused(self, package):
+        before = {path: path.read_bytes() for path in (self.clone / ".git").rglob("*") if path.is_file()}
+        with self.assertRaises(Refused) as caught:
+            run_update(package, self.config, self.platform)
+        self.assertEqual({path: path.read_bytes() for path in (self.clone / ".git").rglob("*") if path.is_file()}, before)
+        self.assertFalse((self.state / "updates").exists())
+        self.assertEqual(self.platform.calls, [])             # nothing was paused, stopped, copied or installed
+        return caught.exception.reason, caught.exception.detail, updater.plain(caught.exception.reason, caught.exception.detail)
+
+    def test_the_private_tools_of_the_installation_build_the_next_version(self):
+        self.assertEqual(run_update(self.next(), self.config, self.platform), "done")
+        built = [line for line in self.used() if "frozen-lockfile" in line or " build " in line or " sync " in line]
+        self.assertEqual([line.split(" node=")[0].replace(str(self.private), "") for line in built],
+                         ["/pnpm install --frozen-lockfile", "/pnpm build", f"/uv sync --locked --project {self.clone}/apps/alpha"])
+        self.assertEqual({line.split(" node=")[1] for line in built}, {str(self.private / "node")})
+
+    def recorded(self, **tools):
+        (self.state / "setup.json").write_text(json.dumps({"tools": {name: str(place / name) for name, place in tools.items()}}))
+
+    def test_another_set_on_the_mac_is_not_taken_for_the_recorded_one_and_serves_where_that_is_gone(self):
+        others = self.tools("homebrew")
+        self.recorded(node=self.private, pnpm=self.private, uv=self.private)
+        self.agent("/usr/bin:/bin", others / "node")
+        with mock.patch.dict(os.environ, {"PATH": f"{others}:/usr/bin:/bin"}):
+            self.assertEqual(run_update(self.next(), self.config, self.platform), "done")
+            self.assertFalse([line for line in self.used() if line.startswith(str(others))])
+            shutil.rmtree(self.private)
+            self.assertEqual(updater.find_tools(self.config), {name: str(others / name) for name in updater.TOOLS})
+
+    def test_a_missing_tool_is_named_before_anything_stops(self):
+        (self.private / "pnpm").unlink()
+        reason, detail, text = self.refused(self.next())
+        self.assertEqual((reason, detail, self.platform.dialogs), ("tool_missing", "pnpm", []))
+        self.assertIn("Not found: pnpm.", text)
+        self.assertNotIn("network", text)
+
+    def test_the_tools_judge_what_the_next_version_asks_of_them_before_anything_stops(self):
+        reason, detail, text = self.refused(self.next(packageManager="pnpm@99.0.0-refused"))
+        self.assertEqual((reason, detail), ("tool_download", "pnpm@99.0.0-refused"))
+        self.assertIn("pnpm@99.0.0-refused", text)
+
+    def test_a_node_or_uv_that_the_next_version_cannot_use_is_named_before_anything_stops(self):
+        package = self.next(packageManager="pnpm@11.10.0", engines={"node": ">=30"})
+        for word, name in (("--engine-strict", "Node"), ("export", "uv")):
+            with self.subTest(name):
+                self.agent(f"{self.tools('refuses ' + name, refuses=word)}:/usr/bin:/bin")
+                self.platform = Tooled(self.config)
+                reason, detail, text = self.refused(package)
+                self.assertEqual((reason, detail), ("tool_unsuitable", name))
+                self.assertIn(f"another {name} than", text)
+
+    def test_a_build_without_private_tools_runs_by_the_apps_own_node(self):
+        own, default, pnpm = self.tools("own node"), self.tools("homebrew", names=("node", "uv")), self.tools("pnpm only", names=("pnpm",))
+        self.recorded(pnpm=pnpm, uv=default)
+        self.agent(f"{default}:/usr/bin:/bin", own / "node")
+        with mock.patch.dict(os.environ, {"PATH": f"{default}:/usr/bin:/bin"}):
+            self.assertEqual(run_update(self.next(engines={"node": ">=24"}), self.config, self.platform), "done")
+        self.assertEqual({line.rsplit(" node=", 1)[1] for line in self.used()}, {str(own / "node")})
+        self.assertFalse([line for line in self.used() if line.startswith(str(own))])          # the pnpm and uv beside that Node are others
+        self.assertEqual(sum("--engine-strict" in line for line in self.used()), 1)
+
+    def test_the_apps_own_node_that_is_gone_is_named_with_its_path_though_another_would_build(self):
+        gone = self.root / "versions/node/v1/bin/node"
+        self.recorded(node=self.private, pnpm=self.private, uv=self.private)
+        self.agent(f"{self.private}:/usr/bin:/bin", gone)
+        with self.assertLogs(updater.logger) as log:
+            reason, detail, text = self.refused(self.next(engines={"node": ">=24"}))
+        self.assertEqual(reason, "tool_missing")
+        self.assertIn(f"Not found: the app's own node, {gone}.", text)
+        self.assertNotIn(str(gone), "".join(log.output))
+        self.assertIn("reason=tool_missing tool=node", "".join(log.output))
+        self.assertEqual(self.used(), [])
+
+    def test_the_apps_own_node_builds_a_version_that_the_recorded_one_does_not_suit(self):
+        own = self.tools("own node", names=("node",))
+        with (self.private / "node").open("a") as node:
+            node.write("# too-old\n")
+        self.recorded(node=self.private, pnpm=self.private, uv=self.private)
+        self.agent("/usr/bin:/bin", own / "node")
+        self.assertEqual(run_update(self.next(engines={"node": ">=30"}), self.config, self.platform), "done")
+        built = [line for line in self.used() if "frozen-lockfile" in line or " build " in line or " sync " in line]
+        self.assertEqual((len(built), {line.rsplit(" node=", 1)[1] for line in built}), (3, {str(own / "node")}))
+
+    def test_a_tool_that_cannot_start_gives_way_to_the_next_one(self):
+        others = self.tools("homebrew")
+        self.recorded(node=self.private, pnpm=self.private, uv=self.private)
+        self.agent("/usr/bin:/bin", others / "node")
+        (self.private / "uv").write_bytes(b"\xcf\xfa\xed\xfe damaged")
+        (self.private / "pnpm").write_text("#!/bin/sh\nexit 1\n")                             # its own files are gone
+        with mock.patch.dict(os.environ, {"PATH": f"{others}:/usr/bin:/bin"}):
+            self.assertEqual(run_update(self.next(), self.config, self.platform), "done")
+        built = [line.split(" ")[0] for line in self.used() if "frozen-lockfile" in line or " sync " in line]
+        self.assertEqual(built, [str(others / "pnpm"), str(others / "uv")])
+
+    def test_a_tool_that_cannot_start_and_has_no_other_is_named_with_its_path(self):
+        package = self.next(engines={"node": ">=24"})
+        for name in updater.TOOLS + ("the app's own node",):
+            with self.subTest(name):
+                folder = self.tools("damaged " + name)
+                broken = folder / name.split(" ")[-1]
+                broken.write_bytes(b"\xcf\xfa\xed\xfe damaged")
+                self.agent(f"{folder if name in updater.TOOLS else self.private}:/usr/bin:/bin", broken if " " in name else "/usr/bin/true")
+                self.platform = Tooled(self.config)
+                with self.assertLogs(updater.logger) as log:
+                    reason, detail, text = self.refused(package)
+                self.assertEqual((reason, detail), ("tool_broken", str(broken)))
+                self.assertIn(f"{broken} did not start", text)
+                self.assertNotIn("network", text)
+                self.assertNotIn("needs another", text)
+                self.assertNotIn(str(broken), "".join(log.output))
+                self.assertIn(f"reason=OSError tool={broken.name}", "".join(log.output))
+
+    def test_a_pnpm_that_has_to_be_fetched_first_is_not_called_damaged_without_a_network(self):
+        # Corepack's: where nothing names a version it asks the registry for one, before it is a pnpm at all.
+        package = self.next()
+        (self.private / "pnpm").write_text("#!/bin/sh\necho 'Error: Error when performing the request to https://registry.npmjs.org/pnpm/latest' >&2\n"
+                                           "echo '    [cause]: Error: getaddrinfo ENOTFOUND registry.npmjs.org' >&2\nexit 1\n")
+        reason, detail, text = self.refused(package)
+        self.assertEqual((reason, detail), ("tool_download", str(self.private / "pnpm")))
+        self.assertIn("Check the network", text)
+        self.assertNotIn("damaged", text)
+
+    def test_a_python_that_the_uv_does_not_know_is_told_before_anything_stops(self):
+        self.assertEqual(self.refused(self.next(python=">=99"))[:2], ("tool_unsuitable", "uv"))
+        shutil.rmtree(self.clone / "apps", ignore_errors=True)
+        self.assertEqual(run_update(self.next(python=">=3.14,<3.15"), self.config, self.platform), "done")
+
+    def test_the_window_says_what_it_does_before_the_first_tool_runs(self):
+        said = []
+        with mock.patch.object(updater, "say", side_effect=lambda text: said.append((text, len(self.used())))):
+            self.assertEqual(run_update(self.next(), self.config, self.platform), "done")
+        self.assertEqual(said[0][1], 0)
+        self.assertIn("Checking that this Mac can build the new version", said[0][0])
+
+    def test_the_node_of_the_app_is_judged_beside_the_one_that_builds(self):
+        own = self.tools("own node", names=("node",))
+        self.recorded(node=self.private, pnpm=self.private, uv=self.private)
+        self.agent("/usr/bin:/bin", own / "node")
+        self.assertEqual(run_update(self.next(engines={"node": ">=24"}), self.config, self.platform), "done")
+        self.assertEqual([line.rsplit(" node=", 1)[1] for line in self.used() if "--engine-strict" in line], [str(self.private / "node"), str(own / "node")])
+
+
 class PlistFidelity(unittest.TestCase):
     """The trial and the label come from the plist the agent is loaded with, not from this process."""
 
@@ -908,6 +1138,27 @@ class BoundDirectoryKills(unittest.TestCase):
             updater.restore_environment(config, "u")
             self.settled(live, config)
 
+    def test_a_restart_that_numbers_the_disks_anew_does_not_stop_the_way_back(self):
+        """The Mac lost power inside the keep, and macOS gave the disk another number at the next start."""
+        for n in range(self.operations(lambda config: updater.keep_bound_directories(config, "u")) + 1):
+            config, live = self.scene()
+            with KillCounter(n):
+                updater.keep_bound_directories(config, "u")
+            with disks_numbered_anew():
+                updater.restore_environment(config, "u")
+            self.settled(live, config)
+
+    def test_the_note_of_an_earlier_updater_with_the_number_of_the_disk_is_read(self):
+        here = os.stat(tempfile.gettempdir()).st_dev
+        for number in (here, here + 1):
+            config, live = self.scene()
+            updater.keep_bound_directories(config, "u")
+            path = updater._keep_state(updater.previous_env_dir(config, "u"), "apps/web/dist")
+            note = json.loads(path.read_text())
+            path.write_text(json.dumps({**note, "id": [number, *note["id"]]}))
+            updater.restore_environment(config, "u")
+            self.settled(live, config)
+
     def test_a_kill_at_every_step_of_the_rollback_then_repeated_recoveries_converge_to_the_old_build(self):
         def keep_and_restore(config):
             updater.keep_bound_directories(config, "u")
@@ -1056,6 +1307,34 @@ class OneAtATime(unittest.TestCase):
         self.assertNotIn("START_REFUSED", text)
         self.assertTrue(proof.exists())
         self.assertTrue((self.state / "update-incomplete").exists())   # the updater's own to remove
+
+    def test_an_updater_that_dies_beside_the_server_is_recovered_at_once_also_without_a_setup_record(self):
+        # A protected install has no setup.json. Until the update is undone the server takes in nothing (UpdatePause.ts).
+        (self.state / "update-incomplete").write_text("u1")
+        (self.state / "launcher-config.json").write_text(json.dumps({"clone": str(self.state), "plist": None}))
+        copy = self.state / "updates" / "u1"
+        copy.mkdir(parents=True)
+        # A kept updater copy that recovers by removing the marker.
+        (copy / "updater.py").write_text("import pathlib,sys\npathlib.Path(sys.argv[sys.argv.index('--state')+1], 'update-incomplete').unlink()\n")
+        live, seen = updater.UpdaterLock(self.state), self.state / "seen"
+        self.assertTrue(live.acquire("update"))
+        server = f"import os, time\nopen({str(seen)!r}, 'a').write(str(os.path.exists({str(self.state / 'update-incomplete')!r})) + chr(10))\ntime.sleep(60)"
+        child = subprocess.Popen([sys.executable, str(HERE / "launcher.py"), "--state", str(self.state), "--port", "8907", "--", sys.executable, "-c", server])
+        self.addCleanup(lambda: (child.terminate(), child.wait()))
+        starts = lambda: seen.read_text().split() if seen.exists() else []      # noqa: E731
+
+        def wait_for(number):
+            end = time.time() + 20
+            while len(starts()) < number:
+                self.assertLess(time.time(), end, starts())
+                time.sleep(0.05)
+        wait_for(1)
+        time.sleep(2.5)
+        self.assertEqual(starts(), ["True"])        # beside a live updater nothing is undone
+        live.release()
+        wait_for(2)
+        self.assertEqual(starts(), ["True", "False"])
+        self.assertIn("COMMAND_DIED", (self.state / "updater.log").read_text())
 
     def test_a_dead_updater_leaves_no_lock_and_the_launcher_recovers(self):
         update = "u2"

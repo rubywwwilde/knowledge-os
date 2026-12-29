@@ -96,6 +96,12 @@ const rows: Array<Row> = [
   ["13 converting", given(known({ running: "convert" })), ready, { state: "converting", final: false, note: false, running: true }],
   ["14 waiting its turn", given(known({ running: "describe" })), ready,
     { state: "queued", why: "pipeline_queue", final: false, note: false }],
+  ["13 a file that is read again keeps the note from before", given(known({ running: "convert", previousNote: { epoch: 1, sha256: note.sha256 } })), ready,
+    { state: "converting", final: false, note: true, noteSha256: note.sha256, running: true }],
+  ["14 and while it waits its turn", given(known({ previousNote: { epoch: 1, sha256: note.sha256 } })), ready,
+    { state: "queued", why: "pipeline_queue", final: false, note: true, noteSha256: note.sha256 }],
+  ["12 one whose conversion failed has no note to show", given(known({ convert: { state: "failed", reason: "model_error" }, final: true, previousNote: { epoch: 1, sha256: note.sha256 } })), ready,
+    { state: "not_read", why: "model_error", final: true, note: false }],
   ["15 described, a restart pending", given(done({ state: "done" })), ready,
     { state: "ready", final: false, note: true }],
   ["15 described with the reviews cut short by the spend cap", given(done({ state: "done", reason: "described_capped" }, { final: true })), ready,
@@ -111,7 +117,7 @@ const rows: Array<Row> = [
   ["15 enriched", given(done({ state: "done" }, { final: true })), ready,
     { state: "ready", final: true, note: true, noteSha256: note.sha256 }],
   ["16 enrichment skipped", given(done({ state: "skipped", reason: "model_not_configured" }, { final: true })), ready,
-    { state: "ready_base", why: "model_not_configured", final: true, note: true }],
+    { state: "ready_base", why: "model_not_configured", final: true, note: true, enrichAgain: true }],
   ["17 enrichment failed", given(done({ state: "failed", reason: "model_refused" }, { final: true })), ready,
     { state: "ready_base", why: "model_refused", final: true, note: true, enrichAgain: true }],
   ["18 waiting for a model that never comes", given(done({ state: "waiting", reason: "not_described" }, { final: true })), ready,
@@ -227,6 +233,23 @@ describe("SPEC-111 AC-2 notRead follows the convert stage's list, on ready and r
     }
   })
 
+  it("says of a file whose last whole start failed and whose note stands that it did, with the reason, and of no other", () => {
+    const of = (rereadFailed: string | undefined, describe: Stage, over: object = {}) => processingOf(given(known({
+      convert: { state: "done", ...(rereadFailed === undefined ? {} : { rereadFailed }) }, describe, note, final: true, ...over
+    })), ready, undefined, 0)
+    const got = of("docling_timeout", { state: "done", reason: "described" })
+    assert.deepStrictEqual([got.state, got.final, got.note, got.rereadFailed], ["ready", true, true, "docling_timeout"])
+    const base = of("docling_timeout", { state: "skipped", reason: "model_not_configured" })
+    assert.deepStrictEqual([base.state, base.rereadFailed], ["ready_base", "docling_timeout"])
+    assert.isFalse("rereadFailed" in of(undefined, { state: "done" }))
+    assert.isFalse("rereadFailed" in of("docling_timeout", { state: "waiting" }, { final: false, running: "describe" }))
+    const kept = of(undefined, { state: "done", rereadFailed: "model_timeout" })
+    assert.deepStrictEqual([kept.state, kept.newDescriptionFailed, "rereadFailed" in kept], ["ready", "model_timeout", false])
+    const renewal = of(undefined, { state: "done", renewalFailed: "model_answer_invalid" })
+    assert.deepStrictEqual([renewal.state, renewal.renewalFailed, "newDescriptionFailed" in renewal], ["ready", "model_answer_invalid", false])
+    assert.isFalse("newDescriptionFailed" in got)
+  })
+
   it("19 enriching: absent even with the list", () => {
     const got = processingOf(withList({ state: "waiting" }, false), ready, undefined, 0)
     assert.strictEqual(got.state, "enriching")
@@ -240,7 +263,7 @@ describe("SPEC-111 AC-2 notRead follows the convert stage's list, on ready and r
   })
 })
 
-describe("SPEC-114 AC-5 enrichAgain is offered exactly for the outcomes S1 names", () => {
+describe("enrichAgain eligibility on a stored note", () => {
   const offeredFailures = [
     "model_refused", "model_key_refused", "model_allowance", "description_cap", "model_answer_invalid", "model_answer_truncated",
     "model_timeout", "model_unreachable", "model_budget", "attempts_exhausted", "unexpected"
@@ -250,10 +273,40 @@ describe("SPEC-114 AC-5 enrichAgain is offered exactly for the outcomes S1 names
     "section_map_invalid", "local_document_note_invalid", "source_changed", "source_missing", "source_unreadable", "some_unlisted_reason"
   ]
   const skips = [
-    "model_not_configured", "not_described", "egress_not_allowed", "no_eligible_text", "section_map_unavailable",
+    "not_described", "egress_not_allowed", "no_eligible_text", "section_map_unavailable",
     "speech_text_not_authorized", "description_not_built"
   ]
   const of = (describe: Stage, over: Parameters<typeof known>[0] = {}) => processingOf(given(done(describe, { final: true, ...over })), ready, undefined, 0)
+
+  it("offers only final, idle text bases skipped because no model was configured", () => {
+    const skipped = { state: "skipped", reason: "model_not_configured" } as const
+    for (const kind of ["text", "docx", "pdf", "csv", "xlsx", "pptx", "epub", "html"]) {
+      assert.strictEqual(of(skipped, { kind }).enrichAgain, true, kind)
+    }
+    for (const kind of [null, "unknown", "future", "media", "image"]) {
+      assert.isUndefined(of(skipped, { kind }).enrichAgain)
+    }
+    assert.isUndefined(of(skipped, { note: null }).enrichAgain)
+    assert.isUndefined(of(skipped, { final: false }).enrichAgain)
+    assert.isUndefined(of(skipped, { running: "describe" }).enrichAgain)
+    assert.isUndefined(of({ ...skipped, state: "failed" }).enrichAgain)
+    assert.isUndefined(of({ state: "skipped", reason: "model_timeout" }).enrichAgain)
+  })
+
+  it("offers local rereading only for final idle DOCX, PDF and CSV notes skipped for missing sections", () => {
+    const skipped = { state: "skipped", reason: "section_map_unavailable" } as const
+    for (const kind of ["docx", "pdf", "csv"]) {
+      assert.strictEqual(of(skipped, { kind }).enrichAgain, true, kind)
+      assert.isUndefined(of(skipped, { kind, note: null }).enrichAgain)
+      assert.isUndefined(of(skipped, { kind, final: false }).enrichAgain)
+      assert.isUndefined(of(skipped, { kind, running: "describe" }).enrichAgain)
+      assert.isUndefined(of({ ...skipped, state: "failed" }, { kind }).enrichAgain)
+      assert.isUndefined(of({ state: "skipped", reason: "egress_not_allowed" }, { kind }).enrichAgain)
+    }
+    for (const kind of [null, "unknown", "future", "media", "image", "text", "xlsx", "pptx", "epub", "html"]) {
+      assert.isUndefined(of(skipped, { kind }).enrichAgain)
+    }
+  })
 
   for (const reason of offeredFailures) {
     it(`is true on a final failed description (${reason})`, () => {

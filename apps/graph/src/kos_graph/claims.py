@@ -19,7 +19,7 @@ TIME_KINDS = ("starts", "ends", "holds_at")
 _SOURCE_FIELDS = {"file", "content_id", "note_epoch", "note_content_id", "reference", "complete"}
 _REFERENCE_FIELDS = {"document_date", "meeting_date", "modified_at"}
 _BATCH_FIELDS = {"format", "source", "objects", "claims"}
-_CLAIM_FIELDS = {"origin", "subject", "relation", "object", "value", "time", "unit", "byte_range", "quote", "rule", "reading", "change", "unresolved"}
+_CLAIM_FIELDS = {"origin", "subject", "relation", "object", "value", "time", "unit", "byte_range", "quote", "rule", "reading", "change", "unresolved", "undated"}
 _DECLARATION_FIELDS = {"ref", "type", "name", "aliases", "lake_id", "rename_from", "retype_from"}
 _VALUE_KINDS = {"number", "date", "text"}
 
@@ -140,6 +140,8 @@ def _check_claim(c, line: int) -> None:
         _refuse("bad_shape", line)
     if "unresolved" in c and (c["unresolved"] is not True or not isinstance(v, dict) or next(iter(v), None) != "date"):
         _refuse("bad_shape", line)          # A1: only a date value that names no single day carries it
+    if "undated" in c and (c["undated"] is not True or "unresolved" not in c or t):
+        _refuse("bad_shape", line)          # A1: such a value beside the day its note gives; it states no time of its own
     move = c.get("change")
     if move is not None and (not isinstance(move, dict) or set(move) != {"previous_as_written", "modality"}
                              or not all(isinstance(v, str) for v in move.values())):

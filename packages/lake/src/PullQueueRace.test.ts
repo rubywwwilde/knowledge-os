@@ -13,7 +13,13 @@
 // [...eventlogSeed, ...payloadsSinceCursor])` in `makeQueue` and `yield* Queue.offer(queue, item)` in `offer`, in
 // the installed `dist/leader-thread/LeaderSyncProcessor.js` of @livestore/common (a copy that replaces the file).
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect, Fiber, Ref, Scheduler } from "effect"
+import { EventSequenceNumber, SystemTables } from "@livestore/common/schema"
+import { makeMockSyncBackend } from "@livestore/common/sync"
+import { Cause, Duration, Effect, Fiber, Ref, Scheduler } from "effect"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import {
   fromEventlogLine,
   inMemoryWithDatabases,
@@ -23,11 +29,15 @@ import {
   root,
   rowsAfter,
   sayingOfPulls,
+  type Pull,
   type Seq,
   show,
   startPull,
+  syncedDeviceWithDatabases,
   writeEvents
 } from "./LeaderPulls.ts"
+import { Objects } from "./operations/index.ts"
+import { settled, syncedDevice } from "./testing.ts"
 
 const WRITES = 1_600
 
@@ -95,4 +105,61 @@ describe("A pull that joins while payloads are being offered", () => {
       }),
       Effect.provideService(Scheduler.MaxOpsBeforeYield, 3)
     ), 180_000)
+
+  // A tab that opens takes a copy of the tables, with the head in them, and pulls from that head on (adapter-web,
+  // `GetRecreateSnapshot`). The leader gives way while it saves events, and between the save and the offer: a tab whose copy
+  // had a part of a payload already was sent the whole payload, and stopped. So the copy is taken through the leader's
+  // `snapshot`, which waits until the sessions are told (the same patch, `savedAndToldSemaphore`).
+  it.live("is sent nothing that the opening tab's copy of the tables already has", () =>
+    Effect.gen(function*() {
+      const files = yield* Effect.acquireRelease(
+        Effect.sync(() => mkdtempSync(join(tmpdir(), "knowledge-os-copy-"))),
+        (dir) => Effect.sync(() => rmSync(dir, { recursive: true }))
+      )
+      const headOf = (copy: Uint8Array): Seq => {
+        const file = join(files, "copy.db")
+        writeFileSync(file, copy)
+        const db = new DatabaseSync(file)
+        const row = db.prepare(`SELECT seqNumGlobal AS global, seqNumClient AS client, seqNumRebaseGeneration AS rebaseGeneration FROM ${SystemTables.STATE_HEAD_META_TABLE}`).get()
+        db.close()
+        return EventSequenceNumber.Client.Composite.make({ ...row } as never)
+      }
+      const backend = yield* makeMockSyncBackend({ startConnected: true })
+      const phone = yield* syncedDevice(backend, "phone")
+      const laptop = yield* syncedDeviceWithDatabases(backend, "laptop")
+      // LiveStore leaves the leader it started last here.
+      const { syncProcessor } = (globalThis as unknown as { __leaderThreadCtx: { syncProcessor: { snapshot: Effect.Effect<Uint8Array> } } }).__leaderThreadCtx
+      yield* settled(laptop.run)
+      const done = yield* Ref.make(false)
+      const tabs: Array<{ readonly cursor: Seq; readonly pull: Pull }> = []
+      const opening = yield* Effect.forkChild(Effect.gen(function*() {
+        while (!(yield* Ref.get(done))) {
+          const cursor = headOf(yield* syncProcessor.snapshot)
+          tabs.push({ cursor, pull: yield* laptop.run(startPull(cursor)) })
+          yield* Effect.sleep(Duration.millis(2))
+        }
+      }))
+      // Another device's changes, alone and under the laptop's own unsent ones, and the laptop's own.
+      for (let round = 0; round < 4; round++) {
+        yield* phone.online(false)
+        if (round % 2 === 1) yield* laptop.online(false)
+        for (let i = 0; i < 12; i++) yield* phone.run(Objects.create({ name: `phone ${round}.${i}` }))
+        for (let i = 0; i < 6; i++) yield* laptop.run(Objects.create({ name: `laptop ${round}.${i}` }))
+        yield* phone.online(true)
+        yield* settled(phone.run)
+        yield* laptop.online(true)
+        yield* settled(laptop.run)
+      }
+      yield* Ref.set(done, true)
+      yield* Fiber.join(opening)
+      const head = yield* laptop.run(leaderHead)
+      const problems: Array<string> = []
+      for (const { cursor, pull } of tabs) {
+        yield* laptop.run(receivedUp(pull, cursor, head))
+        const merged = yield* Effect.exit(mergeAll(cursor, pull.payloads))
+        if (merged._tag === "Failure") problems.push(`a tab whose copy ends at ${show(cursor)}: ${String(Cause.squash(merged.cause)).split("\n")[0]}`)
+      }
+      assert.isAtLeast(tabs.length, 20, "tabs opened during the saves")
+      assert.deepStrictEqual(problems, [])
+    }).pipe(Effect.scoped, Effect.provideService(Scheduler.MaxOpsBeforeYield, 3)), 120_000)
 })

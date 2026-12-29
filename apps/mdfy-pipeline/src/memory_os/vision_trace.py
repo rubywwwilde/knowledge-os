@@ -5,6 +5,8 @@ from contextvars import ContextVar
 from itertools import count
 from uuid import uuid4
 
+from .page_gate import KEYS
+
 
 _unit = ContextVar("vision_unit", default=None)
 _slot = ContextVar("vision_slot", default=None)
@@ -37,7 +39,7 @@ def _result(reason):
         return {"provider_outcome": "ok"}
     if reason in ("model_refused", "model_not_configured", "model_budget", "source_not_authorized",
                   "page_not_authorized", "visual_unit_not_authorized", "model_request_invalid",
-                  "egress_not_allowed", "model_abstained", "native_text_repeated", "model_output_limit"):
+                  "egress_not_allowed", "model_abstained", "native_text_repeated", "model_output_limit", *KEYS):
         outcome = "refused"
     elif reason == "model_timeout":
         outcome = "timeout"

@@ -378,7 +378,7 @@ def test_the_register_has_a_row_only_for_a_local_recipient_and_none_in_a_private
     jobs = {name: SimpleNamespace(state="configured", provider=name + "_p") for name in dependencies.HARNESS_JOBS}
     for cloud in (False, True):
         providers = {name + "_p": provider("cloud" if cloud else "local") for name in dependencies.HARNESS_JOBS}
-        roles = SimpleNamespace(effective=SimpleNamespace(jobs=jobs, providers=providers, offline=False, text_only=False))
+        roles = SimpleNamespace(effective=SimpleNamespace(jobs=jobs, providers=providers, key_state={}, offline=False, text_only=False))
         environ = {"MEMORY_OS_DSH_PROFILE": "synthetic"}
         names = [row.name for row in dependencies.register(roles, environ)]
         assert ("model_endpoint_harness_generate" in names) is (not cloud)

@@ -151,7 +151,7 @@ class FakeLake:
         out = []
         for c in reversed(self.chain(typeId)):
             for p in self.fields.get(c, []):
-                if p not in [x["propertyId"] for x in out]:
+                if p not in [x["propertyId"] for x in out] and not self.objs[p]["trashed"]:
                     out.append({"propertyId": p, "name": self.props[p]["name"], "expectedTypeIds": self.props[p]["expected"]})
         return {"properties": out}
 
@@ -209,15 +209,22 @@ class FakeLake:
         self._commit("set_type", {"id": id, "typeId": typeId})
         return self._view(id)
 
+    def _set_trashed(self, id, trashed):
+        """A property goes to the trash and comes back with its partner."""
+        self._get(id)["trashed"] = trashed
+        for partner, info in self.props.items():
+            if info.get("partner_of") and id in (partner, info["partner_of"]):
+                self.objs[partner]["trashed"] = self.objs[info["partner_of"]]["trashed"] = trashed
+
     def t_trash(self, id):
-        self._get(id)["trashed"] = True
+        self._set_trashed(id, True)
         self._commit("trash", {"id": id})
         return self._view(id)
 
     def t_restore(self, id):
         o = self._get(id)
         if o["trashed"]:
-            o["trashed"] = False
+            self._set_trashed(id, False)
             self._commit("restore", {"id": id})
         return self._view(id)
 

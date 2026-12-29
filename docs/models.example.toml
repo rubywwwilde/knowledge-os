@@ -8,7 +8,7 @@
 #   uv run --locked memory-os config check --config /Users/USER/path/to/models.toml
 #   uv run --locked memory-os config check --config /Users/USER/path/to/models.toml --json
 # The check prints every reason a file is refused, says which model does each job and what leaves this Mac, and never
-# prints a key, a key file's path, a Keychain name, a weights path or an address.
+# prints a key, a weights path or an address. The place of a key is printed only when the key is missing or its file is unsafe.
 
 version = 1
 

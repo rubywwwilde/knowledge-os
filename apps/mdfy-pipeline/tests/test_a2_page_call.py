@@ -68,7 +68,7 @@ class Answer(http.server.BaseHTTPRequestHandler):
 
 
 @pytest.mark.parametrize("status, reason", [(429, "model_unavailable"), (500, "model_unavailable"), (503, "model_unavailable"),
-                                            (599, "model_unavailable"), (400, "model_refused"), (401, "model_refused"),
+                                            (599, "model_unavailable"), (400, "model_refused"), (401, "model_key_refused"),
                                             (403, "model_refused"), (404, "model_refused"), (422, "model_refused")])
 def test_the_page_endpoints_status_gives_its_reason(status, reason):
     server = http.server.HTTPServer(("127.0.0.1", 0), Answer)

@@ -27,14 +27,18 @@ const updaterFolders = (state: string): ReadonlyArray<string> => {
   return [state, ...(typeof setup?.backups === "string" ? [setup.backups] : []), ...strings(pointer?.previous?.roots ?? undefined), ...new Set(kept)]
 }
 
+// Fails when the folder itself isn't there, isn't a folder or may not be read.
+const readable = Effect.fnUntraced(function*(root: string) {
+  const directory = yield* attempt(() => fs.stat(root))
+  if (!directory.isDirectory()) return yield* new Unreadable({ code: "ENOTDIR", reason: "It isn't a folder." })
+  yield* attempt(() => fs.access(root, fs.constants.R_OK | fs.constants.X_OK))
+})
+
 // One policy for admission, resumption, native watch setup and each scan.
 export const storageConflict = Effect.fnUntraced(function*(root: string, mode: "admission" | "automatic") {
   const blocked = (yield* CurrentWorkspace).checkInput?.(root)
   if (blocked) return blocked
-  const directory = yield* attempt(() => fs.stat(root))
-  if (!directory.isDirectory()) return yield* new Unreadable({ code: "ENOTDIR", reason: "It isn't a folder." })
-
-  yield* attempt(() => fs.access(root, fs.constants.R_OK | fs.constants.X_OK))
+  yield* readable(root)
   const path = yield* Path.Path
   const data = yield* DataDir.dataDir
   // Explain a whole data directory first to a person. Keep the established
@@ -56,34 +60,48 @@ export const storageConflict = Effect.fnUntraced(function*(root: string, mode: "
   return undefined
 })
 
+// What a check came to, as its line in the log says it.
+export interface Said {
+  readonly outcome: string
+  readonly reason: string
+}
+
+// `said` is what the log said of the check before this one: when this one comes to the same, it writes no line.
 export const checkStorage = Effect.fnUntraced(function*(
-  root: string, folderId: string, step: "resume" | "watch" | "scan"
+  root: string, folderId: string, step: "resume" | "watch" | "scan", said?: Said
 ) {
   const run = yield* (yield* Crypto.Crypto).randomUUIDv7().pipe(Effect.orDie)
   const phase = step === "resume" ? "resume" : "pass"
-  const decision = yield* storageConflict(root, "automatic").pipe(Effect.match({
-    onSuccess: (overlap) => ({
+  const decision = yield* storageConflict(root, "automatic").pipe(Effect.matchEffect({
+    onSuccess: (overlap) => Effect.succeed({
       outcome: overlap ? "blocked" : "clear",
       reason: overlap ?? "clear",
       state: overlap ? (phase === "resume" ? "skipped" : "pending") : "resumed",
       problem: overlap === "profile_lookup_failed" ? "The server could not verify the inventory." : overlap ? "The folder overlaps protected storage." : null,
       error_class: undefined
     }),
-    onFailure: (error) => {
+    onFailure: Effect.fnUntraced(function*(error) {
       const code = error._tag === "Unreadable" ? error.code : null
       const missing = code === "ENOENT"
       const denied = code === "EACCES" || code === "EPERM"
       return {
         outcome: "failed", state: "pending",
         reason: missing ? "missing_root" : denied ? "access_denied" : "check_failed",
-        problem: missing ? "It isn't there." : "The server can't check this folder against its storage.",
+        // What is wrong with the folder itself, or, when nothing is, that its storage couldn't be looked at.
+        problem: yield* readable(root).pipe(Effect.match({
+          onFailure: ({ reason }) => reason,
+          onSuccess: () => "The server can't check this folder against its storage."
+        })),
         error_class: missing || denied ? code : error._tag
       }
-    }
+    })
   }))
-  pipelineTrace("FolderWatch", "WATCH_STORAGE_CHECK", {
-    operation_id: run, folder_id: folderId, phase, step,
-    outcome: decision.outcome, reason: decision.reason, state: decision.state, error_class: decision.error_class
-  })
-  return { run, state: decision.state, problem: decision.problem }
+  const { outcome, reason } = decision
+  if (said?.outcome !== outcome || said.reason !== reason) {
+    pipelineTrace("FolderWatch", "WATCH_STORAGE_CHECK", {
+      operation_id: run, folder_id: folderId, phase, step,
+      outcome, reason, state: decision.state, error_class: decision.error_class
+    })
+  }
+  return { run, state: decision.state, problem: decision.problem, said: { outcome, reason } }
 })

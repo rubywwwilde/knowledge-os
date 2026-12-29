@@ -230,6 +230,24 @@ def read_base(markdown, *, expected_digest=None):
     return header, visible, segments
 
 
+def converted(markdown, digest):
+    """The base note under a described recording's note: the text that the description's marks enclose, with the base's own header, taken
+    only when it is the one the conversion left (`digest`). Its timeline is in the text, so nothing is recognized again."""
+    if _hash(markdown.encode("utf-8")) == digest:
+        return markdown
+    from ..harness_note_reader import ReaderError, read_note
+    try:
+        read = read_note(markdown.encode("utf-8"))
+        visible, appendix = read["source"].decode("utf-8").split(APPENDIX)
+        header = read["header"]
+        base = build_base(header["sha256"], header["size_bytes"], header, read_rows(visible, appendix.removesuffix("-->\n").splitlines()))
+    except (ReaderError, ValueError, KeyError, IndexError) as error:
+        raise SpeechWireError("media_timeline_invalid") from error
+    if _hash(base.encode("utf-8")) != digest:
+        raise SpeechWireError("media_timeline_invalid")
+    return base
+
+
 def eligible_ranges(markdown):
     """The byte ranges of the base's body that hold segment text, and the checked header.
 

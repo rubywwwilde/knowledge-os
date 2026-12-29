@@ -47,7 +47,7 @@ const reasons = new Set(`
   override_invalid override_provider_unknown override_provider_mismatch job_layer_not_allowed search_rule_invalid key_missing
   key_file_unsafe answer_cap_invalid job_retired cloud_forbidden
   verified content_limit worker_unavailable missing_receipt conversion_pending byte_limit note_changed invalid_note empty
-  index_failed receipt_changed history_changed
+  index_failed receipt_changed history_changed update_in_progress
 `.trim().split(/\s+/))
 const errorClasses = new Set(["ChildStatus", "ChildAnswer", "RangeError", "TypeError", "Error", "SyntaxError", "SchemaError"])
 export function searchTraceFields(fields: TraceFields): TraceFields {

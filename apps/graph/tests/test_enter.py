@@ -168,7 +168,7 @@ def test_a_held_single_valued_property_never_holds_two_values(tmp_path):
     env.lake.t_add_value(oid, pid, {"text": "by hand", "formatId": "system:plaintext"})
     assert len(lake_values(env, "p1", "Role")) == 2
     env.project()
-    assert lake_values(env, "p1", "Role") == ["CFO"]
+    assert lake_values(env, "p1", "Role") == ["by hand"]                                # the person's, not the program's
 
 
 def test_a_change_on_one_day_is_not_a_contradiction(tmp_path):
@@ -216,14 +216,14 @@ def test_a_future_start_changes_nothing_until_its_day(tmp_path):
     assert {r["value"]: r["status"] for r in assertion_rows(env)} == {"CFO": "superseded", "CEO": "current"}
 
 
-def test_a_value_added_by_hand_is_replaced(tmp_path):
+def test_a_value_added_by_hand_stays_and_the_programs_steps_back(tmp_path):
     env = role_env(tmp_path)
     env.enter([batch("a", "a", [role_claim("p1", "CFO", "Ann is CFO.")], [person()])])
     oid = lake_id(env, "p1")
     pid = env.store.registry_ids(env.store.marker)[("value_class", "role")]["lake_id"]
     env.lake.t_add_value(oid, pid, {"text": "hand", "formatId": "system:plaintext"})
     env.project()
-    assert lake_values(env, "p1", "Role") == ["CFO"]
+    assert lake_values(env, "p1", "Role") == ["hand"]
 
 
 def test_the_single_valued_mark_is_data(tmp_path):

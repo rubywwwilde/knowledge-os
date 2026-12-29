@@ -227,7 +227,8 @@ def migrate(instance: Path, operation: str) -> int:
 def config_check(arguments, operation: str) -> int:
     """Say which model does each job and what leaves this Mac, exactly as `serve` would load it; sends nothing.
 
-    Exit 0 when valid, 2 when not. The words or the JSON go to standard output, the log to standard error.
+    Exit 0 when valid, 2 when not. A key that is not there is no fault of the file: the answer says where it is waited for and by
+    which jobs. The words or the JSON go to standard output, the log to standard error.
     """
     environment = dict(os.environ)
     mode = "defer" if arguments.defer_env_keys else "check"
@@ -237,6 +238,7 @@ def config_check(arguments, operation: str) -> int:
         model_config.log_refused(effective.errors, operation, "config")
     else:
         model_config.log_loaded(effective, operation, "config")
+        model_config.log_waiting(effective, operation, "config")
     if arguments.json:
         print(json.dumps(answer, ensure_ascii=False, sort_keys=False))
     else:

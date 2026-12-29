@@ -1286,6 +1286,7 @@ def prepare_office(
             "ownership": "unchecked" if admission.unchecked else "checked",
             "ownership_reasons": unowned,
             "pruned": admission.pruned,
+            **({"in_tables": admission.in_tables} if admission.in_tables else {}),
             **({"missing_paragraphs": lost[:1000]} if lost else {}),
         },
     }

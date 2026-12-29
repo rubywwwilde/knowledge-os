@@ -214,6 +214,42 @@ describe("POST /processing/enrich-again", () => {
       assert.isFalse(JSON.stringify(lines).includes("file-1.txt"))
     })))
 
+  it.live("asks for one description for a document missing sections and never orders an unconditional conversion", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      const h = yield* harness(pipeline)
+      const contentId = idOf("a")
+      const request = { fileId: (yield* h.file(contentId)).id, contentId }
+      const describe = { state: "skipped", reason: "section_map_unavailable" } as const
+      pipeline.service = known({ kind: "media", describe })
+      assert.strictEqual((yield* h.send(request)).json.reason, "not_allowed")
+      pipeline.service = known({ kind: "csv", describe })
+      assert.strictEqual((yield* h.send(request)).status, 202)
+      assert.deepStrictEqual(pipeline.reprocessed, [[contentId, "describe"]])
+    })))
+
+  it.live("only describes a skipped text on request and respects the pipeline's current authorization", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      pipeline.service = known({ describe: { state: "skipped", reason: "model_not_configured" } })
+      const h = yield* harness(pipeline)
+      const contentId = idOf("a")
+      const request = { fileId: (yield* h.file(contentId)).id, contentId }
+      assert.isEmpty(pipeline.reprocessed)
+      const accept = pipeline.reprocess
+      for (const reason of ["model_not_configured", "egress_not_allowed", "base_unavailable"]) {
+        pipeline.reprocess = () => Effect.fail(new ReprocessRefused({ reason, retryable: false }))
+        const answer = yield* h.send(request)
+        assert.deepStrictEqual([answer.status, answer.json.reason], [409, reason])
+      }
+      pipeline.reprocess = accept
+      assert.strictEqual((yield* h.send(request)).status, 202)
+      assert.deepStrictEqual(pipeline.reprocessed, Array(4).fill([contentId, "describe"]))
+      pipeline.service = known({ final: false, describe: { state: "waiting" }, running: "describe" })
+      assert.strictEqual((yield* h.send(request)).json.reason, "digest_busy")
+      assert.lengthOf(pipeline.reprocessed, 4)
+    })))
+
   it.live("maps the view's other answers: 409 for its refusals, 503 for an availability that changed, 502 for a code it does not know", () =>
     live(Effect.gen(function*() {
       const pipeline = fake()

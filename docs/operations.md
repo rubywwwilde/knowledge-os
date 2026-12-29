@@ -9,8 +9,8 @@ login, not a service of the machine. So after a restart the app is not there unt
 with FileVault on (the default and the safe choice) the Mac asks for the password after every restart, and that is when everything
 starts. Turning FileVault off to get automatic login lowers the protection of the whole disk; the choice is yours.
 
-While Docker Desktop is not running yet, work that needs it (the description of a file by the Harness) is **held**: the Operations view
-shows it as held on the container runtime, it uses no attempt, and it goes on by itself once Docker Desktop is up. Nothing is skipped or failed.
+While Docker Desktop is not running yet, work that needs it (the description of a file by the Harness) is **held**: the Models page
+shows it under **Workspace health**, "Processing queues", as held on the container runtime, it uses no attempt, and it goes on by itself once Docker Desktop is up. Nothing is skipped or failed.
 The pipeline asks Docker itself (`docker version`), so a stopped Docker is never mistaken for a missing image; the same check runs again
 every minute while it is down, once however many files wait. A local model server that stops is held the same way (the log's `DEPENDENCY_CHECKED`); a graph run asks its model's endpoint once before the first note and again after a failure (`MODEL_ENDPOINT_CHECKED`). Only a run that stops before its first note because the endpoint does not answer is not counted as a failed run; a run that finished at least one note resets the count, whatever ended it. A file that is itself the
 cause of the stop is released once and then counted, so it cannot hold the others up for ever.
@@ -25,20 +25,21 @@ When the model that reads pictures and scanned pages does not answer, a file is 
 says **Partly read**. When reading works again, that is when both the page model on this computer and Docling are up, the app reads the pictures by itself, up to three times, 1 and 5 minutes apart. The
 better note replaces the first one only when it has a picture the first had not and has lost none.
 
-**The description waits for the pictures**, so that a file is described once and with them. The Operations view shows such files as "describe · held · pages
-waiting", and the graph waits too, because it takes only finished files.
+**The description waits for the pictures**, so that a file is described once and with them. The Models page shows such files under **Workspace health**,
+"Processing queues", as "held · pages waiting", and the graph waits too, because it takes only finished files.
 
 - The description goes ahead with what is there when no reading by itself is left, or when the longest wait is over: by default a day after the file was
   converted. If the page model and Docling are both up by then and no reading was tried within that time, one reading goes first.
 - `KWIZ_PICTURES_WAIT_MS` in the server's environment sets the longest wait, in milliseconds (`86400000`, a day, when left out); it applies from the next start.
 - **Enrich again** is refused while a description waits. To have the description sooner without the pictures, remove the page model from the models file and restart
   the app.
-- With a cloud page model nothing is read by itself, because it would spend money, and no description waits.
+- With a cloud page model nothing is read again by itself, because it would spend money, with one exception: pictures it was not asked for because its key was missing are read once when the key is there, and the description of such a file waits for them.
 
 **A file that is already described is never read again by itself.** It says "Partly read" and is in the group "convert · pages unread", like every file whose pictures
 nothing will read by itself, such as those the model refused.
 
 - Press **Retry now** on that group when the page model is up. The files are converted and described anew, and each new description replaces the old one.
+- If the page model cannot read again what the note already has, the note and its description stay as they are, and the pictures stay in this group. A file started again keeps its note unless the new reading is shown to be no poorer. After an outage, start it again when the page model or its key is back.
 - After the update, files an earlier version left unread because the model could not be reached, and that have no description yet, are read by themselves.
   For the described ones, and those it recorded as refused by the model, which cannot be told from real refusals, press **Retry now** once.
 - **Files that came in before the page model was set up**, or before a rule let them go to it, are in this group from the next start: they turn from "Ready" to
@@ -57,11 +58,13 @@ The Models page shows, in one place: the release, each service (pipeline, search
 the oldest waiting time, the failure class of each group, when the next retry happens and how many starts of three were used, the
 models and their versions, free space, the last verified backup and how old it is, the last cleanup and the last update.
 
-- **Retry now** on a group starts that group again with a fresh count. It acts on that group only. It is offered on failed, exhausted and
+- **Retry now** on a group starts that group again with a fresh count. It acts on the files of that stage and reason only. It is offered on failed, exhausted and
   skipped groups of files, and on the search index and the graph. After a description ended `attempts exhausted`, open the Models page, find
   the group "describe · attempts exhausted" and press Retry now; one press retries up to 500 files, and a second press takes the next ones.
-  A group that is only *held* has no button, because it continues by itself; the one exception is the search index when its vectors are held: it has a button.
+  A group that is only *held* has no button, because it continues by itself; the one exception is the search index when its vectors are held: it has a button. A group "describe · section map unavailable" with "page model text would be lost" or "text would be lost" has no button either: rereading these files locally would lose text, so their notes are kept as they are, without a new description.
   After an update that recovers units, two presses may still be needed: **Retry now** on the skipped descriptions when the recipient is a cloud model (the update never spends money on its own), and **Retry now** on the conversion of a file whose stored base is missing.
+- **Renew these files** appears when files were read or described by an earlier version whose method has improved since. It reads and describes them again, or only describes them where the reading is of the present method: one at a time, after all other work, and only when you press it. The count shows what is left. A restart goes on with it; **Stop after this file** ends it, and the rest stay offered. It uses the models: a cloud model bills for pictures and descriptions, and recordings are transcribed again. The text of a file stays until the new one is ready, and for good if the new one fails or lacks something that the old one has: the text of a page or picture, the transcript, the description. Each picture or page that had a text must have one again, from a page model if the old one came from a page model; in a PDF, a picture that stands in the note as a table with the words of the file's own text counts too. More texts elsewhere do not make up for it. Where the pictures of the two readings cannot be matched, there must be no fewer texts than before. Only that a text is there is compared, not its words: a new text of the same picture, or a new transcript, can be shorter or different. A file that would lose something now, because a model is not set up, not allowed for it, or has no key or weights, is not started; the page names what stands in the way, and there is no button when that holds for every file. For files that were tried and kept their text the page gives the number and the reason, and the list of files marks each one **Not renewed**; they come last at the next press, which reads and pays for them again. Three failures in a row that would meet every file, such as a model that cannot be reached, end the run, and the page names the reason.
+- When a file is read again and that fails, what stood before comes back. **Reread failed**: the reading failed and the earlier text is kept. **New description failed**: the file was read, its new description failed, and the earlier text and description are kept. The file stays in the group of that step and reason until you press **Retry now** again, which reads the file from the start; pictures read by a paid model are then paid for again. If the original is gone or was changed, the earlier note does not come back.
 - **Resume service** appears when a service stopped after repeating failures. It allows one new start.
 - **Save diagnostics** downloads one file: the record of each stop and the current status. It holds codes, counts and times; it never
   holds names, paths, contents, keys or addresses. You may send it to whoever helps you.
@@ -78,6 +81,16 @@ its own, and the value beside it is "not known": the state of search ("The state
 (it starts the files it found, or says "Nothing was started", and says the list could not be read to its end). A file or folder that does not exist yet is not an error: it says "none yet".
 The number of notes a graph run left is shown only when the run came to its own end; after a run that failed, was refused or was stopped by the app, it says "The number of notes left is not known", and **Retry now** stays.
 
+### A key that is missing or refused
+
+It stops only the jobs of its provider. Notes, new files and search by words go on. The **Models** page names the key, the place where it is expected and the jobs that wait.
+
+- **Missing, or its file is not safe:** put the key at that place, in an ordinary file of yours that only you can read (`chmod 600`). The jobs go on by themselves within a minute.
+- **Refused by the provider:** put the right key in the file: waiting work goes on within a minute. Files already tried with the refused key may wait for **Retry now**.
+- **Start the app again** (log out and in) after you set a variable, after you put right a Keychain entry that was refused or that the app may not read, and in every case when `models.toml` was changed meanwhile.
+- The graph does not go on by itself: start it again. Files already described keep their unread pictures until **Retry now**.
+- Only a setup without a models file still does not start the pipeline without its key.
+
 ## Updating
 
 **Where the files of a new version go.** Put them into the folder `package` inside `<state folder>/commands`, which `setup` made, and double-click
@@ -92,7 +105,29 @@ there, not the folder they came in, and take the files of an earlier version out
 - the network, because the new version is built on this Mac;
 - time: the copy, the check and a return of the copy may each take up to 12 hours with a large store. Leave the Mac on and logged in;
 - the pipeline and the search running after the start. The graph only has to be as it was: idle, busy, or not available for the reason it gave
-  before. A model server or Docker that is down does not fail the update; a graph that was stopped by failures does.
+  before. A model server or Docker that is down does not fail the update, nor does a key that is waited for; a graph that was stopped by failures does.
+
+**Lost originals.** The app keeps its own copy of each file. **Update** looks for copies that are lost, names every file in Terminal and in `Lost files.txt` beside **Update**, and asks. Press **Stop** first and bring them back ([below](#a-lost-original)); nothing was changed. **Go on without them** accepts only the files that were named. One that comes back is no longer accepted as lost.
+
+**What can stop an update, and what to do.** The sentence it prints ends with the code. A program that is missing, does not start or does not suit the new version is named before the app is closed.
+
+| Code | What to do |
+|---|---|
+| `already_installed` | Nothing: this version, or a newer one, is there already |
+| `manifest` and every code that begins with `manifest_`, `checksum_mismatch`, `prerequisite_missing` | The files in `package` are not a whole new version that fits the installed one. Put the files themselves there, not the folder they came in, or ask for them again |
+| `tool_missing`, `tool_broken` | Put the folder `KWIZ Releases` back as it was, or install the program it names again at the same place |
+| `tool_download` and every code that begins with `download_` | Check the network |
+| `tool_unsuitable` | The new version needs another Node or uv than this install has. Keep the installed version and send the updater's log to whoever gave you the new one |
+| `git_missing` | Run `xcode-select --install` and wait for its end |
+| `insufficient_space` | Free space on the disk with the data and on the disk with the copies |
+| `store_missing`, `backup_folder_missing` | Connect the disk with the data, or the disk with the copies |
+| `history_missing` | Give access to the file that **Status** names |
+| `originals_lost` | You pressed **Stop**: bring the files back, or go on without them |
+| `snapshot_incomplete` | The copy lacks files that nobody knew were lost, or a database cannot be read. Do what the lines below it say |
+| `clients_still_open` | Close every page of the app in every browser |
+| `processes_remain` | The app did not close within a minute. Restart the Mac, then start the update again |
+| `update_incomplete`, `intake_paused` | An earlier update or restore has not ended. Double-click **Status** |
+| Another code | Do what the printed sentence says. `snapshot_failed`: run `store backup` to see why. `snapshot_unverified`: check the backup disk. A code that begins with `install`: check the network and the free space. `check_failed`: keep using the installed version and send the updater's log to whoever helps you |
 
 A window shows what changes, the risks, the migrations, the space it needs
 and how long the app will be unavailable (including the search rebuild). It asks you to close every browser tab of the app and waits until
@@ -102,11 +137,23 @@ to see the last update, an update that was interrupted, or why the app stopped.
 
 If the new version was started and then failed its check, the data comes back from the copy into **new folders** (`knowledge-os-g<N>` beside the
 present ones). The former folders stay as they were left, and **Update** and **Status** name them; delete them by hand when you are sure. If it failed before
-its first start, the folders in use stay in use. After data came back from a copy, press **Load restored history** once in each browser.
+its first start, the folders in use stay in use, and the disk with the copies is not needed for the way back.
+
+What happens to text typed meanwhile is different for the first update to this release ([install.md](install.md#update)). From the next one on, what you type in an open page while a new version is checked waits in that browser and usually arrives by itself within half a minute after the app is back. If the new version had already added something of its own, it does not arrive, and the page says that the server's history was replaced. Then press **Load restored history** once in that browser. It asks before it deletes that browser's copy, which may be the only place that has changes the restored data lacks: copy what you need first, then confirm. A change that the previous version can't read stays in that browser: the page says that it met a change of a newer version and stops syncing. Reload it when the newer version is running, and the change is sent. If the page says that some of the last changes made on it are not saved in this browser, copy them first: they are lost when you reload, and the browser asks before that.
+
+### What an update makes again
+
+The update itself changes no note. Afterwards the app does only what stands here. Files that have no note yet, such as all files of the November version, are converted at the first start.
+
+- **By itself, once.** The databases get the form of the new version. The search index is built anew when the new version cuts notes in another way ([deployment.md](deployment.md#the-search-module), "An update that changes how notes are cut"); the update from the pilot does so. Every passage is then embedded again: that takes time with a local model and costs money with a cloud one. Files that an outage left without their pictures and that have no description yet are read again when the page model is on this Mac; with a cloud page model, only the pictures it was not asked for because its key was missing. A description that a stopped Docker had ended is made when its model is on this Mac.
+- **After your press.** The same descriptions with a cloud model, and pictures left unread in a file that is described: **Retry now** on their group. **Update graph** reads every described note once more, at the price of its model, when the new version reads notes for the graph in another way; the update from the pilot is such a one. Another note gets a new reading or a new description only when you ask for it: with **Renew these files** for what an earlier version made, or, after some descriptions that failed, were skipped or were cut short, with **Enrich again** in its Note panel. A note that is made anew is read by the next **Update graph** again, so press **Renew these files** first if you want both.
+- **Finished work of the present method stays.** An update starts no conversion, description or graph reading of it again.
+- **What you corrected in the graph stays.** A value you correct, a field you clear, a link you add or remove and an object put in the trash (an agent does that over MCP; the page has no button for it) stay as you left them when the graph is updated. What the note says instead is in the object's history: **Open in graph** on its page, then "History" on the right. If you set a field back to what the note says, it follows the note again. The program notices a change of yours when it next reads a note about that field, so a change you undo before that leaves no trace. If an update of the graph was interrupted, let the next one finish before you correct a field by hand.
+- **What an older method made.** The Models page says under Operations how many such files there are, and **Renew these files** reads and describes them again ([The Operations view](#the-operations-view)).
 
 ### Going back to the previous version after a successful update
 
-There is no button for it. It takes the code of the previous version and the copy the update made before it changed anything. **What is lost:**
+There is no button for it. It takes the code of the previous version and the copy the update made before it changed anything. Only that copy leads back: the previous version refuses the newer pipeline store. **What is lost:**
 everything entered, uploaded or changed since that copy is not in the app any more. It stays only in the folders the newer version used, which the last
 command names. Files deleted and consents withdrawn since then come back, and files that are in a watched folder now come in again as new ones.
 
@@ -148,50 +195,121 @@ It went well only if the output says "restored into generation" and names the ne
 
 After `setup` ([install.md](install.md), "First start, in order") the folder `<state folder>/commands` holds the command `store`. It asks no question. One command runs at a time; a second one ends `busy`. When a command refuses or fails it prints one plain sentence, what happened and what to do next, with a code in brackets for whoever helps you; the codes are those named below.
 
-- `store backup` closes the app, copies the three folders with every workspace, checks each file and each database, and starts the app again, whatever the result. Exit 0: a whole copy. 3: a copy made, but some originals (a file's bytes that a history or a pipeline item names) are missing or damaged in the store; they are named, and the copy is never called complete. 1: no copy; the app runs again and the reason is printed: `stop_not_proved`, `store_in_use` with the program's name, `port_in_use` with the port, `store_changed`, `copy_mismatch`, `integrity_failed`, `symbolic_link` or `folder_unreadable` with the path, `insufficient_space` when the disk filled up, `io_error`. 2: refused before the app was closed: `busy`, `not_set_up`, `update_incomplete`, `store_missing`, `backup_folder_missing`, `backup_folder_unsuitable` (the folder overlaps one of the store's, the state folder, the clone or a watched folder), `insufficient_space`.
-- **The port and the waits.** Each `store` command takes the port from `PORT` in the `EnvironmentVariables` of the plist it was given (8100 when the plist has none; the port `setup` recorded only when the plist cannot be read or `PORT` is not a number from 1 to 65535). `setup.json` and `ops.json` keep their form, so an older updater put back by a rollback still finds them; a protected install keeps `server_url` of its `ops.json`. If `PORT` was changed and the agent was not loaded again, the app still runs on the old port and the tab count cannot be read: the command ends `clients_unknown`, and its sentence names the port; load the agent again ([deployment.md](deployment.md)). An install made by a version before this one whose port was changed after `setup` is updated by its old updater, which still asks the recorded port: once, before that update, set `server_url` in `ops.json` to the new port by hand. While a command works it prints, each line at once: that the copy is being checked, that files are being written, and for each wait what it waits for (the app says how many tabs are open, up to 2 minutes; the app closes, 1 minute; the app answers after the start, 10 minutes), the port when it asks one, the time it began and the longest wait, and again every 30 seconds. A line does not say how much is left. Refusals: `store_in_use` with the program's name when a program holds a file, with "the app itself" while its agent is loaded; `port_in_use` (exit 1) when the agent is unloaded, no file is held and another program still answers on the port: quit it, or give the app another port in the LaunchAgent and load it again; after a start, `restore_check_failed` with the detail `server_not_answering` (nothing answered within 10 minutes, or the app itself answered with an error), `port_in_use` (something answers that does not hold the store's history open) or `app_on_another_store`. In each case the former data is in use again. The updater's log has `PORT_CHOSEN` (`port`, `from` = `plist`, `default` or `setup`), `WAIT_STARTED` and `WAIT_ENDED` (`what`, `port`, `limit_s`, `waited_s`, `outcome`), and `COPY_FAILED` and `RESTORE_FAILED` carry `port`.
+- `store backup` closes the app, copies the three folders with every workspace, checks each file and each database, and starts the app again, whatever the result. Exit 0: a whole copy. 3: a copy made, but some originals (a file's bytes that a history or a pipeline item names) are missing or damaged in the store; every file is named with its place and workspace, also when several share one original, and the copy is never called complete. 1: no copy; the app runs again and the reason is printed: `stop_not_proved`, `store_in_use` with the program's name, `port_in_use` with the port, `store_changed`, `copy_mismatch`, `integrity_failed`, `symbolic_link` or `folder_unreadable` with the path, `insufficient_space` when the disk filled up, `io_error`. 2: refused before the app was closed: `busy`, `not_set_up`, `update_incomplete`, `store_missing`, `backup_folder_missing`, `backup_folder_unsuitable` (the folder overlaps one of the store's, the state folder, the clone or a watched folder), `insufficient_space`. A copy that Knowledge OS starts by itself, or that you start in **Копия на диск**, asks once more right before it closes the app, and is refused with `graph_running`, `tab_open` or `app_not_running`. Nothing was closed then, and the next look is an hour later.
+- <a id="a-lost-original"></a>**A lost original.** To bring one back, upload the same file again in the workspace that is named. If the page asks what to do with it, choose **Keep existing**, or **Cancel** when the file is in the trash. One upload brings back every file with the same content. A lost earlier version is uploaded as that version.
+- **The port and the waits.** Each `store` command takes the port from `PORT` in the `EnvironmentVariables` of the plist it was given (8100 when the plist has none; the port `setup` recorded only when the plist cannot be read or `PORT` is not a number from 1 to 65535). `setup.json` and `ops.json` keep their form, so an older updater put back by a rollback still finds them; a protected install keeps `server_url` of its `ops.json`. If `PORT` was changed and the agent was not loaded again, the app still runs on the old port and the tab count cannot be read: the command ends `clients_unknown`, and its sentence names the port; load the agent again ([deployment.md](deployment.md)). An install made by a version before this one whose port was changed after `setup` is updated by its old updater, which still asks the recorded port: once, before that update, set `server_url` in `ops.json` to the new port by hand. While a command works it prints, each line at once: that the copy is being checked, that files are being written, and for each wait what it waits for (the app says how many tabs are open, up to 2 minutes; the app closes, 1 minute; the app answers after the start, 10 minutes; the app brings the data to its version, 10 minutes, only after `store restore` or `store back` to data of an earlier version), the port when it asks one, the time it began and the longest wait, and again every 30 seconds. A line does not say how much is left. Refusals: `store_in_use` with the program's name when a program holds a file, with "the app itself" while its agent is loaded; `port_in_use` (exit 1) when the agent is unloaded, no file is held and another program still answers on the port: quit it, or give the app another port in the LaunchAgent and load it again; after a start, `restore_check_failed` with the detail `server_not_answering` (nothing answered within 10 minutes, or the app itself answered with an error), `port_in_use` (something answers that does not hold the store's history open), `app_on_another_store`, or `schema:<file>` (the app answered, but did not bring that database to its version within 10 minutes, or gave up starting). In each case the former data is in use again. The updater's log has `PORT_CHOSEN` (`port`, `from` = `plist`, `default` or `setup`), `WAIT_STARTED` and `WAIT_ENDED` (`what`, `port`, `limit_s`, `waited_s`, `outcome`), and `COPY_FAILED` and `RESTORE_FAILED` carry `port`.
 - Room: the store's size plus 5 % must be free in the backup folder. A copy that was cut leaves `<ID>.partial`, which is never listed or used; the next backup removes it and nothing else.
-- A copy is not encrypted. Anyone who can read the backup folder can read the data; keep it on a disk only you can open. Keys, the Keychain, the LaunchAgent, model weights, the Docling runtime and the container image are not in a copy; `copy.json` names each by path or name, never by value.
-- Schedule: a LaunchAgent of your own runs `store backup`. Save the file below as `~/Library/LaunchAgents/<your label>.backup.plist`, put your own values in place of `YOUR.LABEL`, `STATE_FOLDER` and `USER` (whole paths: `~` does not work here), check it with `plutil -lint <that file>`, and load it with `launchctl bootstrap gui/$(id -u) <that file>`. It runs daily at 03:30; add a `Weekday` (0 is Sunday) beside `Hour` for one day a week. If the Mac sleeps then, the copy is made when it wakes. The app is closed while the copy is made. The result is the last lines of the log file.
-
-  ```xml
-  <?xml version="1.0" encoding="UTF-8"?>
-  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-  <plist version="1.0">
-  <dict>
-    <key>Label</key>
-    <string>YOUR.LABEL.backup</string>
-    <key>ProgramArguments</key>
-    <array>
-      <string>STATE_FOLDER/commands/store</string>
-      <string>backup</string>
-    </array>
-    <key>StartCalendarInterval</key>
-    <dict>
-      <key>Hour</key>
-      <integer>3</integer>
-      <key>Minute</key>
-      <integer>30</integer>
-    </dict>
-    <key>StandardOutPath</key>
-    <string>/Users/USER/Library/Logs/knowledge-os-backup.log</string>
-    <key>StandardErrorPath</key>
-    <string>/Users/USER/Library/Logs/knowledge-os-backup.log</string>
-  </dict>
-  </plist>
-  ```
-
-  The page counts a copy older than 7 days as old; `notice_after_days` in `ops.json` changes that. The page's backup line reads `last-copy.json` and does not hash the copy.
-- `store restore` lists the copies. `store restore <ID>` first prints the copy's date, release and missing originals, and **what comes back**: files deleted and consents withdrawn since the copy are there again (withdraw them again), later changes and uploads are not (they stay in the former folders), changes another device has not sent yet may be lost, and files of watched folders that changed since come in again. Then it waits for every browser tab to close, closes the app, writes new folders `knowledge-os-g<N>` beside the present ones (hashed again after writing), rewrites the stored paths of the pipeline's items and the workspaces' settings, switches to them and starts the app. It checks that every workspace answers from these folders, that every database has this release's shape and that each history is at least the copy's. If the check fails (`restore_check_failed`) the former store is put back and the app starts on it. The command can be run again; it takes the next number.
+- A copy is not encrypted. Anyone who can read the backup folder can read the data; keep it on a disk only you can open. Keys, the Keychain, the LaunchAgent, model weights, the Docling runtime and the container image are not in a copy. `copy.json` names each by path or name, a Keychain item by its provider, and a key reference that is not valid by its provider only. It also holds the home folder, and of the LaunchAgent its label, its port and the values of the settings that say how the app works, such as `ALLOWED_HOST` or `KOS_LOCAL_MODELS_ONLY`. Every other variable is there by name only, because it may be a key. A models file is copied as it is: a key typed into it is in the copy in plain text. `store backup` and **Update** name the provider and the file when a key reference is not valid.
+- `store restore` lists the copies. `store restore <ID>` first prints the copy's date, release and missing originals, and **what comes back**: files deleted and consents withdrawn since the copy are there again (withdraw them again), later changes and uploads are not (they stay in the former folders), changes another device has not sent yet may be lost, and files of watched folders that changed since come in again. Then it waits for every browser tab to close, closes the app, writes new folders `knowledge-os-g<N>` beside the present ones (hashed again after writing), rewrites the stored paths of the pipeline's items and the workspaces' settings, switches to them and starts the app. It checks that every workspace answers from these folders, that every database has this release's shape and that each history is at least the copy's. If the check fails (`restore_check_failed`) the former store is put back and the app starts on it. The command can be run again; it takes the next number. Then it names each key and model file it does not find, with its workspace, path and jobs: put each back at its place ([above](#a-key-that-is-missing-or-refused)). Restoring a copy of another version needs git.
+- A copy whose record is missing or changed is listed as DAMAGED and cannot be restored. `copies_away`: the disk with the copies is not connected. `copy_version_unknown`, `former_store_version_unknown`: put that version's package back first, with **Update**.
 - `store restore --from <copy folder>` restores a copy by its path, also one made by another install; it only reads that folder. `--to <folder>` names another place, and is needed when a disk of the present folders is gone (`place_missing`). A copy of a newer release than the installed code is refused (`copy_newer_than_app`), and a damaged one with its first path (`copy_damaged`).
-- Nothing deletes the old folders; the command names them. After a restore press **Load restored history** once in each browser.
+- Nothing deletes the old folders; the command names them. After a restore press **Load restored history** once in each browser and confirm. This deletes that browser's copy, which may be the only place that has changes made after the backup or never sent to the server: copy what you need first.
 - `store back` switches to the store used before; run it again to return. `store new-store` starts an empty store beside the present one (only `models.toml` is carried) and deletes nothing; it prints every folder of earlier stores you can delete by hand.
 
-**A command that was cut.** Closing the Terminal window does not cut `store` or **Update** on an install that was set up: they go on to their end. Ctrl-C, a failed check and a full disk put the former store back at once. If the Mac lost power, or the program was killed, the app does it by itself within seconds or at the next start, and starts on the former store. If something was entered in the new store before that, it is not lost: a notice appears, **Status** names the folders, and `store back` opens that store. **Status** also starts an app that a killed command left closed.
+### Copies by themselves
 
-**A disk that is away.** With one of the three folders missing the launcher starts no server and creates nothing; it looks every 10 seconds, shows one notice, starts the app when the disk is back, and **Status** names the missing path. A failed update waits the same way, for the store's disk and the copy's, and changes nothing until both are there. If the store's disk is gone for good, `store restore <ID> --to <folder>` ends the update: it puts the earlier code back and then the copy. The same command with the ID of another copy ends an update whose own copy cannot be returned (`restore_failed`).
+**Choose a disk once.** Open **Копия на диск** in the `Knowledge OS` folder of your home folder, or in `Knowledge OS (<port>)` for a second installation, and choose an external disk. No update chooses it for you, so do this after the first one too. The window offers disks of their own in APFS or Mac OS Extended that can be written to, never exFAT, a network disk or an APFS volume of Time Machine, and asks again when the disk is not encrypted. An older Time Machine disk in Mac OS Extended can be in the list: do not choose it. macOS asks once whether Knowledge OS may use the disk: answer "Allow".
+
+**When a copy is made.** About once a day while the disk is connected. There is no hour to choose: the app looks at login and every hour, and a copy is due 20 hours after the last one (`copy_after_hours` in `ops.json`). Knowledge OS closes for the time of the copy and opens again by itself. It always waits for a running graph. An open page holds it back only until the last copy is 36 hours old; then the app closes although the page is open.
+
+**When none is made.** After two days without a copy every page says so and gives the reason ([what to do](#why-no-copy-is-made)). `notice_after_days` in `ops.json` changes the two days. Without a chosen disk the Models page counts a copy older than 7 days as old. Nothing deletes old copies: when the disk is full, copying stops. **Update** needs the same disk connected.
+
+**Состояние** in the same folder says when the last copy was made, on which disk, and what a new one waits for. **Обновление** is **Update**. If one of the three files is missing, open Status in `<state folder>/commands`, or start Knowledge OS again: it comes back. If your home folder already has another folder of that name, ours is `Knowledge OS (<port>)`. A schedule of your own named `<label>.backup` is switched off when you choose a disk, and its file is kept with the ending `.former`.
+
+**To restore** such a copy, connect the disk and use `store restore` ([above](#backing-up-and-restoring)).
+
+### A command that was cut
+
+Closing the Terminal window does not cut `store` or **Update** on an install that was set up: they go on to their end. Ctrl-C, a failed check and a full disk put the former store back at once. If the Mac lost power, or the program was killed, the app does it by itself within seconds or at the next start, and starts on the former store. After a cut `store` command, what you typed in an open page meanwhile waits in that browser and goes to the former store. If the new store recorded something of its own before that, a notice appears, **Status** names the folders, and `store back` opens that store. After a cut **Update** that had started the new version, the data comes back from the copy as [Updating](#updating) describes, and `store back` does not apply. **Status** also starts an app that a killed command left closed.
+
+After a cut **Update** nothing has to be opened. With an external disk chosen for the copies, keep it connected: macOS does not let the program that starts the app read such a disk, so Knowledge OS, which makes the daily copies there, puts the copy back. That takes a minute or two, longer with a large library. Then the app is back in the earlier version, with the library as it was before the update; open **Обновление** again to update.
+
+### A disk that is away, full or closed
+
+With one of the three folders missing, or another one in its place, the launcher starts no server and creates nothing. When a start fails because the disk of the data or of the originals is full or closed to the app, the launcher waits the same way. It looks every 10 seconds, shows one notice, answers on the app's address with what is wrong, and starts the app when the folder is right again. **Status** names the path. If the disk with the originals leaves while the app runs, the app stays open, says so on every page, and goes on when the disk is back, without a restart. If the disk with the data leaves, the launcher starts a new server after its return. Less than 64 MB free counts as full. Another disk or an empty folder at the mount point is never written to. An older copy that takes the library's place while the app runs or waits is not written to either. After you log out and in, or restart the Mac, the app takes the copy that lies there, so connect the right disk first. Files that failed during the outage are started once more. No `launchctl kickstart` is needed.
+
+An update that was cut or failed waits too, and changes nothing until it can read what it needs: the store's disk, and the copy's when the copy has to go back. The app's address says meanwhile what is waited for and which file to open. It does not answer while the copy is being put back; an open page goes on by itself after that. If the page stays although the disk is connected, open **Состояние**: it takes the update back, or names the disk and the permission that macOS refuses. If the store's disk is gone for good, `store restore <ID> --to <folder>` ends the update: it puts the earlier code back and then the copy. The same command with the ID of another copy ends an update whose own copy cannot be returned (`restore_failed`).
 
 **The record of the folders in use cannot be read** (`pointer_unreadable`): the app does not start, because it cannot know which store is the last one. `store restore <ID>` writes a new record; `store back` then returns to the store used last.
+
+## What the page and the log say, and what to do
+
+### The page
+
+| What it says | What to do |
+|---|---|
+| A disk or folder with the app's data, your original files or the graph is not connected or not there | Connect the disk, or put the folder back. The app goes on by itself |
+| Something else, or an older copy of the library, is in its place | Connect the right disk. To go on with an older copy on purpose, log out and in |
+| The app is not allowed to write to it | Give your user the right to write there again |
+| The disk is full | Make room on it |
+| It does not answer | Wait: the app goes on by itself when the disk answers |
+| The app stopped saving when its disk could not be written | Put the disk in order, then log out and in |
+| "Some jobs wait for a key" | [A key that is missing or refused](#a-key-that-is-missing-or-refused) |
+| "Reread failed", "New description failed" | Correct the reason it names, then **Retry now** ([The Operations view](#the-operations-view)) |
+| "Not renewed" | The earlier note is kept. Correct the reason it names, then press **Renew these files** again |
+| An upload says that a lost original is back | **Keep existing**, or **Cancel** when the file is in the trash. If the file still shows the old failure, **Retry now** |
+| The last copy lacks original files | [A lost original](#a-lost-original) |
+| The last copy is old, with a reason | The next table |
+
+### Why no copy is made
+
+The page says the reason in words. The answer of `GET /configuration/models` has it as `backup.cause`, and `backup.causeReason` for a copy that failed.
+
+| Code | What to do |
+|---|---|
+| `disk_away` | Connect the disk; open it with its password if macOS asks. If you erased or replaced it, choose it again in **Копия на диск** |
+| `disk_refused` | System Settings › Privacy & Security › Files & Folders › Knowledge OS › Removable Volumes |
+| `disk_silent` | Answer macOS on the screen of this Mac. Without a question, unplug the disk and connect it again |
+| `no_room` | Free space on the disk, or choose another one |
+| `disk_rights`, `disk_readonly` | Choose another disk |
+| `graph_running` | Nothing: when the graph has ended and the app's pages are closed, the copy is made by itself |
+| `app_not_running` | Check that the app's page opens. Then the copy is made by itself |
+| `tab_open` | Close all pages of the app |
+| `schedule_silent` | If this Mac was not asleep or off: check the room on its own disk, and that Knowledge OS is switched on in System Settings › General › Login Items |
+| `copy_failed` with `busy`, `io_error`, `store_in_use`, `port_in_use` or `interrupted` | Nothing while the backup disk is connected: it is tried again by itself |
+| `copy_failed` with `backup_folder_missing` or `backup_folder_unsuitable` | Choose the disk again in **Копия на диск**, or another one |
+| `copy_failed` with `update_incomplete` | Open **Состояние**: it says what the update waits for |
+| `copy_failed` with `pointer_unreadable` | `store restore` with the ID of the last copy |
+| `copy_failed` with `launch_label_unknown` | Give the code to whoever helps you |
+| `copy_failed` with another code | Make a copy in **Копия на диск**. If it fails again, give the code to whoever helps you |
+| `cause_unknown` | Open **Состояние** |
+
+### The log
+
+`updater.log` has the lines of the updater, the launcher and the daily copy; `server.log` has the server's. The fields are in [AGENTS.md](../AGENTS.md#logs).
+
+| Event | What it means | What to do |
+|---|---|---|
+| `STORAGE_TROUBLE`, `STORE_LOST`, `SERVER_FAILED_ON_STORE`, and `START_REFUSED` with `store_missing`, `store_closed`, `store_older` or `store_full` | A folder of the library is away, closed, full or another one | As the page says, above |
+| `RECOVERY_WAITING`, `RECOVERY_LEFT` | An update that was cut cannot be taken back yet: a disk it needs is away or may not be read. `RECOVERY_WAITING` names the `reason` and the `path`; `cause` of `RECOVERY_LEFT` is a code of [the table above](#why-no-copy-is-made) | Connect the disk. If the page stays, open **Состояние** |
+| `SCHEDULE_ASKED`, `RECOVERY_MADE`, `RECOVERY_SETTLED` | The daily copy's program was asked to put the copy back, has tried it, and the app goes on | Nothing, unless `RECOVERY_MADE` says `settled=False`: then open **Состояние** |
+| `STORAGE_RETURNED`, `STORE_RETURNED`, `RESTART_ASKED`, `START_ASKED` | It is back, and the app goes on or starts again | Nothing |
+| `WORK_RESUMED` | Files that failed meanwhile were started again; `refused` were not | **Retry now** on the group of those that were not |
+| `EXIT_CUT` | A disk that does not answer held up the end of the server, and it was ended from outside. Nothing acknowledged is lost | Check that disk |
+| `MODEL_KEY_WAITING`, `MODEL_KEY_CHECKED` | Jobs wait for a key; what the last look at it found | [A key that is missing or refused](#a-key-that-is-missing-or-refused) |
+| `NOTE_GIVEN_BACK` | A new reading or description failed, and the earlier note is back | **Retry now**, once the reason is corrected |
+| `MIGRATE_EXIT` | The store of a workspace was not brought to the new form. With the pipeline on, `STARTUP_FAILED` follows with the reason and the app tries again by itself | If it stays, give the line to whoever helps you |
+| `Folder watch made no pass over the watched folder: …`, `Folder watch is held up: …` | The folder does not open, or the watch waits for the disk or its turn | Answer macOS on the server's Mac, or check the disk it names. The watch goes on by itself |
+| `ORIGINALS_LOST`, `TOOL_REFUSED` | An update found lost originals, or a program it cannot build with | [Updating](#updating) |
+| `CARE_LOOKED` of importance 10 | A daily copy failed; `reason` says why | The table above |
+| `CARE_FAILED`, `LOOK_FAILED`, `LOOK_NOT_STARTED`, `APP_FAILED`, `AGENT_NOT_LOADED` | The daily copy could not look or start | Open **Копия на диск** once. If it stays, give the line to whoever helps you |
+| `PROJECTION_HELD` with `set_by_hand`, `removed_by_hand` or `object_in_trash` | The graph keeps what you corrected | Nothing |
+| `TASKS_LEFT_IN_DRAFT` | Tasks without a doer about which no fact is stored are not in the graph | Nothing |
+| `BROWSER_WRITE_REFUSED` | A page from before a restore or an upgrade sent a change | Copy what you need from it, then reload it |
+
+### Known limits
+
+Those that change what you do. The others are in [architecture.md](architecture.md#known-limits).
+
+- Restoring on another Mac is not a supported step.
+- After a copy that failed when the app was already closed, the next try can come up to 20 hours later. **Копия на диск** makes one at once.
+- A key typed in `models.toml` in the form of a name or a path, or under another field than `key`, goes into the copy, and nothing says so.
+- An install without `setup` may have to be started again by hand after a disk returns.
+- After the last stored original was lost, or the folder of the originals was replaced by an older copy of it, the app can refuse new files. Log out and in.
+- A number that a PDF breaks between table cells, blocks, columns or pages can be stored joined. A note made before this version keeps such a number until its file is read again.
+- A file that does not answer holds up everything new in its own folder, and two such folders on one disk hold up the others on it. A change that macOS did not report can take up to 10 minutes.
+- **Retry now** with a paid page model pays again for the pictures it already read.
+- If a graph update is cut between withdrawing a fact and correcting the page, the old value can stay, also after the next update. Then correct the field by hand.
 
 ## A stored file that is missing from the list
 

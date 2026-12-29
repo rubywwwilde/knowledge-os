@@ -6,7 +6,8 @@
 //   a folder in the app without typing its path. Without `path` it starts at the home directory
 //   of the user the server runs as.
 //
-// A request the server refuses gets status 400 and `{ "message": … }`, in words for the person.
+// A request the server refuses gets status 400 and `{ "message": … }`, in words for the person; a folder asked for while the
+// app is being updated (UpdatePause.ts) gets 503.
 //
 // Only the owner's devices reach these, as with the pages, sync and MCP (LocalOnly.ts). Whoever
 // reaches them can see the names of the folders on the server's disk, and can have the server
@@ -18,9 +19,11 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { randomUUID } from "node:crypto"
 import * as fs from "node:fs/promises"
 import { homedir } from "node:os"
+import { FolderAccess, notOpened, opens } from "./FolderWatchAccess.ts"
 import { CantWatch, FolderWatches } from "./FolderWatches.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import { attempt, type Unreadable } from "./Unreadable.ts"
+import { updatePaused, updatingMessage } from "./UpdatePause.ts"
 
 // The folders inside the folder at `path`.
 export const Browsed = Schema.Struct({
@@ -43,6 +46,7 @@ export const browse = Effect.fnUntraced(function*(
   if (!path.isAbsolute(asked)) {
     return yield* new CantWatch({ message: "Give the folder's whole path on the server's disk, from its root." })
   }
+  if (!(yield* opens(asked, 1))) return yield* new CantWatch({ message: `The server can't open ${asked} yet. ${notOpened}` })
   const cant = (error: Unreadable) => new CantWatch({ message: `The server can't open ${asked}. ${error.reason}` })
   const real = yield* attempt(() => fs.realpath(asked)).pipe(Effect.mapError(cant))
   const entries = yield* attempt(() => fs.readdir(real, { withFileTypes: true })).pipe(Effect.mapError(cant))
@@ -79,6 +83,7 @@ const malformed = refused("The request isn't what the server takes here.")
 export const FolderRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const watches = yield* FolderWatches
   const path = yield* Path.Path
+  const access = yield* FolderAccess
   // Each answer is plain JSON as it is: strings, whole numbers and null.
   const browsed = (found: typeof Browsed.Type) => HttpServerResponse.jsonUnsafe(found)
 
@@ -86,6 +91,7 @@ export const FolderRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     "POST",
     "/folders",
     Effect.gen(function*() {
+      if (updatePaused()) return refused(updatingMessage, 503)
       const asked = yield* body(Schema.Struct({ path: Schema.String }))
       if (asked === undefined) return malformed
       const run = randomUUID()
@@ -103,6 +109,7 @@ export const FolderRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
       const asked = (yield* HttpServerRequest.ParsedSearchParams)["path"]
       return yield* browse(Predicate.isString(asked) ? asked : undefined).pipe(
         Effect.provideService(Path.Path, path),
+        Effect.provideService(FolderAccess, access),
         Effect.map(browsed),
         orRefusal
       )

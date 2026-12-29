@@ -95,13 +95,13 @@ export class Lake extends Context.Service<Lake, {
         // CommitNotApplied too, rather than at its timeout.
         // It waits until nothing of this session is pending. On the server that is the operation's
         // own events, since operations run one at a time and the server commits no client
-        // documents. The leader tells the session of another device's events before it writes
-        // them, so the head alone can pass this operation's number too early.
+        // documents. An operation's events get new numbers when another device's come first, so
+        // the head alone can pass this operation's number too early.
         //
         // LiveStore's types promise only that `upstreamHead` is what the leader has confirmed.
-        // That this means "on disk" rests on 0.5.0's leader, which writes the event log before it
-        // confirms its own events; for events pulled from another device it tells the session
-        // first and writes after. The status is polled rather
+        // That this means "on disk" rests on 0.5.0's leader with its patch, which tells the session
+        // of events, its own or pulled ones, once they are in the event log
+        // (patches/@livestore__common@0.5.0.patch). The status is polled rather
         // than read from `syncStatusStream`, because that stream reads one shared
         // queue and concurrent subscribers split its updates (found in teloi).
         //

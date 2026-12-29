@@ -3,8 +3,9 @@
 // them at any time.
 //
 // Exported only for what runs LiveStore itself: the web app's leader worker
-// (apps/web/src/lake/worker.ts) and the schema the web app adds its client
-// documents to. Code that reads or changes the Lake uses the queries and the
+// (apps/web/src/lake/worker.ts), the sync server, which refuses an event it
+// can't read (apps/server/src/SyncServer.ts), and the schema the web app adds
+// its client documents to. Code that reads or changes the Lake uses the queries and the
 // operations instead.
 //
 // An event's shape never changes under its name. A new shape is a new version,

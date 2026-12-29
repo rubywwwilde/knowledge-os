@@ -21,7 +21,7 @@ import { defaultLaunch, pipelineStderr } from "./PipelineProcess.ts"
 import { stepEnvironment } from "./PipelineEnvironment.ts"
 import { defaultGraphLaunch } from "./GraphRun.ts"
 import { searchStateOf } from "./Operations.ts"
-import { make, searchChild, searchEnvironment, searchFields, searchLaunch } from "./Search.ts"
+import { make, searchChild, searchEnvironment, searchFields, searchLaunch, type SearchDeps } from "./Search.ts"
 import { startFakeChild, writeStub } from "./SearchFake.ts"
 import type { FragmentMetadata } from "./PipelineResult.ts"
 import { eventually, freshHistory, serverCopy } from "./testing.ts"
@@ -139,6 +139,7 @@ const viewOf = (fake: PipelineFake) => ({
 })
 
 const harness = Effect.fnUntraced(function*(over: {
+  readonly versionFiles?: SearchDeps["versionFiles"]
   readonly fake?: PipelineFake
   readonly disabled?: boolean
   readonly env?: NodeJS.ProcessEnv
@@ -215,6 +216,7 @@ const harness = Effect.fnUntraced(function*(over: {
     backoff: { firstMs: 20, maxMs: 100, stableMs: 600_000 },
     env: { PATH: hostPath, HOME: "/home/test", ...over.env },
     followMs: 40, holdersMs: over.holdersMs ?? 150, tickMs: 15, retryMs: over.retryMs ?? 60,
+    ...(over.versionFiles === undefined ? {} : { versionFiles: over.versionFiles }),
     ...(over.workspace === undefined ? {} : { workspace: over.workspace }),
     ...(over.pipelineWaitMs === undefined ? {} : { pipelineWaitMs: over.pipelineWaitMs })
   })
@@ -520,13 +522,18 @@ describe("the child under the supervisor", () => {
     }
   })
 
-  it("lets only PipelineProcess.ts, GraphRun.ts and GraphInbox.ts of the server start a child process, so no uv command is built elsewhere", () => {
+  // DiskImages.ts makes disk images for the tests of this folder, FolderWatchAccess.ts runs find, Shutdown.ts runs sh.
+  it("lets only the known files of the server start a child process, and uv only PipelineProcess.ts, GraphRun.ts and GraphInbox.ts", () => {
     const directory = new URL(".", import.meta.url)
     const importers = readdirSync(directory)
       .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
       .filter((name) => /from\s+["'](?:node:)?child_process["']|require\(["'](?:node:)?child_process["']\)|import\(["'](?:node:)?child_process["']\)/
         .test(readFileSync(new URL(name, directory), "utf8")))
-    assert.deepStrictEqual(importers.sort(), ["GraphInbox.ts", "GraphRun.ts", "PipelineProcess.ts"])
+    const withUv = ["GraphInbox.ts", "GraphRun.ts", "PipelineProcess.ts"]
+    assert.deepStrictEqual(importers.sort(), ["DiskImages.ts", "FolderWatchAccess.ts", "Shutdown.ts", ...withUv].sort())
+    for (const name of importers.filter((name) => !withUv.includes(name))) {
+      assert.notMatch(readFileSync(new URL(name, directory), "utf8"), /\buvx?\b/, name)
+    }
   })
 
   it("gives search's sync the same uv settings as the pipeline's, and its prepare and serve none (DEC-082)", () => {
@@ -740,6 +747,20 @@ describe("reconciliation", () => {
       assert.sameMembers(sent.map((line) => line.digest), [hexOf(idOf("b")), hexOf(idOf("c"))])
       assert.notInclude(JSON.stringify(h.lines), "changed note")
 
+      // A file that is read again has no note now and one from before: what the index holds of it stays until the new one is there.
+      const again = fake.rows.find((row) => row.contentId === idOf("a"))! as any
+      again.note = null
+      again.convert = { state: "waiting" }
+      again.previousNote = { epoch: 1, sha256: sha("same note\n") }
+      fake.notes.delete(idOf("a"))
+      fake.starts += 1
+      fake.workerStartedAt = "2026-11-30T09:15:00Z"
+      yield* h.wait(() => h.blocks("RECONCILE_FINISHED").length === 2)
+      assert.isTrue(h.child.notes.has(idOf("a")))
+      assert.deepInclude(h.blocks("RECONCILE_FINISHED")[1]!, { pipeline_notes: 2, removed: 0 })
+      writeNote(fake, idOf("a"), "same note\n", 1, false)
+      yield* h.complete
+
       // A pipeline whose items can't be read: nothing is removed, and the walk is tried again.
       fake.itemsFail = true
       fake.starts += 1
@@ -823,6 +844,37 @@ describe("following the feed", () => {
 })
 
 describe("holders", () => {
+  it.live("repairs missing history for unchanged notes on a full walk, retrying failed reads without claiming complete", () =>
+    live(Effect.gen(function*() {
+      const fake = pipeline()
+      const old = idOf("a")
+      const current = idOf("b")
+      writeNote(fake, old, "old plan\n", 1, false)
+      writeNote(fake, current, "new plan\n", 1, false)
+      let reads = 0
+      let fileId = ""
+      const h = yield* harness({
+        fake, holdersMs: 40,
+        versionFiles: Effect.suspend(() => ++reads === 1
+          ? Effect.fail("history_unreadable" as const)
+          : Effect.succeed([{ contentId: old, fileId }, { contentId: current, fileId }]))
+      })
+      h.child.notes.set(old, { noteContentId: `sha256:${sha("old plan\n")}`, epoch: 1, markdown: "old plan\n" })
+      fileId = (yield* h.file(current)).id
+      yield* h.wait(() => h.blocks("RECONCILE_FINISHED").some((line) => line.reason === "history_unreadable"))
+      assert.isFalse((yield* h.search.progress).complete)
+      yield* h.complete
+      assert.deepInclude(h.blocks("RECONCILE_FINISHED").at(-1)!, { history_links: 2, sent: 1, failed: 0 })
+      const requests = h.child.requests.filter((entry) => entry.path === "/v1/holders")
+      assert.isTrue(requests.some(({ body }) => body.contents.some((entry: any) =>
+        entry.content_id === old && entry.file_ids.length === 0 && entry.history_file_ids?.[0] === fileId)))
+      assert.isFalse(h.child.holders.has(old))
+      assert.deepStrictEqual(h.child.holders.get(current), [fileId])
+      yield* h.copy.run(Objects.trash({ id: fileId }))
+      yield* h.wait(() => h.child.trashMarks.has(current))
+      assert.strictEqual(reads, 2)
+    })), 60_000)
+
   it.live("sends the trash mark of a content whose every holder is in the trash, and the same content without it after a restore, with no look at the 10-second fallback and no note sent or removed (SPEC-094 AC-6, AC-7)", () =>
     live(Effect.gen(function*() {
       // The fallback look is an hour away: only the Lake's own change can make the holders move.
@@ -943,8 +995,10 @@ describe("holders", () => {
       // Ticks are 15 ms here: without a wait there would be dozens.
       assert.isBelow(during - before, 3)
       assert.lengthOf(h.blocks("HOLDERS_SEND_FAILED"), 1)
+      assert.isFalse((yield* h.search.progress).complete)
       h.child.fail.clear()
       yield* h.wait(() => h.child.holders.has(idOf("a")))
+      yield* h.complete
     })), 60_000)
 
   it.live("tells the contents that lost their last holder to a child that came back, from what its index holds", () =>

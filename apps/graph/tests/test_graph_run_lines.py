@@ -292,6 +292,7 @@ GENERAL = {
     "sig", "idle", "idle_max", "idle_bound", "answer_states", "checks", "checks_failed",   # SPEC-104 C1 and C3
     "year_stated", "unseen",       # SPEC-326: whether a resolved date's year is written in its text (1 or 0) and the aliases the note does not hold (counts)
     "tasks", "turns", "assistant_turns", "task_without_doer", "owner_task_from_assistant", "dependents_dropped", "tasks_dropped",   # SPEC-103 part A3
+    "doer_not_named",       # `TASKS_CHECKED`: the new Tasks kept with the mark, a count
     "variant_pairs", "spelling_variants", "mentioned", "lake",     # SPEC-103 parts B and E (`object` of MEETING_RENAMED, `files` and `cut` are named already; `lake` is true or false)
     "trashed", "task_names_with_doer", "retyped", "by_given_name", "given_name_refused", "would", "supported", "links_withdrawn",
     "objects_retyped", "retypes_skipped", "objects_trashed", "objects_restored", "empty_kept", "narrows", "retype_pool", "withdrawn",

@@ -4,6 +4,7 @@
 //
 // The words a person reads for each state (labels, tooltips) belong to the web app. Here a state is
 // one of a closed list, with the reason code that explains it.
+import { isKnownKind } from "./PipelineResult.ts"
 import { needsConversionRestart, type Availability, type JobNotRun, type NoteRead, type ServiceView, type VersionView } from "./PipelineView.ts"
 
 export const states = [
@@ -37,8 +38,13 @@ export type Processing = {
   readonly notRead?: ReadonlyArray<JobNotRun>
   // Present (true), normally with `notRead`, while the pictures will be read by themselves when the page model answers again (SPEC-327 B2.6).
   readonly readLater?: true
-  // SPEC-114, S1: present (true) only on a final version whose last enrichment failed on the model's side, on its time, spend or
-  // an error of ours, or hit the spend cap: the description can be run again from the stored base.
+  // Only on `ready` and `ready_base`: the last whole start of the file failed for this reason, in its reading or in the new description of
+  // what it had read, and the note that stood before it is back.
+  readonly rereadFailed?: string
+  readonly newDescriptionFailed?: string
+  // The same of its last renewal, whichever step ended so.
+  readonly renewalFailed?: string
+  // An explicit request can describe this final version from the stored base, subject to current permissions.
   readonly enrichAgain?: true
   // Unreleased description starts in the observed service epoch, including a measured zero.
   readonly descriptionAttempts?: { readonly epoch: number; readonly count: number }
@@ -47,7 +53,7 @@ export type Processing = {
 }
 
 // The reasons of a failed description that a repeat can cure (SPEC-114, S1). Anything else, such as `section_map_invalid`
-// or `source_changed`, is the stored base or the file itself failing: only a new conversion helps, and the button does not convert.
+// or `source_changed`, remains ineligible. Missing sections on older documents are a skip, handled separately.
 export const enrichAgainReasons: ReadonlySet<string> = new Set([
   "model_refused", "model_key_refused", "model_allowance", "description_cap", "model_answer_invalid", "model_answer_truncated",
   "model_timeout", "model_unreachable", "model_budget", "attempts_exhausted", "unexpected"
@@ -75,6 +81,13 @@ const of = (
   ...(service?.note == null ? {} : { noteSha256: service.note.sha256 }),
   ...((state === "ready" || state === "ready_base") && service?.convert.jobsNotRun !== undefined
     ? { notRead: service.convert.jobsNotRun, ...(service.unreadPages === "due" ? { readLater: true as const } : {}) }
+    : {}),
+  ...((state === "ready" || state === "ready_base") && service?.convert.rereadFailed !== undefined ? { rereadFailed: service.convert.rereadFailed } : {}),
+  ...((state === "ready" || state === "ready_base") && service?.describe.rereadFailed !== undefined
+    ? { newDescriptionFailed: service.describe.rereadFailed }
+    : {}),
+  ...((state === "ready" || state === "ready_base") && (service?.convert.renewalFailed ?? service?.describe.renewalFailed) !== undefined
+    ? { renewalFailed: (service?.convert.renewalFailed ?? service?.describe.renewalFailed)! }
     : {}),
   // The text is there and the description waits for the pictures (SPEC-327 B2.6): "Waiting to enrich" alone would hide it.
   ...(state === "enriching" && !running && service?.unreadPages === "first"
@@ -170,9 +183,11 @@ const fromService = (id: string, s: Known, askedAgain: boolean): Processing => {
   }
   // 13-14
   if (convert.state === "waiting") {
-    return s.running === "convert"
+    const answer = s.running === "convert"
       ? of(id, "converting", false, undefined, undefined, true)
       : of(id, "queued", false, "pipeline_queue")
+    // A file that is read again keeps the text it had until the new one is there: `GET /notes` serves it.
+    return s.previousNote ? { ...answer, note: true, noteSha256: s.previousNote.sha256 } : answer
   }
   if (convert.state !== "done") return unexpected(id)
   const describe = s.describe
@@ -192,10 +207,13 @@ const fromService = (id: string, s: Known, askedAgain: boolean): Processing => {
   }
   if (describe.state === "skipped" || describe.state === "failed") {
     const base = of(id, "ready_base", s.final, describe.reason, s)
-    // Offered by the reason (SPEC-114, S1): the listed ones are failures; the skips' reasons are not in the list.
-    return s.final && s.note !== null && describe.state === "failed" && describe.reason !== undefined && enrichAgainReasons.has(describe.reason)
-      ? { ...base, enrichAgain: true }
-      : base
+    // A missing model at conversion is historical. Only these three readers can rebuild missing sections locally.
+    // The pipeline checks current settings and egress on request.
+    const missingSections = describe.reason === "section_map_unavailable" && (s.kind === "docx" || s.kind === "pdf" || s.kind === "csv")
+    const eligible = describe.state === "failed"
+      ? describe.reason !== undefined && enrichAgainReasons.has(describe.reason)
+      : missingSections || (describe.reason === "model_not_configured" && s.kind !== null && isKnownKind(s.kind) && s.kind !== "media" && s.kind !== "image")
+    return s.final && s.running === null && s.note !== null && eligible ? { ...base, enrichAgain: true } : base
   }
   if (describe.state === "waiting") {
     return s.final

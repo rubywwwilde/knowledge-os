@@ -246,9 +246,10 @@ def entry_assertions(S, entry_id: str) -> list:
 
 def withdraw(S, rows: list, reason: str, entry: str | None, basis: str | None) -> int:
     """Sets each assertion `withdrawn` (a status write) with its reason, and brings those groups' projection up to date in the same run."""
-    from kos_graph.project import recompute, set_status
+    from kos_graph.project import look, recompute, set_status
     touched = set()
     for a in rows:
+        look(S, a["subject_id"], a["relation_key"])
         set_status(S, a, a["status"], "withdrawn", reason, entry, basis)
         S.bump("withdrawn")
         log.event(8, "enter", "WITHDRAWN", key=log.short(a["key"]), reason=reason)

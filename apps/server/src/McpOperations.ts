@@ -9,6 +9,7 @@ import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import { randomUUID } from "node:crypto"
 import { pipelineTrace } from "./PipelineProcess.ts"
 import { makeOperations, OperationsRefused } from "./Operations.ts"
+import { olderMethod, renewalQuestion } from "./Renewal.ts"
 
 const Answer = Schema.Record(Schema.String, Schema.Unknown)
 const closed = Context.make(Tool.Strict, true).pipe(Context.add(Tool.OpenWorld, false))
@@ -22,7 +23,9 @@ const OperationsStatus = Tool.make("operations_status", {
     "update state. A read starts no probe, retry or repair. A value nobody could read is never shown as an empty or a good one: `unread` lists each part " +
     "that could not be read as {part, reason} (search, pipeline_groups, update, files; empty when all was read), and the value itself is then `null` or `unknown`. " +
     "A group's `count` is `null` when it is not known (a graph run that failed, was refused or was stopped by the server): that is not 0. `startsUsed` is `null` for the " +
-    "vectors' group and the graph's, a real count for an index delivery group, and `startsLimit` is a number only for convert and describe.",
+    "vectors' group and the graph's, a real count for an index delivery group, and `startsLimit` is a number only for convert and describe. " +
+    "The group `older_method` is no failure: its `count` files have a finished text that an earlier version of the app made and that would be made better now, and `renewal` says what " +
+    "renewing them does; while it runs its state is `renewing` and `count` is what is left.",
   parameters: Tool.EmptyParams, success: Answer
 }).annotateMerge(reads)
 
@@ -43,6 +46,7 @@ const Stage = Schema.Literals(["convert", "describe", "index", "graph"])
 const RetryGroup = Tool.make("retry_group", {
   description: "Retry one group of failed work in this workspace. stage is convert, describe, index or graph; reason is a failure code exactly as one group of " +
     "operations_status shows it. convert and describe open a new epoch for each unit (at most 500 per call); graph starts one run through the same checks as the button. " +
+    "stage convert with the reason older_method renews every file an earlier version of the app made, one at a time after all other work, for as long as that takes; its outcome is started, and busy while it runs. " +
     "The answer's outcome is queued, started, nothing_to_retry or not_read: not_read means the list of files could not be read to its end and nothing was started (units is null; `unread` names files), " +
     "and nothing_to_retry is said only after every page was read. " +
     "The server asks the PERSON through elicitation and acts only on a yes; a client that cannot be asked gets person_not_asked and nothing changes.",
@@ -101,10 +105,13 @@ export const OperationsToolHandlers = OperationsTools.toLayer(Effect.gen(functio
       const request = yield* McpSchema.McpRequestContext
       const operationId = randomUUID()
       yield* operations.checkRetry(input.stage, input.reason, operationId)
+      const older = input.stage === "convert" && input.reason === olderMethod ? yield* operations.olderFiles(operationId) : undefined
+      if (older?.running) return yield* operations.refused("busy", operationId)
+      if (older?.files === 0) return { operationId, outcome: "nothing_to_retry", units: 0, refused: 0, unread: [] }
       // What this press does and costs is said before it, as beside the button of the page (SPEC-339, AC-3).
       const unread = input.stage === "convert" && input.reason === "pages_unread"
       const files = unread ? (yield* operations.status(operationId)).groups.find((group) => group.stage === "convert" && group.reason === input.reason)?.count : null
-      const answer = yield* ask(request, unread
+      const answer = yield* ask(request, older !== undefined ? renewalQuestion(older) : unread
         ? `An agent asks to read the pictures that were left unread in ${files ?? "an unknown number of"} file(s) of this workspace. One retry takes at most 500 files, reads up to 16 pictures of each ` +
           "and describes the file again. A cloud model bills for both; no figure is known before. A file with more pictures, or with one the model could not read, stays here, " +
           "and every retry reads and bills its first 16 again. Retry it?"

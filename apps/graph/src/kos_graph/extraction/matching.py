@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from kos_graph.extraction.draft import M_REC, OWNER_LABEL, ikey
 from kos_graph import retype as retype_mod
 from kos_graph.extraction import givenname, mergeguard, nickname, quotes, scriptguard
-from kos_graph.extraction.normalize import keys_of, normalise, spelling_variant, stem_match, stems
+from kos_graph.extraction.normalize import beside, keys_of, normalise, spelling_variant, stem_match, stems
 from kos_graph.extraction.registry_view import RESERVED_OBJECT_TYPES
 
 PER_MENTION = 5
@@ -153,7 +153,7 @@ def build_candidates(index, mentions: list, norm_text: str, meeting_day: str | N
         per_mention(found)
     for sentence in sentences:
         found = {}
-        for object_id, score, s in index.by_stems(stems(normalise(sentence)), forms):
+        for object_id, score, s in index.by_stems(stems(normalise(beside(sentence))), forms):
             entry = found.setdefault(object_id, {"rule": False, "near": False, "stem": True, "score": score, "s": s})
         per_mention(found)
     in_text = index.in_text(norm_text)

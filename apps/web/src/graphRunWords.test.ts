@@ -17,7 +17,7 @@ describe("the words of the graph run", () => {
   it("says every reason the button is not offered in words, and an unknown code as itself", () => {
     for (const code of [
       "module_missing", "graph_data_dir_not_absolute", "pipeline_disabled", "pipeline_not_ready", "model_not_configured", "off",
-      "key_by_variable", "key_missing", "egress_none", "graph_not_set_up", "already_running", "host_shutdown"
+      "key_by_variable", "key_missing", "egress_none", "graph_not_set_up", "already_running", "host_shutdown", "update_in_progress"
     ]) {
       assert.notStrictEqual(unavailableWords(code), code, code)
     }
@@ -35,6 +35,7 @@ describe("the words of the graph run", () => {
     }
     assert.include(unavailableWords("graph_not_set_up"), "files already here stay as they are")
     assert.include(endedWords("store_not_bound"), "again")
+    assert.include(endedWords("setup_incomplete"), "\"When a stage does not run\"")
   })
 
   it("says why a run ended, the module's reasons included", () => {
@@ -65,6 +66,20 @@ describe("the words of the graph run", () => {
     assert.include(countLines(missing), "Reason unknown for 3 skipped notes")
   })
 
+  it("does not give a run that skipped every note the headline of a run in which a note failed", () => {
+    const skipped = (over: Record<string, unknown> = {}) => finished({
+      outcome: "not_done", counts: { notes: 3, done: 0, unchanged: 0, skipped: 3, deferred: 2, notDone: 0 }, skippedReasons: { not_final: 2, not_enriched: 1 }, ...over
+    })
+    assert.strictEqual(lastLine(skipped()), "No note was read: every one was skipped")
+    assert.include(countLines(skipped()), "Of the skipped notes, 2 await finalization")
+    // A file without a note is skipped as well; a failed note, a note that was read and a stop are each another end.
+    assert.strictEqual(lastLine(skipped({ skippedReasons: { not_final: 2, no_note: 1 } })), "No note was read: every one was skipped")
+    assert.strictEqual(lastLine(skipped({ counts: { notes: 4, done: 0, unchanged: 0, skipped: 3, notDone: 1 } })), "Graph update incomplete")
+    assert.strictEqual(lastLine(skipped({ counts: { notes: 4, done: 1, unchanged: 0, skipped: 3, notDone: 0 } })), "Graph update incomplete")
+    assert.strictEqual(lastLine(skipped({ stopped: "model_endpoint_unavailable" })), "Graph update incomplete")
+    assert.strictEqual(lastLine(finished({ outcome: "not_done", counts: { notes: 0, skipped: 0 }, stopped: "provider_refused" })), "Graph update incomplete")
+  })
+
   it("does not call a run incomplete for files that have no note, and says how many (T-419)", () => {
     const two = finished({ counts: { notes: 5, done: 1, unchanged: 2, skipped: 2, deferred: 0 }, skippedReasons: { no_note: 2 } })
     assert.strictEqual(lastLine(two), "Done")
@@ -75,6 +90,26 @@ describe("the words of the graph run", () => {
     assert.strictEqual(lastLine(finished({ counts: { notes: 4, done: 0, unchanged: 2, skipped: 2 }, skippedReasons: { no_note: 2 } })), "All notes already up to date")
     assert.strictEqual(lastLine(finished({ counts: { notes: 1, done: 0, unchanged: 0, skipped: 1 }, skippedReasons: { no_note: 1 } })), "No notes to update")
     assert.strictEqual(lastLine(finished({ counts: { notes: 3, done: 0, unchanged: 1, skipped: 2 }, skippedReasons: { no_note: 1, not_final: 1 } })), "Done")
+  })
+
+  it("says how many files are not in a watched folder and what to do, without calling the run incomplete", () => {
+    const one = finished({ counts: { notes: 4, done: 1, unchanged: 1, skipped: 2, deferred: 0 }, skippedReasons: { not_watched: 1, no_note: 1 } })
+    assert.strictEqual(lastLine(one), "Done")
+    assert.deepStrictEqual(countLines(one), [
+      "4 notes considered", "1 note processed", "1 already up to date",
+      "1 file has no note, so the graph has nothing to read from it; each file's mark in the Library says why",
+      "1 file isn't in a watched folder now, so its note was left out; what the graph already has from it stays. " +
+        "To have it read again, put the file back or watch its folder"
+    ])
+    const two = finished({ counts: { notes: 3, done: 0, unchanged: 1, skipped: 2, deferred: 0 }, skippedReasons: { not_watched: 2 } })
+    assert.strictEqual(lastLine(two), "All notes already up to date")
+    assert.include(countLines(two), "2 files aren't in a watched folder now, so their notes were left out; what the graph already has from them stays. " +
+      "To have them read again, put the files back or watch their folders")
+    assert.strictEqual(lastLine(finished({ counts: { notes: 1, done: 0, unchanged: 0, skipped: 1 }, skippedReasons: { not_watched: 1 } })), "No notes to update")
+    // beside a note that does wait, each is said once
+    const mixed = finished({ outcome: "not_done", counts: { notes: 2, done: 0, unchanged: 0, skipped: 2, deferred: 1 }, skippedReasons: { not_watched: 1, not_final: 1 } })
+    assert.include(countLines(mixed), "1 skipped")
+    assert.notInclude(countLines(mixed).join(" "), "Reason unknown")
   })
 
   it("reports changed versions separately from notes awaiting finalization", () => {
@@ -156,12 +191,15 @@ describe("the words of the graph run", () => {
         "harness_not_configured", "harness_key_by_variable", "harness_key_missing", "harness_egress_none", "harness_profile_refused", "spend_cap_invalid",
         "harness_runtime_unavailable", "harness_budget", "harness_route_refused", "harness_material_refused", "harness_sandbox_setup",
         "harness_broker_unavailable", "harness_failed", "schema_failed", "harness_cancelled", "harness_request_limit", "harness_repeat", "harness_input_limit",
+        "harness_no_progress", "harness_reply_cut",
         "harness_staged_only", "check_failed", "none_kept", "nothing_kept", "answer_cut", "part_invalid", "harness_key_refused", "model_unavailable"
       ]) {
         assert.notStrictEqual(unavailableWords(code), code, code)
         assert.notStrictEqual(endedWords(code), code, code)
       }
       assert.include(endedWords("harness_repeat"), "repeated the same step, or the same few steps, over and over")
+      assert.include(endedWords("harness_no_progress"), "wrote nothing new")
+      assert.include(endedWords("harness_reply_cut"), "cut off at their limit")
       assert.strictEqual(endedWords("harness_new_reason"), "harness_new_reason")
     })
 

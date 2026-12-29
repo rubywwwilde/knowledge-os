@@ -31,6 +31,7 @@ import type { Editor } from "./screen/editors.ts"
 import { screenElement } from "./screen/element.ts"
 import { onKey } from "./screen/KeyEventBus.ts"
 import { refusalOf } from "./screen/tab.ts"
+import { typedMark } from "./screen/typed.ts"
 
 export type { Editor } from "./screen/editors.ts"
 
@@ -116,7 +117,11 @@ export function Picker(props: {
       Enter: () =>
         choices()[marked()]?.command ??
           (text().trim() === "" ? new ClosePicker({ key: props.editor, refocus: true }) : undefined),
-      Escape: () => new ClosePicker({ key: props.editor, refocus: true })
+      Escape: () => {
+        // On a page that takes no more changes the picker stays, without the text.
+        setText("")
+        return new ClosePicker({ key: props.editor, refocus: true })
+      }
     })
 
   const optionId = (index: number) => `${id}-${index}`
@@ -131,6 +136,8 @@ export function Picker(props: {
       aria-activedescendant={marked() >= 0 ? optionId(marked()) : undefined}
       aria-invalid={error() !== null}
       placeholder={props.placeholder}
+      // Values are typed here too.
+      data-typed={typedMark(text())}
       value={text()}
       class={line() ? "kos-track-input kos-picker-line-input" : "kos-track-input kos-picker-input"}
       onInput={(event) => {

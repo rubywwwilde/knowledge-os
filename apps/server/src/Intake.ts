@@ -12,6 +12,11 @@ import { attempt, Unreadable } from "./Unreadable.ts"
 export const retry = "The server couldn't save the file. Restore the original storage, check permissions and free space, then retry."
 export const failure = (code: string) => new Unreadable({ code, reason: retry })
 export const sameEntry = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino && a.ino > 0n
+// Whether two looks at a path found the same folder, for one that may lie on a disk that leaves and comes back: macOS gives a disk a new
+// device number each time it is attached, and gives the number of one that left to the next. The folder's entry and the time it was made
+// stay with it and are not another disk's. A file system that keeps no such time has the number only.
+export const sameFolder = (a: BigIntStats, b: BigIntStats) =>
+  a.ino === b.ino && a.ino > 0n && a.birthtimeNs === b.birthtimeNs && (a.birthtimeNs > 0n || a.dev === b.dev)
 export const unchanged = (a: BigIntStats, b: BigIntStats) =>
   a.isFile() && b.isFile() && sameEntry(a, b) && Look.same(Look.of(a), Look.of(b))
 
@@ -29,7 +34,12 @@ const inspect = async (path: string, direct: boolean) => {
 }
 
 export type Guard = Effect.Effect<void, Unreadable>
-export const bind = Effect.fnUntraced(function*(paths: ReadonlyArray<string>, direct: boolean) {
+// `returns`: the folders are the same ones when their disk was away and is back. Only for folders nothing is kept open in: a database of
+// this process stays dead after its disk left, so the data folder is another matter until the server starts again.
+export const bind = Effect.fnUntraced(function*(paths: ReadonlyArray<string>, direct: boolean, returns = false) {
+  // The first folder is told by the time it was made too. A folder inside it (the store's `incoming`, made anew at every start) is not: a copy put
+  // back over the store by `rsync -a` or `cp -Rp` sets its time to one before that, and macOS moves the time it was made with it.
+  const same = (a: BigIntStats, b: BigIntStats, i: number) => !returns || direct ? sameEntry(a, b) : i === 0 ? sameFolder(a, b) : a.ino === b.ino && a.ino > 0n
   const read = () => attempt(() => Promise.all(paths.map((path) => inspect(path, direct))))
   const original = yield* read()
   return Effect.gen(function*() {
@@ -38,7 +48,7 @@ export const bind = Effect.fnUntraced(function*(paths: ReadonlyArray<string>, di
       const expected = original[i]
       if (!current || !expected || current.resolved !== expected.resolved ||
         (direct && current.stat.birthtimeNs !== expected.stat.birthtimeNs) ||
-        !sameEntry(current.link, expected.link) || !sameEntry(current.stat, expected.stat)) {
+        !same(current.link, expected.link, i) || !same(current.stat, expected.stat, i)) {
         return yield* failure("STORAGE_MISMATCH")
       }
     }
@@ -47,6 +57,21 @@ export const bind = Effect.fnUntraced(function*(paths: ReadonlyArray<string>, di
     )))
   })
 })
+
+// What stays free on a disk this app writes to. A disk filled to the last byte ends the databases on it, and a file that does not fit would
+// fill it again at every try: so a copy that would leave less is refused before it is begun, as the system refuses one on a full disk.
+// @effect-diagnostics-next-line processEnv:off
+export const reserveBytes = () => Number(process.env.KWIZ_STORE_RESERVE_BYTES) || 64 * 1024 * 1024
+/** What is free on the disk of this folder; undefined where the file system does not say. */
+export const freeBytes = async (folder: string): Promise<number | undefined> => {
+  const found = await fs.statfs(folder, { bigint: true })
+  return found.blocks > 0n ? Number(found.bavail * found.bsize) : undefined
+}
+export const room = (folder: string, size: number) => attempt(() => freeBytes(folder)).pipe(
+  Effect.flatMap((free) => free !== undefined && free - size < reserveBytes()
+    ? new Unreadable({ code: "ENOSPC", reason: "The disk that holds the blob store is full." })
+    : Effect.void)
+)
 
 // A failed or interrupted operation may leave an orphan. Never remove
 // somebody else's entry from a replacement directory.
@@ -78,6 +103,8 @@ export class Intake {
   fileId: string | undefined
   proof: BigIntStats | undefined
   additional: Guard = Effect.void
+  // Awaited after every so many bytes of a file that is read. Whoever limits the reading lets others go first then.
+  between: (() => Promise<void>) | undefined
   readonly folder: string | undefined
   readonly run: string | undefined
   constructor(folder?: string, run?: string) {
@@ -94,21 +121,38 @@ export class Intake {
 }
 
 // Hash through a single descriptor. Bound the buffer and refuse a short,
-// extended or replaced entry even if the accessible prefix happens to match.
-export const hashFile = async (path: string) => {
+// extended or replaced entry even if the accessible prefix happens to match. A file
+// written to during a wait (`between`) is one that changed while it was read.
+const restEvery = 64 * 1024 * 1024
+export const hashFile = async (path: string, between?: () => Promise<void>) => {
   const handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const before = await handle.stat({ bigint: true })
     if (!before.isFile() || before.size > BigInt(Number.MAX_SAFE_INTEGER)) throw failure("COPY_MISMATCH")
     const hash = createHash("sha256")
     const buffer = Buffer.allocUnsafe(Math.min(128 * 1024, Number(before.size)))
+    let rest = restEvery
     for (let offset = 0; offset < Number(before.size);) {
+      if (offset >= rest) {
+        rest += restEvery
+        await between?.()
+      }
       const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, Number(before.size) - offset), offset)
       if (!bytesRead) throw failure("COPY_MISMATCH")
       hash.update(buffer.subarray(0, bytesRead))
       offset += bytesRead
     }
     return { hash: hash.digest("hex"), before }
+  } finally {
+    await handle.close()
+  }
+}
+
+// The file's bytes, its name and its folder's entry are written to the disk itself, past its own cache where the system can ask for that.
+export const onDisk = async (path: string) => {
+  const handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    await handle.sync()
   } finally {
     await handle.close()
   }

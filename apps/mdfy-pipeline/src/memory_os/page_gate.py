@@ -8,8 +8,11 @@ nothing changes.
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-# What an outage of the page model leaves: not reached, no answer in time, HTTP 429 or 500 and above.
-OUTAGE = frozenset({"model_unreachable", "model_timeout", "model_unavailable"})
+# What a key that is not there, whose file is not safe to read, or that the provider does not accept leaves: nothing is read without a
+# good one, and nothing is paid.
+KEYS = frozenset({"key_missing", "key_file_unsafe", "model_key_refused"})
+# What an outage of the page model leaves: not reached, no answer in time, HTTP 429 or 500 and above, or no key to ask it with.
+OUTAGE = frozenset({"model_unreachable", "model_timeout", "model_unavailable"}) | KEYS
 # What a setting leaves: no page model was set up, or no rule let the material go to it. Nobody has looked at that picture.
 SETTINGS = frozenset({"model_not_configured", "egress_not_allowed"})
 

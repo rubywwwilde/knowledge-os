@@ -25,7 +25,7 @@ const index: Record<string, string> = {
 const left: Record<string, string> = {
   transcripts_not_allowed: "no consent for recordings", attempts_exhausted: "three attempts had failed",
   reader_not_supported: "its format is not supported", source_content_mismatch: "it does not match the original",
-  not_enriched: "it had no description"
+  not_enriched: "it had no description", not_watched: "the file was not in a watched folder"
 }
 const graph: Record<string, string> = {
   "off:graph_not_set_up": "The graph is not set up.", "unknown:receipt_unavailable": receipt, "no_note": "No note for the graph to read.",

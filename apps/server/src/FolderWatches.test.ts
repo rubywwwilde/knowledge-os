@@ -21,6 +21,7 @@ import * as FolderListing from "./FolderListing.ts"
 import { overlaps } from "./Inside.ts"
 import { FolderRoutes } from "./FolderRoutes.ts"
 import { PipelineHandoff, PipelineReoffer } from "./FolderWatch.ts"
+import { FolderAccess, notOpened, stopped } from "./FolderWatchAccess.ts"
 import { checkStorage } from "./FolderWatchStorage.ts"
 import { FolderWatches } from "./FolderWatches.ts"
 import { eventually } from "./testing.ts"
@@ -58,9 +59,10 @@ const withServer = <E>(name: string, body: (parent: string) => Effect.Effect<voi
     }).pipe(Effect.scoped, Effect.provide(services)), 60_000)
 
 // The watches, running until the scope closes, as a server that has just started. Short waits:
-// these tests write a file and look at once.
+// these tests write a file and look at once. The wait for a change that was never reported is short
+// too: on a busy machine macOS gives a report many seconds late, or never.
 const started = Layer.build(
-  FolderWatches.layer({ watch: { quiet: Duration.millis(50), settle: Duration.millis(100) } })
+  FolderWatches.layer({ watch: { quiet: Duration.millis(50), settle: Duration.millis(100), recheck: Duration.millis(200) } })
 ).pipe(Effect.map((context) => Context.get(context, FolderWatches)))
 
 const folder = Effect.fnUntraced(function*(parent: string, name: string, files: Record<string, string> = {}) {
@@ -410,9 +412,10 @@ describe("A folder watch that fails", () => {
       ])] as Array<[string, unknown]>)) as Context.Context<R>
     )
 
-  const startedFaulty = Layer.build(
-    FolderWatches.layer({ watch: { quiet: Duration.millis(50), settle: Duration.millis(100), retry: Duration.millis(200) } })
+  const startedLooking = (recheck: Duration.Duration) => Layer.build(
+    FolderWatches.layer({ watch: { quiet: Duration.millis(50), settle: Duration.millis(100), retry: Duration.millis(200), recheck } })
   ).pipe(Effect.map((context) => Context.get(context, FolderWatches)), faulty)
+  const startedFaulty = startedLooking(Duration.millis(200))
 
   // The lines the test's work writes to stderr, whole lines, kept out of the test's output.
   const written: Array<string> = []
@@ -447,7 +450,7 @@ describe("A folder watch that fails", () => {
       ))
 
   const checks = (id: string) => lines("WATCH_STORAGE_CHECK").filter((line) => line.folder_id === id)
-  const configured = (data: string, graph = "", updaterState = "") => startedFaulty.pipe(
+  const configured = (data: string, graph = "", updaterState = "", server = startedFaulty) => server.pipe(
     Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: data, GRAPH_DATA_DIR: graph, KWIZ_UPDATER_STATE: updaterState })))
   )
 
@@ -527,7 +530,7 @@ describe("A folder watch that fails", () => {
           Effect.andThen(fs.rename(root, root + "-saved")), Effect.andThen(fs.symlink(target, root)), Effect.orDie
         ))
       }
-      const watches = yield* configured(parent)
+      const watches = yield* configured(parent, "", "", startedLooking(Duration.hours(1)))
       const list = vi.spyOn(FolderListing, "list")
       const put = vi.spyOn(blobs, "put")
       try {
@@ -540,8 +543,8 @@ describe("A folder watch that fails", () => {
         assert.strictEqual(list.mock.calls.length, 0)
         assert.strictEqual(put.mock.calls.length, 0)
         assert.deepStrictEqual(handedOff, [])
-        // Exercise just the initial scan. A native event can legitimately trigger a second
-        // read of this freshly written file under WatchedFiles.whyRead.
+        // Exercise just the initial scan. A native event, or a later look, can legitimately trigger
+        // a second read of this freshly written file under WatchedFiles.whyRead.
         fault.watch = "quiet"
         const allowed = yield* watches.add(sibling)
         yield* eventually(Effect.map(watches.list, (all) => all.find((row) => row.folderId === allowed.folderId)?.lastPass?.files === 1))
@@ -763,6 +766,27 @@ describe("A folder watch that fails", () => {
       assert.deepStrictEqual(lines("FOLDER_WATCH_ENDED"), [])
     }))
 
+  // As a disk does that is taken out and put back: the watch on it hears nothing of either.
+  faultyServer("sees that a folder went and came back, though the file system reported nothing", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const library = yield* folder(parent, "Library", { "a.md": "first" })
+      const watches = yield* startedFaulty
+      fault.watch = "quiet"
+      const added = yield* watches.add(library)
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1))
+
+      yield* fs.rename(library, `${parent}/Elsewhere`)
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === "It isn't there."))
+      // Nobody can say what a folder that isn't there holds: nothing in it is gone.
+      assert.deepStrictEqual(yield* pathsIn(added.folderId), ["a.md"])
+
+      yield* fs.writeFileString(`${parent}/Elsewhere/b.md`, "second")
+      yield* fs.rename(`${parent}/Elsewhere`, library)
+      yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === null && all[0]?.lastPass?.files === 2))
+      assert.deepStrictEqual(yield* pathsIn(added.folderId), ["a.md", "b.md"])
+    }))
+
   faultyServer("retries a native watch failure without another registration or a pass over the folder", (parent) =>
     Effect.gen(function*() {
       const library = yield* folder(parent, "Library", { "a.md": "first" })
@@ -842,6 +866,7 @@ describe("A folder watch that fails", () => {
       // The next pass succeeds: the pipeline is offered the folder's versions again, once.
       fault.handoff = false
       yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === null))
+      yield* eventually(Effect.sync(() => reoffered.length > 0))
       assert.deepStrictEqual(reoffered, [added.folderId])
       yield* fs.writeFileString(`${library}/c.md`, "third")
       yield* eventually(Effect.map(pathsIn(added.folderId), (paths) => paths.includes("c.md")))
@@ -898,7 +923,7 @@ describe("A folder watch that fails", () => {
       yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem !== null))
       fault.handoff = false
       yield* eventually(Effect.map(watches.list, (all) => all[0]?.problem === null))
-      assert.lengthOf(reoffered, 1)
+      yield* eventually(Effect.sync(() => reoffered.length === 1))
       // The offer is still out; the folder's next file is recorded all the same.
       yield* fs.writeFileString(`${library}/c.md`, "third")
       yield* eventually(Effect.map(pathsIn(added.folderId), (paths) => paths.includes("c.md")))
@@ -936,5 +961,217 @@ describe("A folder watch that fails", () => {
       assert.deepStrictEqual(lines("WATCH_NATIVE_FAILED").map((line) => line.error_class), ["unknown"])
       assert.notInclude(everything(), "secret message")
       assert.notInclude(everything(), "/private/invented")
+    }))
+})
+
+// macOS holds back the call that opens a folder until its question is answered, and a network disk may never answer. The
+// stand-in: a child that asks for a folder under a path in `silent` doesn't end, and the server's own calls that open such
+// a folder are written down in `held`. The one that starts a native watch holds up the whole server meanwhile, as it does there.
+describe("A watched folder that doesn't open", () => {
+  const silent = new Set<string>()
+  const held: Array<string> = []
+  const isSilent = (path: string) => [...silent].some((each) => path === each || path.startsWith(`${each}/`))
+  const logged: Array<string> = []
+
+  const ask = Effect.fnUntraced(function*(path: string) {
+    while (isSilent(path)) yield* Effect.sleep(Duration.millis(10))
+  })
+  const standIn = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.updateContext((context: Context.Context<R>) => {
+        const real = Context.getUnsafe(context as Context.Context<FileSystem.FileSystem>, FileSystem.FileSystem)
+        return Context.add(context, FileSystem.FileSystem, FileSystem.FileSystem.of({
+          ...real,
+          watch: (path, options) => {
+            if (isSilent(path)) {
+              held.push(`watch ${path}`)
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000)
+            }
+            return real.watch(path, options)
+          }
+        })) as Context.Context<R>
+      }),
+      Effect.provideService(FolderAccess, { ask, patience: Duration.millis(300) })
+    )
+  const watching = standIn(Layer.build(FolderWatches.layer({
+    watch: { quiet: Duration.millis(50), settle: Duration.millis(100), retry: Duration.millis(200), recheck: Duration.millis(200) }
+  })).pipe(Effect.map((context) => Context.get(context, FolderWatches))))
+
+  const silentServer = <E>(name: string, body: (parent: string) => Effect.Effect<void, E, Needs>) =>
+    withServer(name, (parent) =>
+      Effect.suspend(() => {
+        silent.clear()
+        held.length = 0
+        logged.length = 0
+        return body(parent).pipe(Effect.provide(Logger.layer([Logger.make((options) => { logged.push(String(options.message)) })])))
+      }))
+
+  // The routes of the web app on these watches.
+  const web = Effect.fnUntraced(function*(watches: FolderWatches["Service"]) {
+    const { handler } = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        HttpRouter.toWebHandler(
+          FolderRoutes.pipe(Layer.provide([
+            Layer.succeed(FolderWatches, watches),
+            Layer.succeed(FolderAccess, { ask, patience: Duration.millis(300) }),
+            NodeHttpServer.layerHttpServices,
+            NodeServices.layer
+          ])),
+          { disableLogger: true }
+        )
+      ),
+      (web) => Effect.promise(() => web.dispose())
+    )
+    return (address: string, body?: unknown) =>
+      Effect.promise(async () => {
+        const response = await handler(new Request(`http://127.0.0.1${address}`, {
+          method: body === undefined ? "GET" : "POST",
+          headers: { host: "127.0.0.1:8100", "content-type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) })
+        }))
+        const json: any = await response.json()
+        return { status: response.status, json }
+      })
+  })
+  const byPath = (watches: FolderWatches["Service"], path: string) =>
+    Effect.map(watches.list, (all) => all.find((each) => each.path === path))
+
+  silentServer("holds up nothing else, is shown with what to do, and is watched once it opens", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const library = yield* folder(parent, "Library", { "a.md": "a", "stays.md": "stays" })
+      const inbox = yield* folder(parent, "Inbox")
+      const [id, other] = yield* Effect.scoped(Effect.gen(function*() {
+        const watches = yield* watching
+        const added = yield* watches.add(library)
+        const second = yield* watches.add(inbox)
+        yield* eventually(Effect.map(byPath(watches, library), (state) => state?.lastPass?.files === 2))
+        return [added.folderId, second.folderId] as const
+      }))
+
+      // The server starts again, and macOS asks.
+      silent.add(library)
+      const watches = yield* watching
+      yield* fs.remove(`${library}/a.md`)
+      yield* fs.writeFileString(`${library}/b.md`, "written meanwhile")
+      yield* fs.writeFileString(`${inbox}/c.md`, "in the folder beside it")
+      // A request is answered, and the other folder is watched.
+      const answer = yield* (yield* web(watches))(`/folders/browse?path=${encodeURIComponent(parent)}`)
+      assert.deepStrictEqual(answer.json.folders.map((each: any) => each.name), ["Inbox", "Library"])
+      yield* eventually(Effect.map(pathsIn(other), (paths) => paths.join() === "c.md"))
+      assert.deepStrictEqual(held, [])
+      yield* eventually(Effect.map(byPath(watches, library), (state) => state?.problem !== null))
+      const state = yield* byPath(watches, library)
+      assert.deepStrictEqual([state?.watched, state?.lastPass, state?.problem], [true, null, notOpened])
+      // It waits on: it opens nothing itself, takes no file for gone, and has said so once.
+      yield* Effect.sleep(Duration.millis(600))
+      assert.deepStrictEqual(held, [])
+      assert.deepStrictEqual(yield* pathsIn(id), ["a.md", "stays.md"])
+      assert.lengthOf(logged.filter((line) => line.includes(notOpened)), 1)
+
+      // Somebody answers the question.
+      silent.clear()
+      yield* eventually(Effect.map(pathsIn(id), (paths) => paths.join() === "b.md,stays.md"))
+      yield* eventually(Effect.map(byPath(watches, library), (state) => state?.problem === null))
+      // It is watched as any folder is.
+      yield* fs.writeFileString(`${library}/later.md`, "later")
+      yield* eventually(Effect.map(pathsIn(id), (paths) => paths.includes("later.md")))
+    }))
+
+  silentServer("is refused with what to do when it is added or looked into, and can be added once it opens", (parent) =>
+    Effect.gen(function*() {
+      const library = yield* folder(parent, "Library", { "a.md": "a" })
+      const inbox = yield* folder(parent, "Inbox")
+      const watches = yield* watching
+      const request = yield* web(watches)
+      silent.add(library)
+      const refused = yield* request("/folders", { path: library })
+      assert.deepStrictEqual(refused, {
+        status: 400,
+        json: { message: `The server can't watch ${library} yet. ${notOpened} Then add the folder again.` }
+      })
+      const shut = yield* request(`/folders/browse?path=${encodeURIComponent(library)}`)
+      assert.deepStrictEqual(shut, { status: 400, json: { message: `The server can't open ${library} yet. ${notOpened}` } })
+      assert.deepStrictEqual(yield* folderNames, [])
+
+      // One that waits holds up no other.
+      const [, added] = yield* Effect.all([
+        request("/folders", { path: library }),
+        request("/folders", { path: inbox }).pipe(Effect.tap(() => Effect.sync(() => assert.isTrue(isSilent(library)))))
+      ], { concurrency: "unbounded" })
+      assert.strictEqual(added.status, 200)
+
+      silent.clear()
+      yield* eventually(Effect.map(request("/folders", { path: library }), (added) => added.status === 200))
+      yield* eventually(Effect.map(byPath(watches, library), (state) => state?.lastPass?.files === 1))
+    }))
+
+  silentServer("holds up neither the start of the server nor the other folders when its disk says nothing at all", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const library = yield* folder(parent, "Library", { "a.md": "a" })
+      const inbox = yield* folder(parent, "Inbox")
+      yield* Effect.scoped(Effect.gen(function*() {
+        const watches = yield* watching
+        yield* watches.add(library)
+        yield* watches.add(inbox)
+        yield* eventually(Effect.map(byPath(watches, library), (state) => state?.lastPass?.files === 1))
+      }))
+      silent.add(library)
+      const watches = yield* watching
+      assert.deepStrictEqual(
+        (yield* watches.list).map((state) => [state.path, state.watched, state.problem]),
+        [[library, true, notOpened], [inbox, true, null]]
+      )
+      yield* fs.writeFileString(`${library}/b.md`, "written meanwhile")
+      silent.clear()
+      yield* eventually(Effect.map(byPath(watches, library), (state) => state?.lastPass?.files === 2))
+    }))
+
+  silentServer("is shown as refused when the server may not read it, and is watched once it may", (parent) =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const library = yield* folder(parent, "Library", { "a.md": "a" })
+      const id = yield* Effect.scoped(Effect.gen(function*() {
+        const watches = yield* watching
+        const added = yield* watches.add(library)
+        yield* eventually(Effect.map(byPath(watches, library), (state) => state?.lastPass?.files === 1))
+        return added.folderId
+      }))
+      // The question was answered with no.
+      yield* fs.chmod(library, 0)
+      const watches = yield* watching
+      yield* Effect.gen(function*() {
+        const refusal = "The server isn't allowed to read it."
+        yield* eventually(Effect.map(byPath(watches, library), (state) => state?.problem === refusal))
+        // It tries on, and has said so once.
+        yield* Effect.sleep(Duration.millis(700))
+        assert.lengthOf(logged.filter((line) => line.includes(refusal)), 1)
+        assert.deepStrictEqual(yield* pathsIn(id), ["a.md"])
+      }).pipe(Effect.ensuring(Effect.ignore(fs.chmod(library, 0o700))))
+      yield* fs.writeFileString(`${library}/b.md`, "b")
+      yield* eventually(Effect.map(pathsIn(id), (paths) => paths.join() === "a.md,b.md"))
+      yield* eventually(Effect.map(byPath(watches, library), (state) => state?.problem === null))
+    }))
+
+  silentServer("is shown with what to do when its disk stops answering in the middle of a pass", (parent) =>
+    Effect.gen(function*() {
+      const library = yield* folder(parent, "Library", { "a.md": "a" })
+      const watches = yield* watching
+      const real = FolderListing.list
+      const list = vi.spyOn(FolderListing, "list").mockImplementation((root) => {
+        silent.add(library)
+        return Effect.andThen(ask(library), real(root))
+      })
+      try {
+        const { folderId } = yield* watches.add(library)
+        yield* eventually(Effect.map(byPath(watches, library), (state) => state?.problem === stopped))
+        list.mockRestore()
+        silent.clear()
+        yield* eventually(Effect.map(byPath(watches, library), (state) => state?.problem === null))
+        yield* eventually(Effect.map(pathsIn(folderId), (paths) => paths.join() === "a.md"))
+      } finally {
+        list.mockRestore()
+      }
     }))
 })

@@ -10,6 +10,7 @@
 //
 // `createGraphRunStore` takes its `fetch`, timers and the document's visibility, so tests run on fake timers with no network.
 // `graphRunStore` is the page's instance and `useGraphRun` its Solid reading.
+import { browserFetch } from "./replica.ts"
 import { Option, Schema } from "effect"
 import { type Accessor, createSignal } from "solid-js"
 import { GraphRunAnswer, RefusedAnswer, StartedAnswer } from "./graphRunWords.ts"
@@ -206,7 +207,7 @@ let page: GraphRunStore | undefined
 // The page's own store, made when first used.
 export const graphRunStore = (): GraphRunStore => {
   page ??= createGraphRunStore({
-    fetch: (input, init) => fetch(api(input), init),
+    fetch: (input, init) => browserFetch(api(input), init),
     setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
     hidden: () => document.hidden,

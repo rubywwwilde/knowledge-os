@@ -1,7 +1,7 @@
 """Offline maintenance for a single protected workspace. See kwiz-setup.md."""
 
 from contextlib import ExitStack, closing
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -40,8 +40,14 @@ SCHEMAS = {
     NAMES: 'ded28c8aed11afc76d7375d05a9186a861a2b11888d3decf24a7d4b98a830bfe',
     HISTORY: '85e5fa9e3ef1541a1a452f3e9f44655a6bb726b0b7cfac05d6c323516c78a1c6',
     FILES: '1c58ba5071b00e99620ec9db31025ebd11706564a1b4f0f68e1e8384ad568eba',
-    WORKER: 'b438e544613d2a90c8b825e685ad136575343ea934a5dc7ea4851a769764e238',
+    WORKER: 'fffd238062708ce02ab7df4bf3d8282a36835313cdbfb4b63fc298241e43208c',
     GRAPH: '67477257a6905734f1713b2252b9b775dbb54f6268e2e3b849bcab2f8cb4762c',
+}
+# The shape a store has until this build opens it for the first time. Only the backup and the restore take it, for a copy made before the
+# update. The check after an update wants the shape above: the server's start brings every store in place to it, also one whose service is
+# switched off, and changes no row of it.
+EARLIER = {
+    WORKER: 'b438e544613d2a90c8b825e685ad136575343ea934a5dc7ea4851a769764e238',
 }
 HEX = re.compile('[0-9a-f]{64}')
 ROOTS = ('data', 'blob', 'graph')
@@ -71,7 +77,7 @@ def sha(data):
 
 
 def now():
-    return datetime.now(UTC).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
 
 def inspect(command, **params):
@@ -91,6 +97,14 @@ def regular(path, private=False):
     return s
 
 
+def stream_digest(source):
+    # The Mac launcher may run under Python 3.9. Never reopen a locked file.
+    digest = hashlib.sha256()
+    for block in iter(lambda: source.read(1024 * 1024), b''):
+        digest.update(block)
+    return digest.hexdigest()
+
+
 def fingerprint(path, held=None):
     s = regular(path)
     if held and path in held:
@@ -99,10 +113,10 @@ def fingerprint(path, held=None):
         f = held[path]
         require(os.path.samestat(s, os.fstat(f.fileno())))
         f.seek(0)
-        digest = hashlib.file_digest(f, 'sha256').hexdigest()
+        digest = stream_digest(f)
     else:
         with path.open('rb') as f:
-            digest = hashlib.file_digest(f, 'sha256').hexdigest()
+            digest = stream_digest(f)
     return (s.st_dev, s.st_ino, s.st_mtime_ns, s.st_size, digest)
 
 
@@ -150,7 +164,7 @@ def database(path, *, writable=False):
     db = sqlite3.connect(path.as_uri() + suffix, uri=True, timeout=0)
     db.execute('PRAGMA trusted_schema=OFF')
     if path.name in SCHEMAS:
-        require(shape(db) == SCHEMAS[path.name])
+        require(shape(db) in (SCHEMAS[path.name], EARLIER.get(path.name)))
     require(db.execute('PRAGMA integrity_check').fetchall() == [('ok',)])
     require(not db.execute('PRAGMA foreign_key_check').fetchall())
     return closing(db)
@@ -589,15 +603,21 @@ def publish(plan, folder, source, files, temp, digest, audit):
     flush(data)
 
 
+def capture_time(captured):
+    require(isinstance(captured, str) and captured.endswith('Z'))
+    when = datetime.fromisoformat(captured[:-1] + '+00:00')
+    require(when.isoformat(timespec='milliseconds').replace('+00:00', 'Z') == captured)
+    return when
+
+
 def recover(plan, folder, digest, limit, allow, temp, audit):
     audit.step('receipt')
     manifest = receipt(folder, digest)
     require(manifest['workspace'] == plan['workspace'])
     audit.step('age')
     captured = manifest['captured']
-    when = datetime.fromisoformat(captured)
-    require(when.isoformat(timespec='milliseconds').replace('+00:00', 'Z') == captured and captured.endswith('Z'))
-    age = (datetime.now(UTC) - when).total_seconds()
+    when = capture_time(captured)
+    age = (datetime.now(timezone.utc) - when).total_seconds()
     require(age >= 0)
     stale = age > limit
     audit.fields.update(age_seconds=round(age, 6), stale=stale, warning='stale' if stale else 'none')

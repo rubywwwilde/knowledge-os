@@ -13,6 +13,9 @@ export const toChange: Readonly<Record<string, string>> = {
   image_mismatch: "The container image is not the pinned one: install the pinned image again.",
   docker_missing: "Install the container runtime the Harness needs, or start it.",
   context_not_local: "Point the container runtime at this computer's own context.",
+  // nothing to change: why a local reread was refused (`noPressHelps`)
+  page_model_text_would_be_lost: "Not enriched: rereading the file locally would lose the text a page model read from its pictures or pages. The note is unchanged.",
+  text_would_be_lost: "Not enriched: rereading the file locally would leave out some of its text. The note is unchanged.",
   // the models file
   model_not_configured: "Set up the description model in Models.",
   invalid_model_config: "The models file has an error: open Models and correct what it names.",
@@ -34,11 +37,12 @@ export const toChange: Readonly<Record<string, string>> = {
   harness_provider_refused: "The provider refuses this Harness job: choose another provider in Models.",
   off: "This job is turned off in Models: turn it on to run it.",
   // keys
-  key_missing: "Put the model's key where Models says it is kept.",
+  key_missing: "The work waits for the model's key: Models says where it is expected and what to do. It then goes on by itself; a graph run and the pictures of files already described wait for Retry now.",
+  key_file_unsafe: "The key's file is not used: it must be an ordinary file, not a link, that belongs to you and that only you can read (chmod 600). Models names the file.",
   key_not_referenced: "The models file names no key for this job's model: name where the key is kept in Models.",
   key_by_variable: "Set the key variable the models file names.",
-  harness_key_refused: "The provider refused the Harness job's key: replace it where Models says it is kept.",
-  model_key_refused: "The provider refused the model's key: replace it where Models says it is kept.",
+  harness_key_refused: "The provider refused the Harness job's key. Models says where it is kept and what to do after you replace it. Then press Retry now.",
+  model_key_refused: "The provider refused the model's key. Models says where it is kept and what to do after you replace it. Then press Retry now.",
   // limits and credit
   pilot_cap_unset: "Set the spend cap for this instance in Models, then press Retry now.",
   description_cap: "The description cap for this run is reached: raise it in Models, or run again later.",
@@ -70,6 +74,10 @@ export const toChange: Readonly<Record<string, string>> = {
   overlapping_storage: "The instance's folders overlap: change them in the settings.",
   worker_binding: "The installed worker, matching policy and store do not match: restore them, then press Resume service."
 }
+
+// The checks of a group that would end the same way after a press. A retry names a stage and a reason, not the check: the press would
+// start only the other files of that reason, which have a group and a button of their own.
+export const noPressHelps: ReadonlySet<string> = new Set(["page_model_text_would_be_lost", "text_would_be_lost"])
 
 /** What a press does and costs, said beside the button of the group with this reason (SPEC-339). The MCP tool `retry_group` asks the same. */
 export const beforePress: Readonly<Record<string, string>> = {
@@ -122,12 +130,17 @@ export const readOperationsAnswer = (status: number | undefined, body: unknown):
 /** The answer to a press, in words, kept until the next press. A list that could not be read says so after what was started. */
 export const pressAnswer = (
   ok: boolean,
-  answer: { outcome?: string; units?: number | null; reason?: string; unread?: ReadonlyArray<{ readonly part: string }> },
+  answer: { outcome?: string; units?: number | null; refused?: number; reason?: string; unread?: ReadonlyArray<{ readonly part: string }> },
   say: (code: string) => string
 ): string => {
   if (!ok) return `Refused \u00b7 ${say(answer.reason ?? "unknown")}`
-  const sentences = unreadLines(answer.unread ?? []).join(" ")
-  const first = answer.outcome === "not_read" ? "Nothing was started."
-    : `${say(answer.outcome ?? "done")} \u00b7 ${answer.units ?? 0} unit(s)`
-  return sentences === "" ? first : `${first}${answer.outcome === "not_read" ? " " : " \u00b7 "}${sentences}`
+  if (answer.outcome === "stopped") return "Stopped. What was renewed stays renewed, and the other files stay offered."
+  const left = answer.refused ?? 0
+  const sentences = [
+    ...(left === 0 ? [] : [`${left} file(s) were not started: a model or its key is not there or cannot be used now (Models says which), or one press takes no more.`]),
+    ...unreadLines(answer.unread ?? [])
+  ].join(" ")
+  const nothing = answer.outcome === "not_read" || answer.outcome === "nothing_to_retry" && left > 0
+  const first = nothing ? "Nothing was started." : `${say(answer.outcome ?? "done")} \u00b7 ${answer.units ?? 0} unit(s)`
+  return sentences === "" ? first : `${first}${nothing ? " " : " \u00b7 "}${sentences}`
 }

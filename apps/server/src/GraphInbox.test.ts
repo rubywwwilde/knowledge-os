@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { agentBy, type ApplyInput, type AskPerson, GraphInboxFailed, GraphInboxRefused, make, pageBy, type GraphInboxDeps, type InboxLaunch, type InboxView } from "./GraphInbox.ts"
 import type { GraphStatus } from "./GraphRun.ts"
+import { updaterState } from "./testing.ts"
 
 vi.setConfig({ testTimeout: 30_000 })
 
@@ -172,6 +173,28 @@ describe("a decision", () => {
     expect(children).toHaveLength(0)
     // Reading goes on.
     expect((await Effect.runPromise(inbox.view("op-11")) as InboxView).running).toBeNull()
+  })
+
+  it("is update_in_progress while an update can still be undone, with no child started", async () => {
+    const update = updaterState()
+    try {
+      const { inbox, calls, children } = await open()
+      const page = Effect.suspend(() => inbox.decide("op-11", { entry: "P-0001", action: "accept" }, pageBy, "web"))
+      const agent = Effect.suspend(() => inbox.call("inbox_reject", { entry: "P-0001", basis: "no" }, { operationId: "op-12", channel: "mcp" }))
+      update.pause()
+      const refused = new GraphInboxRefused({ reason: "update_in_progress" })
+      expect(await Effect.runPromise(Effect.flip(page))).toEqual(refused)
+      expect(await Effect.runPromise(Effect.flip(agent))).toEqual(refused)
+      expect(children).toHaveLength(0)
+      expect(blocks("GRAPH_INBOX_REFUSED").map((record) => record.reason)).toEqual(["update_in_progress", "update_in_progress"])
+      // Reading goes on.
+      expect((await Effect.runPromise(inbox.view("op-13")) as InboxView).running).toBeNull()
+      update.resume()
+      expect(await Effect.runPromise(page)).toMatchObject({ ok: true, entry: "P-0001", status: "accepted" })
+      expect(calls().map((call) => call.name)).toContain("inbox_accept")
+    } finally {
+      update.remove()
+    }
   })
 
   it("is graph_busy when the module's store is locked by another command", async () => {

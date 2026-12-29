@@ -112,7 +112,7 @@ T-026's acceptance runs on a frozen copy of the module, so T-032's build proceed
 ### E. A full reprocess keeps the current note until the new conversion ends `done` (module)
 
 - Taking a full restart no longer clears the stored note. The item keeps its last good note in a new column (`previous_note`, with its epoch) until the new epoch's conversion ends `done`; the new note replaces it in the same transaction as that finish. A conversion that fails or is unsupported leaves it in place.
-- `GET /v1/notes/{ref}` keeps today's fields and meaning (`note` is `null` while the new epoch has none) and adds `previous_note: {"epoch": N, "note": {...}}` only while the current epoch has no note and an earlier one had. The host's decoder drops the field (Schema's default for excess keys) until delivery is designed (R-05).
+- `GET /v1/notes/{ref}` keeps today's fields and meaning (`note` is `null` while the new epoch has none) and adds `previous_note: {"epoch": N, "note": {...}}` only while the current epoch has no note and an earlier one had. It is also present beside a new text while the earlier note holds a description and the new text has none yet. The host's decoder drops the field (Schema's default for excess keys) until delivery is designed (R-05).
 - Describe-only restarts (`reopen_for_description`) keep their current behaviour.
 
 ### F. Logs and reasons reach the host

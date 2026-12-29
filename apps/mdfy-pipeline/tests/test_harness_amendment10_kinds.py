@@ -464,6 +464,25 @@ def test_each_published_note_is_read_by_both_reader_copies_and_recovers_the_stor
     assert not {"speech_timeline_version", "transcript_sha256", "timeline_sha256"} & set(header)
 
 
+def test_a_described_recording_is_described_again_from_the_transcript_its_conversion_left(
+        tmp_path, monkeypatch, harness_roles, stub_page_job):
+    """A start of the description alone keeps the described note (SPEC-011): what is described is the text under it, not that note."""
+    row, body, result, _ = publish("media", tmp_path, monkeypatch, harness_roles)
+    described = result.note
+    assert split_note(described["markdown"])[1] != body
+
+    def again(markdown):
+        note = door_steps._note(markdown)
+        monkeypatch.setitem(BUILDERS, "media", lambda *_: ({**row, "note": json.dumps(note), "note_sha256": note["sha256"]}, markdown))
+        return publish("media", tmp_path, monkeypatch, harness_roles)[2]
+
+    second = again(described["markdown"])
+    assert (second.outcome, second.reason, second.note) == ("done", "described", described)
+    # A text that is not the one the conversion left is not described.
+    third = again(described["markdown"].replace("The ferry leaves", "The ferry waits"))
+    assert (third.outcome, third.reason, third.note) == ("failed", "section_map_invalid", None)
+
+
 @pytest.mark.parametrize("kind", ALL_KINDS)
 def test_each_published_note_is_read_by_the_graphs_harness_reader(tmp_path, monkeypatch, harness_roles, stub_page_job, kind):
     note = graph_note_module()

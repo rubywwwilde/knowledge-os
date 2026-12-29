@@ -26,6 +26,7 @@ import { dispatch } from "./screen/CommandBus.ts"
 import { screenElement } from "./screen/element.ts"
 import { onKey } from "./screen/KeyEventBus.ts"
 import { refusalOf } from "./screen/tab.ts"
+import { typedMark } from "./screen/typed.ts"
 
 export interface InlineTextOptions {
   // The field's key in the tab's state (src/screen/keys.ts).
@@ -52,6 +53,10 @@ export const createInlineText = (options: InlineTextOptions) => {
   const refusal = () => refusalOf(options.key)
   const value = (): string => typed() ?? refusal()?.text ?? options.saved()
   const error = (): string | null => refusal()?.message ?? null
+  // Whether the field shows a text that a save would still have to take, a refused one too. Its element says so to the page
+  // that is about to be left (src/screen/typed.ts). Spaces count in a text's words, not in a name or a value (`Save`).
+  const draft = (): "" | undefined =>
+    "setText" in options.target ? (value() === options.saved() ? undefined : "") : typedMark(value(), options.saved())
 
   const save = (keep: boolean) =>
     new Save({ key: options.key, target: options.target, text: typed(), saved: options.saved(), keep })
@@ -76,8 +81,11 @@ export const createInlineText = (options: InlineTextOptions) => {
   const onKeyDown = (event: KeyboardEvent & { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => {
     const input = event.currentTarget
     const handled = onKey(event, options.multiline === true ? { Escape: cancel } : { Enter: () => save(true), Escape: cancel }, run)
-    // Escape also leaves the field, which shows the saved value again.
-    if (handled && event.key === "Escape" && input.isConnected) input.blur()
+    // Escape also leaves the field, which shows the saved value again, on a page that takes no more changes too.
+    if (handled && event.key === "Escape") {
+      setTyped(null)
+      if (input.isConnected) input.blur()
+    }
   }
 
   const onBlur = () => {
@@ -87,7 +95,7 @@ export const createInlineText = (options: InlineTextOptions) => {
     else options.leave(go, typed() ?? refusal()?.text ?? "")
   }
 
-  return { value, error, errorId, ref: element.ref, onInput, onKeyDown, onBlur }
+  return { value, error, errorId, draft, ref: element.ref, onInput, onKeyDown, onBlur }
 }
 
 // The field. `class` styles it for its place: a table cell, a page title. Its message is a
@@ -111,6 +119,7 @@ export function InlineText(props: {
       value={props.field.value()}
       aria-invalid={props.field.error() !== null}
       aria-describedby={props.field.error() !== null ? props.field.errorId : undefined}
+      data-typed={props.field.draft()}
       onInput={props.field.onInput}
       onKeyDown={props.field.onKeyDown}
       onBlur={props.field.onBlur}
@@ -135,6 +144,7 @@ export function InlineTextArea(props: {
       value={props.field.value()}
       aria-invalid={props.field.error() !== null}
       aria-describedby={props.field.error() !== null ? props.field.errorId : undefined}
+      data-typed={props.field.draft()}
       onInput={props.field.onInput}
       onKeyDown={props.field.onKeyDown}
       onBlur={props.field.onBlur}

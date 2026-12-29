@@ -3,6 +3,7 @@
 // the Lake, so the window that adds a folder (src/addFolder.tsx) has them only while the app
 // reaches the server. The folder a person adds is in the Lake, with its files.
 
+import { browserFetch } from "./replica.ts"
 import { api } from "./workspace.ts"
 
 // The folders inside one folder of the server's disk.
@@ -16,7 +17,7 @@ const unreachable = "The server can't be reached."
 
 // The server's answer, or an error with its reason in words for the person.
 const ask = async <A>(address: string, body?: unknown): Promise<A> => {
-  const response = await fetch(api(address), {
+  const response = await browserFetch(api(address), {
     ...(body === undefined ? {} : {
       method: "POST",
       headers: { "content-type": "application/json" },

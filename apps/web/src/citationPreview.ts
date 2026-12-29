@@ -1,3 +1,4 @@
+import { browserFetch } from "./replica.ts"
 import { Option, Schema } from "effect"
 import type { Citation } from "./citation.ts"
 import { Box } from "./search.ts"
@@ -45,7 +46,7 @@ export async function readPreview(c: Citation, signal: AbortSignal, choice?: num
   if (c.attemptId && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(c.attemptId)) {
     headers["x-citation-attempt"] = c.attemptId
   }
-  const response = await fetch(api("/notes/citation"), {
+  const response = await browserFetch(api("/notes/citation"), {
     method: "POST", headers, signal, cache: "no-store", redirect: "error",
     body: JSON.stringify({ reference: c.target.reference, choice })
   })

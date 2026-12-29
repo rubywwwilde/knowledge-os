@@ -44,7 +44,7 @@ import { randomUUID } from "node:crypto"
 import { constants, type BigIntStats } from "node:fs"
 import * as fs from "node:fs/promises"
 import { constants as system } from "node:os"
-import { bind, cleanup, failure, type Guard, hashFile, Intake, unchanged } from "./Intake.ts"
+import { bind, cleanup, failure, type Guard, hashFile, Intake, onDisk, room, unchanged } from "./Intake.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 import { makeReader } from "./BlobReader.ts"
 import * as DataDir from "./DataDir.ts"
@@ -108,7 +108,8 @@ export class BlobStore extends Context.Service<BlobStore, {
     directory: string,
     library: () => Promise<CloneLibrary> = () => import("@reflink/reflink"),
     publish: (copy: string, blob: string) => Promise<void> = fs.rename,
-    readDigest: (file: string) => Promise<string> = async (file) => (await hashFile(file)).hash
+    readDigest: (file: string, between?: () => Promise<void>) => Promise<string> =
+      async (file, between) => (await hashFile(file, between)).hash
   ) =>
     Layer.effect(
       BlobStore,
@@ -136,7 +137,23 @@ export class BlobStore extends Context.Service<BlobStore, {
         }
 
         const workspace = yield* CurrentWorkspace
-        const guard = yield* bind([root, incoming, ...(workspace.dataDir ? [workspace.dataDir] : [])], !!workspace.checkInput)
+        const direct = !!workspace.checkInput
+        const place = yield* bind([root, incoming], direct, true)
+        const data = workspace.dataDir ? yield* bind([workspace.dataDir], direct) : Effect.void
+        // When the store last changed, of the changes that are on the disk for certain (`put`). A store in this place that changed last
+        // before that is an older copy of it, with the same folders: what the library has recorded since is not in it.
+        let changed = 0n
+        // The entry that change made. The folder's time alone proves nothing: a disk that is pulled out can lose it, and a copy put back sets it.
+        let last: string | undefined
+        const older = (now: bigint) => now >= changed || last === undefined ? Effect.succeed(false)
+          : attempt(() => fs.lstat(last!)).pipe(Effect.as(false), Effect.catchIf((error) => error.code === "ENOENT", () => Effect.succeed(true)))
+        const changedNow = attempt(async () => (await fs.stat(root, { bigint: true })).mtimeNs)
+        const guard = place.pipe(
+          Effect.andThen(changedNow),
+          Effect.flatMap(older),
+          Effect.flatMap((is) => is ? failure("STORAGE_MISMATCH") : Effect.void),
+          Effect.andThen(data)
+        )
         const check = (op: Intake) => Effect.andThen(guard, op.additional)
 
         // Makes `copy` a clone of the file at `source`, or says why it didn't, in words for the
@@ -174,6 +191,7 @@ export class BlobStore extends Context.Service<BlobStore, {
           const whyNot = yield* cloned(source, copy)
           if (whyNot === undefined) return
           yield* check(op)
+          yield* room(incoming, (yield* attempt(() => fs.stat(source))).size)
           yield* attempt(() => fs.copyFile(source, copy, constants.COPYFILE_EXCL))
           if (said.has(whyNot) || workspace.checkInput) return
           said.add(whyNot)
@@ -227,7 +245,7 @@ export class BlobStore extends Context.Service<BlobStore, {
           op.stage = "before_copy"
           yield* check(op)
           op.stage = "source"
-          const original = yield* attempt(() => hashFile(source))
+          const original = yield* attempt(() => hashFile(source, op.between))
           const currentSource = yield* inspect(source)
           const now = Look.of(currentSource)
           if (!Look.same(listed, now) || !unchanged(original.before, currentSource)) return yield* new Changed({ now })
@@ -246,18 +264,19 @@ export class BlobStore extends Context.Service<BlobStore, {
           const after = yield* inspect(source)
           if (!unchanged(original.before, after)) return yield* new Changed({ now: Look.of(after) })
           if (!staged.isFile() || staged.size !== listed.size) return yield* failure("COPY_MISMATCH")
-          const copied = yield* attempt(() => readDigest(copy))
+          const copied = yield* attempt(() => readDigest(copy, op.between))
           if (copied !== hash || !unchanged(staged, yield* inspect(copy))) return yield* failure("COPY_MISMATCH")
           op.log()
 
           op.stage = "publication"
           let settled = false
+          let moved = 0n
           while (!settled) {
             yield* check(op)
             const before = yield* lookAt(blob)
             let existingDigest: string | void
             if (before?.size === listed.size) {
-              existingDigest = yield* attempt(() => readDigest(blob)).pipe(
+              existingDigest = yield* attempt(() => readDigest(blob, op.between)).pipe(
                 Effect.catchIf((error) => error.code === "ENOENT", () => Effect.void)
               )
               if (existingDigest === undefined) continue
@@ -269,15 +288,25 @@ export class BlobStore extends Context.Service<BlobStore, {
               const current = yield* lookAt(blob)
               if (current !== undefined && (before === undefined || !Look.same(before, current))) return false
               if (!unchanged(staged, yield* inspect(copy))) return yield* failure("COPY_MISMATCH")
-              if (current === undefined || existingDigest !== hash) yield* attempt(() => publish(copy, blob))
+              if (current === undefined || existingDigest !== hash) {
+                yield* attempt(() => publish(copy, blob))
+                moved = yield* changedNow
+                if (moved < changed) changed = moved, last = blob   // this Mac's clock was set back
+              }
               return true
             })))
           }
           op.stage = "final"
           yield* check(op)
-          const final = yield* attempt(() => hashFile(blob))
+          const final = yield* attempt(() => hashFile(blob, op.between))
           if (final.hash !== hash || final.before.size !== listed.size || !unchanged(final.before, yield* inspect(blob))) {
             return yield* failure("FINAL_MISMATCH")
+          }
+          // On the disk before anything says so: a disk that is pulled out loses what it had not written yet.
+          yield* attempt(() => onDisk(blob))
+          if (moved > 0n && moved >= changed) {
+            changed = moved
+            last = blob
           }
           yield* check(op)
           op.proof = final.before

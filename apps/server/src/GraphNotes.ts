@@ -6,7 +6,7 @@ import type { IndexStage } from "./Search.ts"
 // Only full runs say anything about a note; a backfill or a fill does not.
 const full = "COALESCE(mode,'single') IN ('single','staged')"
 const newest = "ORDER BY started_at DESC, rowid DESC LIMIT 1"
-const skips = new Set(["transcripts_not_allowed", "attempts_exhausted", "reader_not_supported", "source_content_mismatch", "not_enriched"])
+const skips = new Set(["transcripts_not_allowed", "attempts_exhausted", "reader_not_supported", "source_content_mismatch", "not_enriched", "not_watched"])
 
 /**
  * What the graph's store says of one content's note: read only, in one function that keeps no connection and takes no lock.

@@ -22,9 +22,9 @@ from kos_graph import widening as widening_mod
 from kos_graph import retype as retype_mod
 from kos_graph import fault, log
 from kos_graph.extraction import STAGED_EXTRACTOR_VERSION, extractor_version, batch as batch_mod, draft as draft_mod, model as model_mod, persist
-from kos_graph.extraction import conceptbar, egress as egress_mod, note as note_mod, prompt as prompt_mod, quotes, repeats as repeats_mod, secondlook, source as source_mod
+from kos_graph.extraction import conceptbar, egress as egress_mod, note as note_mod, prompt as prompt_mod, quotes, reference as reference_mod, repeats as repeats_mod, secondlook, source as source_mod
 from kos_graph.extraction.draft import C_NOTE, M_REC, OWNER_LABEL, StageContext, ikey
-from kos_graph.extraction.normalize import keys_of, latin_key, normalise, sentences, stems
+from kos_graph.extraction.normalize import beside, keys_of, latin_key, normalise, sentences, stems
 from kos_graph.extraction.stages import _Passes, stage_key
 from kos_graph.extraction import matching as matching_mod
 from kos_graph.extraction.index import ObjectIndex
@@ -261,10 +261,10 @@ def known_block(store, index, registry, item: BackfillItem, eligible_text: str, 
     touched = list(dict.fromkeys(touched))
     pools = [missing, touched]
     if any(pools):
-        hits = set(index.in_text(normalise(eligible_text)))
+        hits = set(index.in_text(normalise(beside(eligible_text))))
         forms = index.stem_forms()
         for sentence in sentences(eligible_text):
-            hits |= {o for o, _, _ in index.by_stems(stems(normalise(sentence)), forms)}
+            hits |= {o for o, _, _ in index.by_stems(stems(normalise(beside(sentence))), forms)}
         order = index.creation_order()
         everything = [k for k in index.all() if k.object_id not in skip]
         taken = set(first)
@@ -332,7 +332,7 @@ def selection_cuts(ctx, items: list, client, reader=None) -> int:
             continue
         content = ctx.index.content(item.content_id)
         meeting_id = content["meeting_object_id"] if content and read.records_meeting else None
-        total += known_block(ctx.store, ctx.index, ctx.registry, item, read.eligible.text, meeting_id,
+        total += known_block(ctx.store, ctx.index, ctx.registry, item, read.eligible.for_names, meeting_id,
                              shown_classes(ctx.registry, item))[2]
     return total
 
@@ -480,7 +480,7 @@ def run_backfill(ctx: fill_mod.Context, item: BackfillItem, mem: MemIndex, *, so
     else:
         sl_judged, sl_listed = judged, allowance is not None
     shown = shown_classes(registry, item)
-    lines, label_map, known_cut = known_block(store, index, registry, item, read.eligible.text, meeting_id, shown, allowance)
+    lines, label_map, known_cut = known_block(store, index, registry, item, read.eligible.for_names, meeting_id, shown, allowance)
     if allowance is not None and harness is None:
         allowance.log(run)                                  # the Harness route logs it once its label map has asked the allowance too
     if read.records_meeting and meeting_id:
@@ -561,7 +561,7 @@ def run_backfill(ctx: fill_mod.Context, item: BackfillItem, mem: MemIndex, *, so
             run=run, extractor_version=version, registry_version=view.version,
             registry_release=registry.release_count, prompt_digest=digest, prompt_digests=digests, content_id=item.content_id,
             note_content_id=item.note_content_id, epoch=item.epoch, eligible_sha256=read.eligible.sha256,
-            reference=item.draft["reference"], labels=label_map, recorded_meeting=item.draft["given"].get("recorded_meeting"),
+            reference=reference_mod.of_draft(item.draft).as_draft(), labels=label_map, recorded_meeting=item.draft["given"].get("recorded_meeting"),
             items=items, failures=failures, proposals=[], mode="backfill")
         draft["from_run"] = item.run
         return draft
@@ -602,7 +602,7 @@ def run_backfill(ctx: fill_mod.Context, item: BackfillItem, mem: MemIndex, *, so
     # amendment 28, revision 2: round 1 on a copy of the index finds the refused picks; round 2 decides again with the confirmed ones
     fork = mem.fork()
     out = fillpolicy.decide(kept, fork, labels=label_ids, shown=frozenset(label_ids.values()), model=True, owner=owner,
-                           text=read.eligible.text, content_id=item.content_id)
+                           text=read.eligible.for_names, content_id=item.content_id)
     sl_counts, sl_stat = {}, None
     if not out.refusals:
         mem.adopt(fork)                               # nothing was refused: round 1's decisions are the run's
@@ -625,7 +625,7 @@ def run_backfill(ctx: fill_mod.Context, item: BackfillItem, mem: MemIndex, *, so
             return done
         passes.calls.extend(looked.calls)
         out = fillpolicy.decide(kept, mem, labels=label_ids, shown=frozenset(label_ids.values()), model=True, owner=owner,
-                                confirmed=looked.confirmed, text=read.eligible.text, content_id=item.content_id)
+                                confirmed=looked.confirmed, text=read.eligible.for_names, content_id=item.content_id)
         sl_counts, sl_stat = secondlook.finish(looked, by_key, out.decisions, out.refusals, run=run)
         if sl_stat is not None:
             passes.stats[secondlook.STAGE] = sl_stat
@@ -676,7 +676,7 @@ def run_backfill(ctx: fill_mod.Context, item: BackfillItem, mem: MemIndex, *, so
               link=sum(1 for i in items if i["kind"] == "link"), value=0, date=sum(1 for i in items if i["kind"] == "date"),
               type_proposal=0, failures=len(passes.failures))
     facts = batch_mod.NoteFacts(fill_mod.full_file(store, item.run, item.content_id), item.content_id, item.epoch,
-                                item.note_content_id, fill_mod._references(item.draft), read.seeds, read.records_meeting,
+                                item.note_content_id, reference_mod.of_draft(item.draft), read.seeds, read.records_meeting,
                                 meeting_id, file_name=fill_mod.lake_file_name(client or fill_mod.ctx_client(ctx), item.content_id))
     built = batch_mod.build(facts, draft, index, view, complete=False, header=False)
     s = built.stats

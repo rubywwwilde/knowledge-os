@@ -7,10 +7,19 @@ import re
 from dataclasses import dataclass
 
 from kos_graph import log
-from kos_graph.errors import LakeProtocolError, LakeRefused
+from kos_graph.errors import LakeNoteUnavailable, LakeProtocolError, LakeRefused
 
 PAGE = 1_000_000
 BATCH = 200
+# The app's state of a file that is no longer in its folder, or whose folder is not watched any more. It is not processed: its note and the
+# facts entered from it stay as they are, and no run reads the note until the file is in a watched folder again.
+NOT_WATCHED = "not_watched"
+# The states in which the pipeline still has to take the file, so that `processing` shows no note of it whatever `read_note` holds.
+TO_COME = frozenset({"queued", "converting", "not_handed_over"})
+# The states in which the pipeline did not take the file as it stands now.
+NOT_TAKEN = frozenset({"not_read", "not_supported"})
+# The reasons that speak of the whole pipeline, not of one version: no other note can be verified either.
+PIPELINE_OUT = frozenset({"pipeline_unavailable", "pipeline_starting", "pipeline_down", "pipeline_stopping", "stopping"})
 
 
 @dataclass
@@ -39,12 +48,20 @@ def _identity(answer, cid):
         raise LakeProtocolError("content identity", tool="read_note")
     if not answer["found"]:
         if answer.get("reason") not in ("no_note", "file_trashed"):
-            raise LakeProtocolError("note unavailable", tool="read_note")
+            raise _unavailable(answer.get("reason"), "read_note")
         return None
-    if (type(answer.get("final")) is not bool or not isinstance(answer.get("state"), str)
-            or answer["state"] in ("", "unavailable")):
+    if type(answer.get("final")) is not bool or not isinstance(answer.get("state"), str) or not answer["state"]:
         raise LakeProtocolError("note state", tool="read_note")
+    if answer["state"] == "unavailable":
+        raise _unavailable(answer.get("why", "unexpected_state"), "read_note")
     return (*_note_key(answer.get("note")), answer["final"], answer["state"])
+
+
+def _unavailable(reason, tool):
+    """The error for a version the app cannot speak of now: its own, unless the reason is the whole pipeline's or none is given."""
+    if not isinstance(reason, str) or not reason or reason in PIPELINE_OUT:
+        return LakeProtocolError("version unavailable", tool=tool)
+    return LakeNoteUnavailable(reason, tool=tool)
 
 
 def _fresh(client, cid, stop):
@@ -130,28 +147,33 @@ def _file_name(view) -> str | None:
 
 
 def file_of(client, content_id: str):
-    """`(file ID, modifiedAt, name)` of the smallest file ID whose current version is the content, read with one `get_object`;
+    """`(file ID, modifiedAt, name)` of the content's holder (`_rank`) among the files whose current version it is, read with one `get_object`;
     `(None, None, None)` when no file holds it. The name names the content's object (SPEC-069 amendment 35)."""
     versions = client.processing(content_ids=[content_id]).get("versions", [])
-    ids = sorted(v["fileId"] for v in versions if v.get("contentId") == content_id)
-    if not ids:
+    held = [_rank(v) for v in versions if v.get("contentId") == content_id]
+    if not held:
         return None, None, None
-    view = client.get_object(ids[0])
-    return ids[0], _find_modified(view), _file_name(view)
+    file = min(held)[1]
+    view = client.get_object(file)
+    return file, _find_modified(view), _file_name(view)
+
+
+def _rank(row):
+    """The order of the files that hold one content: a file in a watched folder before one that is gone from it, then the smallest file ID."""
+    return row.get("state") == NOT_WATCHED, row["fileId"]
 
 
 def list_contents(client) -> list:
     """Every content of the Lake's files with the state of its version: `[{content_id, file_id, state, final}]`, one per
-    content (the smallest file ID), in file order."""
+    content (its holder, `_rank`), in file order."""
     files = [o["id"] for o in client.list_objects("system:file") if not o.get("trashed")]
-    seen, found = set(), []
+    held = {}
     for i in range(0, len(files), BATCH):
         for v in client.processing(file_ids=files[i:i + BATCH]).get("versions", []):
             cid = v.get("contentId")
-            if cid and cid not in seen:
-                seen.add(cid)
-                found.append({"content_id": cid, "file_id": v["fileId"], "state": v.get("state"), "final": bool(v.get("final"))})
-    return found
+            if cid and (cid not in held or _rank(v) < _rank(held[cid])):
+                held[cid] = v
+    return [{"content_id": cid, "file_id": v["fileId"], "state": v.get("state"), "final": bool(v.get("final"))} for cid, v in held.items()]
 
 
 def _open_files(client, stop):
@@ -195,13 +217,14 @@ def holders(client, ids, stop):
 
 
 def snapshot(client, files, stop):
-    """Keep the minimum initial holder across all processing batches and response orders."""
+    """Keep the first initial holder (`_rank`) across all processing batches and response orders: `{content ID: (gone, file ID)}`, where `gone`
+    says that no file of the content is in a watched folder."""
     chosen = {}
     for i in range(0, len(files), BATCH):
         for file, row in holders(client, files[i:i + BATCH], stop).items():
             cid = row["contentId"]
             log.event(7, "extract", "GRAPH_HOLDER_OBSERVED", file_id=log.holder(file), content_id=cid)
-            chosen[cid] = min(chosen.get(cid, file), file)
+            chosen[cid] = min(chosen.get(cid, _rank(row)), _rank(row))
     return chosen
 
 
@@ -225,18 +248,38 @@ def file_details(client, file, cid, stop):
     return _find_modified(view), _file_name(view)
 
 
-def current(client, fetched, file, stop):
+def standing(client, fetched, file, stop) -> str | None:
+    """Why the note that was read may not be entered now, or None when it may: the file still holds the content, and the note is still that note,
+    final and ready.
+
+    The app has two answers and takes them from two places. `processing` says where the file stands; `read_note` says what the pipeline holds of
+    the content, wherever the file is. So a file that left its folder, is handed over again or was not taken has a state of its own and shows no
+    note, beside a note that is still final and ready. That is no conflict: this one note is left. A row that says the pipeline holds the
+    file's note and shows none, and a state the app does not have, break the protocol."""
     row = holders(client, [file], stop).get(file)
     if row is None or row["contentId"] != fetched.content_id:
-        return False
-    expected = (fetched.note_content_id, fetched.epoch, True, "ready")
-    if row.get("state") == "unavailable":
-        raise LakeProtocolError("version unavailable", tool="processing")
-    if row.get("note") is None:
-        verified = _fresh(client, fetched.content_id, stop)
-        if verified == expected and (row.get("state", "ready") != "ready" or row.get("final", True) is not True):
-            raise LakeProtocolError("conflicting version state", tool="processing")
-        return verified == expected
-    if type(row.get("final")) is not bool or not row.get("state"):
+        return "version_changed"
+    note = row.get("note")
+    state, final = row.get("state", "ready" if note is None else None), row.get("final", True if note is None else None)
+    if type(final) is not bool or not state:
         raise LakeProtocolError("version state", tool="processing")
-    return (*_note_key(row["note"]), row["final"], row["state"]) == expected
+    if state == NOT_WATCHED:             # it was in its folder when it was chosen: the next run finds another holder or leaves it out
+        return "version_changed"
+    if state == "unavailable":
+        raise _unavailable(row.get("why"), "processing")
+    expected = (fetched.note_content_id, fetched.epoch, True, "ready")
+    if note is not None:
+        return None if (*_note_key(note), final, state) == expected else "version_changed"
+    try:
+        verified = _fresh(client, fetched.content_id, stop)
+    except LakeRefused as refused:
+        raise LakeNoteUnavailable("refused", tool="read_note") from refused
+    if verified != expected:
+        return "version_changed"
+    if (state, final) == ("ready", True):
+        return None
+    if state in TO_COME and not final:
+        return "not_final"
+    if state in NOT_TAKEN:
+        raise LakeNoteUnavailable(state, tool="processing")
+    raise LakeProtocolError("conflicting version state", tool="processing")

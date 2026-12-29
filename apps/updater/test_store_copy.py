@@ -3,6 +3,7 @@ The machine is a stand-in only where it must be (launchd, the port, the server);
 the SQLite checks are the real ones. Run with the updater's own Python: `python3 -B -m unittest test_store_copy`."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -17,6 +18,9 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -54,6 +58,7 @@ class TestHooks(sc.Hooks):
     def server_answers(self, wait=0, workspaces=None): return self.answers
     def serves(self, roots, wait=0): return True
     def contained(self, commit, within="HEAD"): return commit != "newer"
+    def known(self, commit): return commit == "newer"
     def release(self): return "r1"
 
 
@@ -123,6 +128,9 @@ class Install:
     def __init__(self, test: unittest.TestCase, name: str = "one", **store):
         self.base = Path(tempfile.mkdtemp(prefix="kwiz-store-test-"))
         test.addCleanup(shutil.rmtree, self.base, True)
+        (self.base / "home").mkdir()        # a run of the updater leaves files there for the person
+        test.addCleanup(os.environ.__setitem__, "HOME", os.environ["HOME"])
+        os.environ["HOME"] = str(self.base / "home")
         self.roots = make_store(self.base, name, **store)
         self.state, self.backups, self.clone = self.base / name / "state", self.base / name / "backups", self.base / name / "clone"
         for folder in (self.state, self.backups, self.clone):
@@ -210,6 +218,90 @@ class BackupTests(unittest.TestCase):
         self.assertEqual((code, third.platform.calls), (2, []))
         self.assertIn("insufficient_space", lines[0])
 
+    def test_a_no_right_before_the_closing_closes_nothing(self):
+        install = Install(self)
+        for cause in ("graph_running", "tab_open", "app_not_running"):
+            install.hooks.last_look = lambda: cause
+            code, lines = install.backup()
+            self.assertEqual((code, install.platform.calls, sc.list_copies(install.backups)), (2, [], []))
+            self.assertTrue(lines[-1].endswith(f"({cause})"), lines)
+            self.assertNotIn("did not expect", lines[-1])
+        self.assertFalse((install.state / "last-copy.json").exists())
+        install.hooks.last_look = lambda: install.platform.calls.append("asked")
+        self.assertEqual(install.backup()[0], 0)
+        self.assertEqual(install.platform.calls, ["asked", "bootout", "bootstrap"])
+
+    def test_what_another_mac_needs_is_in_the_record_and_no_key_is(self):
+        install, planted = Install(self), "invented-key-0f3a"
+        document = plistlib.loads(install.plist.read_bytes())
+        document["ProgramArguments"] = ["/bin/node", "main.ts", "--token", planted]
+        document["EnvironmentVariables"].update(OPENROUTER_API_KEY=planted, INVENTED="x" + planted, KOS_LOCAL_MODELS_ONLY="0", MEMORY_OS_WHISPER_GPU="1",
+                                                WHISPER_GPU="2", ALLOWED_HOST="mac.invalid")
+        install.plist.write_bytes(plistlib.dumps(document))
+        self.assertEqual(install.backup()[0], 0)
+        folder = install.copy_folder()
+        record = sc.read_copy(folder)
+        self.assertEqual(record["home"], str(Path.home()))
+        self.assertEqual(record["agent"], {
+            "label": "com.example.kwiz-test", "port": 8905,
+            "settings": {"ALLOWED_HOST": "mac.invalid", "KOS_LOCAL_MODELS_ONLY": "0", "MEMORY_OS_WHISPER_GPU": "1"},
+            "others": ["BLOB_DIR", "DATA_DIR", "GRAPH_DATA_DIR", "INVENTED", "OPENROUTER_API_KEY", "PORT", "WHISPER_GPU"]})
+        for path in folder.rglob("*"):
+            self.assertFalse(path.is_file() and planted.encode() in path.read_bytes(), path)
+        install.plist.write_bytes(b"<plist")                    # a LaunchAgent that cannot be read keeps no copy from being made
+        self.assertEqual(install.backup()[0], 0)
+        self.assertIsNone(sc.read_copy(install.copy_folder())["agent"])
+
+    def test_a_copy_of_the_earlier_form_is_listed_checked_and_restored(self):
+        install = Install(self)
+        self.assertEqual(install.backup()[0], 0)
+        folder = install.copy_folder()
+        raw = json.dumps({key: value for key, value in sc.read_copy(folder).items() if key not in ("home", "agent")}).encode()
+        (folder / sc.COPY_FILE).write_bytes(raw)
+        (folder / sc.DIGEST_FILE).write_text(sha(raw))
+        self.assertTrue(sc.list_copies(install.backups)[0]["complete"])
+        self.assertEqual(sc.verify_copy(folder, sc.read_copy(folder)), [])
+        code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, folder.name, None, None)
+        self.assertEqual(code, 0, lines)
+
+    def test_the_log_never_names_the_disk_of_the_copies(self):
+        """The person reads the folder in the Terminal; the log is sent to whoever helps him, and has a code."""
+        install = Install(self)
+        disk = install.base / "Архив дома"
+        disk.mkdir()
+        self.assertEqual(sc.setup_store(install.clone, install.state, install.plist, disk / "copies", install.emit)["made"], [str(disk / "copies")])
+        shutil.rmtree(disk / "copies")
+        code, lines = install.backup()
+        self.assertEqual((code, str(disk) in lines[0]), (2, True))
+        (disk / "copies").mkdir()
+        sc.write_atomic(disk / "copies" / sc.STORE_FILE, json.dumps(sc.store_file_content(install.ctx().install, "backup")).encode())
+        for number in (5, 28):              # an input or output error, and a full disk
+            with mock.patch.object(sc, "copy_one", side_effect=OSError(number, "invented", str(disk / "copies/x.partial/data/a"))):
+                self.assertEqual(install.backup()[0], 1)
+        with self.assertRaises(sc.Refusal):
+            sc.setup_store(install.clone, install.state, install.plist, disk / "away" / "deeper", install.emit)
+        shutil.rmtree(disk / "copies")
+        code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, None, None, None)
+        self.assertEqual((code, str(disk) in lines[-1]), (2, True))
+        said = [facts for _, block, facts in install.events if block in ("COPY_FAILED", "SETUP_REFUSED", "RESTORE_FAILED")]
+        self.assertEqual([facts["reason"] for facts in said], ["backup_folder_missing", "io_error", "insufficient_space", "backup_folder_missing", "copies_away"])
+        for facts in said:
+            self.assertNotIn(str(disk / "copies"), facts["detail"])
+            self.assertNotIn(str(disk / "away"), facts["detail"])
+            self.assertIn("(the copies)", facts["detail"])
+        self.assertEqual(sc.unnamed("x: /Volumes/Архив/a and /Volumes/Архив/copies/b", "/Volumes/Архив/copies"), "x: (the copies)/a and (the copies)/b")
+
+    def test_a_folder_that_goes_away_during_a_look_does_not_end_the_wait(self):
+        install, gone = Install(self), FileNotFoundError(2, "No such file or directory")
+        hooks = mock.Mock(waits=None, stopped_early=False, gave_up=lambda: False)
+        with mock.patch.object(sc.time, "sleep", lambda seconds: None):
+            for looks, end in (([gone, [("data/x", "x")], gone, []], None), ([gone, []], None)):
+                with self.subTest(looks=len(looks)), mock.patch.object(sc, "schema_differences", side_effect=looks):
+                    self.assertEqual(sc.wait_for_schemas(install.ctx().roots, {}, hooks), end)
+            with mock.patch.object(sc, "schema_differences", side_effect=gone) as asked, self.assertRaises(FileNotFoundError):
+                sc.wait_for_schemas(install.ctx().roots, {}, hooks)     # and a disk that is away is said, and soon
+            self.assertEqual(asked.call_count, 10)
+
     def test_a_program_that_holds_a_store_file_stops_the_copy_by_name(self):
         install = Install(self)
         holder = subprocess.Popen([sys.executable, "-c", "import sys,time; f=open(sys.argv[1],'rb'); time.sleep(60)",
@@ -243,6 +335,166 @@ class BackupTests(unittest.TestCase):
         proof = ops.Ops.open_files(None, [r for r in install.roots.values()])
         self.assertTrue(proof["ok"], proof)
         self.assertEqual(proof["others"], [])
+
+
+def git(folder, *words) -> str:
+    return subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com", *words],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def two_commits(folder) -> tuple:
+    git(folder, "init", "-q", "-b", "main")
+    git(folder, "commit", "-q", "--allow-empty", "-m", "one")
+    first = git(folder, "rev-parse", "HEAD")
+    git(folder, "commit", "-q", "--allow-empty", "-m", "two")
+    return first, git(folder, "rev-parse", "HEAD")
+
+
+def without_git(test, folder: Path) -> Path:
+    """A Mac without Apple's command line tools, until the test ends: its `git` opens a window that offers them and ends with 1. Gives the
+    file that says the window was opened."""
+    tools, window = Path(folder) / "clean-mac", Path(folder) / "window-opened"
+    tools.mkdir()
+    for name, text in (("git", f"touch '{window}'; echo 'xcode-select: note: No developer tools were found, requesting install.' >&2; exit 1"),
+                       ("xcode-select", "exit 2"), ("osascript", "exit 0")):
+        (tools / name).write_text("#!/bin/sh\n" + text + "\n")
+        (tools / name).chmod(0o755)
+    for patch in (mock.patch.dict(os.environ, {"PATH": f"{tools}:/bin:/usr/sbin:/sbin"}),
+                  mock.patch.object(sc, "APPLE_GIT", str(tools / "git"), create=True),
+                  mock.patch.object(sc, "XCODE_SELECT", str(tools / "xcode-select"), create=True),
+                  mock.patch.object(sc, "GIT_FOLDERS", (), create=True)):
+        patch.start()
+        test.addCleanup(patch.stop)
+    return window
+
+
+class GitHooks(TestHooks):
+    """The installed code is a real clone, asked with the real git or without one."""
+    contained, known, release = sc.Hooks.contained, sc.Hooks.known, sc.Hooks.release
+
+
+class WithoutGit(unittest.TestCase):
+    """A clean Mac: "git did not run" is not "the copy is newer"."""
+
+    def setUp(self):
+        self.install = Install(self)
+        self.first, self.head = two_commits(self.install.clone)
+        self.install.hooks = GitHooks(self.install.state, self.install.clone, None, None)
+
+    def restore(self, folder):
+        self.install.platform.calls.clear()
+        return sc.run_restore(self.install.ctx(), self.install.platform, self.install.hooks, self.install.emit, None, folder, None)
+
+    def copy_of(self, release) -> Path:
+        """The copy with another release in its record."""
+        folder = self.install.copy_folder()
+        raw = json.dumps({**sc.read_copy(folder), "release": release}).encode()
+        (folder / sc.COPY_FILE).write_bytes(raw)
+        (folder / sc.DIGEST_FILE).write_text(sha(raw))
+        return folder
+
+    def test_a_copy_names_its_release_and_comes_back_when_the_same_version_is_installed(self):
+        window = without_git(self, self.install.base)
+        self.assertEqual(self.install.backup()[0], 0)
+        self.assertEqual(sc.read_copy(self.install.copy_folder())["release"], self.head)
+        code, lines = self.restore(self.install.copy_folder())
+        self.assertEqual(code, 0, lines)
+        self.assertFalse(window.exists())
+
+    def test_a_copy_of_another_version_waits_for_git_and_is_not_called_newer(self):
+        self.assertEqual(self.install.backup()[0], 0)
+        folder = self.copy_of(self.first)
+        window = without_git(self, self.install.base)
+        code, lines = self.restore(folder)
+        said = "\n".join(lines)
+        self.assertEqual((code, self.install.platform.calls), (2, []), said)
+        self.assertIn("xcode-select --install", said)
+        self.assertIn("(git_missing)", said)
+        self.assertNotIn("newer version", said)
+        self.assertFalse(window.exists())
+
+    def test_with_git_an_older_copy_comes_back_and_a_broken_clone_is_named(self):
+        self.assertEqual(self.install.backup()[0], 0)
+        self.assertEqual(self.restore(self.copy_of(self.first))[0], 0)
+        folder = self.copy_of(self.first)
+        shutil.rmtree(self.install.clone / ".git" / "objects")
+        code, lines = self.restore(folder)
+        self.assertEqual((code, self.install.platform.calls), (2, []))
+        self.assertIn("git_failed", lines[-1])
+        self.assertIn(str(self.install.clone), lines[-1])
+
+    def test_a_version_the_clone_does_not_hold_is_not_called_newer(self):
+        install, unknown = self.install, "1" * 40
+        self.assertEqual(install.backup()[0], 0)
+        folder = self.copy_of(unknown)
+        by_id = lambda: sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, folder.name, None, None)    # noqa: E731
+        self.assertEqual(sc.run_new_store(install.ctx(), install.platform, install.hooks, install.emit)[0], 0)
+        pointer = install.ctx().pointer
+        sc.write_pointer(install.state, {**pointer, "previous": {**pointer["previous"], "release": unknown}})
+        back = lambda: sc.run_back(install.ctx(), install.platform, install.hooks, install.emit)    # noqa: E731
+        for command, known, newer in ((by_id, "The version of the app that made this copy is not known here", "copy_newer_than_app"),
+                                      (lambda: self.restore(folder), "The version of the app that made this copy is not known here", "copy_newer_than_app"),
+                                      (back, "The version of the app that last used the former data is not known here", "former_store_newer")):
+            code, lines = command()
+            self.assertEqual(code, 2)
+            for words in (known, "Put its package back first", unknown):
+                self.assertIn(words, lines[-1])
+            self.assertNotIn("newer", lines[-1])
+        updater_git = lambda commit: git(install.clone, "checkout", "-q", "--detach", commit)    # noqa: E731
+        folder = self.copy_of(self.head)
+        sc.write_pointer(install.state, {**pointer, "previous": {**pointer["previous"], "release": self.head}})
+        updater_git(self.first)                                          # a version that is there and came later is newer
+        self.assertIn("(copy_newer_than_app", by_id()[1][-1])
+        self.assertIn("(former_store_newer", back()[1][-1])
+
+    def test_a_release_the_clone_does_not_hold_keeps_no_way_out_of_a_store_shut(self):
+        # The app's folder was lost and downloaded again; its last update had come as a package whose commit is nowhere else.
+        (self.install.state / sc.RELEASE).write_text(json.dumps({"commit": "2" * 40}))
+        self.assertEqual(self.install.backup()[0], 0)
+        code, lines = sc.run_new_store(self.install.ctx(), self.install.platform, self.install.hooks, self.install.emit)
+        self.assertEqual(code, 0, lines)
+        code, lines = sc.run_back(self.install.ctx(), self.install.platform, self.install.hooks, self.install.emit)
+        self.assertEqual(code, 0, lines)
+        code, lines = self.restore(self.install.copy_folder())
+        self.assertEqual(code, 0, lines)
+        self.assertFalse(sc.contains_commit(self.install.clone, self.first, "2" * 40))
+
+    def test_a_git_that_does_not_run_gives_way_to_the_next_one_and_a_hanging_one_is_no_answer(self):
+        # Apple's with broken tools behind it ends with 1 for every question, though `xcode-select -p` is content.
+        tools, brew = self.install.base / "broken", self.install.base / "brew"
+        for folder, text in ((tools, "echo 'xcrun: error: invalid active developer path' >&2; exit 1"), (brew, f'exec {sc.git_program()} "$@"')):
+            folder.mkdir()
+            (folder / "git").write_text("#!/bin/sh\n" + text + "\n")
+            (folder / "git").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{tools}:/bin"}), mock.patch.object(sc, "GIT_FOLDERS", (str(brew),)):
+            self.assertEqual(sc.git_program(), str(brew / "git"))
+            self.assertTrue(sc.contains_commit(self.install.clone, self.first))
+            (brew / "git").unlink()
+            with self.assertRaises(sc.Refusal) as caught:
+                sc.contains_commit(self.install.clone, self.first)
+            self.assertEqual(caught.exception.reason, "git_missing")
+            (brew / "git").write_text('#!/bin/sh\n[ "$1" = --version ] || exec sleep 20\n')
+            (brew / "git").chmod(0o755)
+            began = time.monotonic()
+            with mock.patch.object(sc, "GIT_WAIT_S", 1, create=True), self.assertRaises(sc.Refusal) as caught:
+                sc.contains_commit(self.install.clone, self.first)
+            self.assertEqual(caught.exception.reason, "git_failed")
+            self.assertLess(time.monotonic() - began, 10)
+
+    def test_the_commit_is_read_from_packed_references_and_from_a_linked_worktree(self):
+        git(self.install.clone, "pack-refs", "--all")
+        linked = self.install.base / "linked"
+        git(self.install.clone, "worktree", "add", "-q", "-b", "other", str(linked), self.first)
+        without_git(self, self.install.base)
+        self.assertEqual((sc.installed_commit(self.install.clone), sc.installed_commit(linked), sc.installed_commit(self.install.base)),
+                         (self.head, self.first, None))
+
+    def test_the_launcher_names_the_release_that_runs_and_opens_no_window(self):
+        window = without_git(self, self.install.base)
+        (self.install.state / "launcher-config.json").write_text(json.dumps({"clone": str(self.install.clone)}))
+        (self.install.state / "release.json").write_text(json.dumps({"commit": self.first, "manifest_digest": "d"}))
+        self.assertEqual(launcher.read_release(self.install.state), {"commit": self.head})
+        self.assertFalse(window.exists())
 
 
 class RestoreTests(unittest.TestCase):
@@ -357,6 +609,19 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(sc.recover_restore(install.state, name, install.platform, install.emit), {"stage": expected, "left": None})
             self.assertEqual(install.ctx().pointer, former)
             self.assertFalse((install.state / "update-incomplete").exists())
+
+    def test_a_restore_that_did_not_close_a_failed_update_leaves_it_open_and_the_app_paused(self):
+        install = self.prepared()
+        marker, pause = install.state / "update-incomplete", install.state / "intake-paused"
+        for stage, open_again in (("switched", True), ("prepared", True), ("done", False)):
+            with self.subTest(stage):
+                sc._write_entry(install.state, "x", {"kind": "restore", "command": "restore", "stage": stage, "closes_update": "u1", "events": 2,
+                                                     "former": (install.state / "generation.json").read_text(), "pointer": install.ctx().pointer})
+                marker.write_text("restore-x")
+                pause.touch() if stage != "prepared" else pause.unlink(missing_ok=True)    # it is set just before the switch
+                sc.settle(install.state, "x", install.emit)
+                # While the update is open its copy can still be returned: nothing a server took in now would stay (UpdatePause.ts).
+                self.assertEqual((marker.exists() and marker.read_text(), pause.exists()), ("u1", True) if open_again else (False, False))
 
     def test_a_new_store_is_empty_beside_the_old_one_and_deletes_nothing(self):
         install = self.prepared()
@@ -606,6 +871,55 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(sc.check_store(install.ctx(), install.hooks, install.ctx().roots, record), (False, "history_behind"))
         self.assertEqual(sc.check_store(install.ctx(), install.hooks, install.ctx().roots, {"history_heads": {"-": 2}}), (True, None))
 
+    def later_schema(self):
+        """An install whose code names a later shape for the pipeline's database than its store and its copy have, and the app that writes it
+        two seconds after it has answered, when the test lets it."""
+        install = Install(self)
+        self.assertEqual(install.backup()[0], 0)
+        sc.named_schemas(None)["door.sqlite3"] = sc.shape_of(self.migrated(sqlite3.connect(":memory:"), "CREATE TABLE items (sha256 TEXT, source TEXT)"))
+        return install, sc.list_copies(install.backups)[0]["id"]
+
+    def migrated(self, db, *first):
+        for statement in (*first, "ALTER TABLE items ADD COLUMN reading INTEGER"):
+            db.execute(statement)
+        db.commit()
+        return db
+
+    def test_the_check_waits_for_the_app_to_bring_the_data_to_its_version(self):
+        install, copy_id = self.later_schema()
+        lines, begun = [], []
+
+        def migrate():
+            self.migrated(sqlite3.connect(Path(install.ctx().roots["data"]) / "mdfy-pipeline/door.sqlite3")).close()
+
+        def start():
+            begun.append(threading.Timer(2, migrate))
+            begun[-1].start()
+        install.platform.on_start = start
+        install.hooks.waits = sc.Waits(lines.append)
+        code, said = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, copy_id, None, None)
+        begun[-1].join()
+        self.assertEqual((code, install.ctx().pointer["generation"]), (0, 2), said)
+        self.assertEqual(len([line for line in lines if "waiting for the app to bring the data to its version" in line]), 1, lines)
+        code, said = sc.run_back(install.ctx(), install.platform, install.hooks, install.emit)          # the store from before has the earlier shape too
+        begun[-1].join()
+        self.assertEqual((code, install.ctx().roots["data"]), (0, install.roots["data"]), said)
+
+    def test_data_that_never_reaches_the_version_fail_the_check_and_the_former_store_comes_back(self):
+        install, copy_id = self.later_schema()
+        for stopped in (False, True):       # the time is over; the launcher has given up long before
+            install.platform.on_start = (lambda: (install.state / "status.json").write_text(json.dumps({"stopped": True}))) if stopped else None
+            install.events.clear()
+            began = time.monotonic()
+            with self.subTest(stopped=stopped), mock.patch.object(sc, "CHECK_WAIT_S", 600.0 if stopped else 2.0):
+                code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, copy_id, None, None)
+                failed = [facts for _, block, facts in install.events if block == "RESTORE_FAILED"][-1]
+                self.assertEqual((code, failed["reason"], failed["detail"]), (1, "restore_check_failed", "schema:data/mdfy-pipeline/door.sqlite3"))
+                self.assertEqual((install.ctx().pointer or {"generation": 1})["generation"], 1)
+                self.assertTrue(any("the app is on the former store again" in line for line in lines), lines)
+                self.assertGreater(time.monotonic() - began, 0 if stopped else 2)
+                self.assertLess(time.monotonic() - began, 60)
+
     def test_a_database_that_is_not_one_ends_the_copy_with_integrity_failed(self):
         install = Install(self)
         (Path(install.roots["data"]) / "upload-names.sqlite").write_bytes(b"this is not a database" * 100)
@@ -613,6 +927,277 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("integrity_failed", "\n".join(lines))
         self.assertEqual(sc.list_copies(install.backups), [])
+
+
+MODELS = """
+version = 1
+[providers.cloud]                         # the forms of docs/deployment.md
+base_url = "https://models.example.com/v1#part"
+key = { file = "%(file)s", var = "CLOUD_KEY" }
+[providers.proxy]
+key = { keychain = { service = "KWIZ models", account = "proxy, \\"second\\"" } }
+[providers.agent]
+key = { env = "AGENT_KEY" }
+[providers.nobody]
+key = { file = "%(unused)s", var = "UNUSED" }
+[providers.speech]
+weights = "%(weights)s"
+[jobs.read_pages]
+use = ["cloud:vendor/model"]
+[jobs.answer]
+use = [
+  "proxy:small",   # a comment between
+  "cloud:vendor/model",
+]
+[jobs.harness_generate]
+use = ["agent:big"]
+[jobs.recognize_speech]
+use = ["speech"]
+"""
+
+
+def security_stub(test, folder: Path, found: str) -> Path:
+    """`security` that finds only the item of the service `found`, and keeps what it was asked: never the user's own Keychain."""
+    program, asked = Path(folder) / "security", Path(folder) / "security-asked"
+    program.write_text(f"#!/bin/sh\necho \"$@\" >> '{asked}'\n[ \"$3\" = '{found}' ]\n")
+    program.chmod(0o755)
+    patch = mock.patch.object(sc, "SECURITY", str(program), create=True)
+    patch.start()
+    test.addCleanup(patch.stop)
+    return asked
+
+
+class ModelKeys(unittest.TestCase):
+    """A copy names where every key is, and a restore says which of them this Mac does not have. A value is never shown."""
+
+    def setUp(self):
+        self.install = Install(self)
+        self.data, self.base = Path(self.install.roots["data"]), self.install.base
+        self.second = self.data / "workspaces" / "w2"
+        shutil.copytree(self.data / "mdfy-pipeline", self.second / "mdfy-pipeline")
+        shutil.copy(self.data / "sync.sqlite", self.second / "sync.sqlite")
+        shutil.copytree(self.install.roots["blob"], self.second / "blobs", ignore=lambda *_: [sc.STORE_FILE])
+        (self.data / "workspaces.json").write_text(json.dumps({"workspaces": [{"id": "w2", "name": "Second"}]}))
+        self.key, self.own = self.base / "keys.env", self.base / "own keys.env"
+        self.names = {"file": self.key, "unused": self.base / "unused.env", "weights": self.base / "speech.bin"}
+        (self.data / "models.toml").write_text(MODELS % self.names)
+        (self.second / "models.toml").write_text(f"[providers.own.key]\nfile = '{self.own}'\nvar = \"OWN\"\n[jobs.embed]\nuse = [\"own:e\"]\n")
+        self.asked = security_stub(self, self.base, "none")
+
+    def test_a_copy_names_the_keys_of_every_workspace_in_every_documented_form(self):
+        self.assertEqual(self.install.backup()[0], 0)
+        kept = [item for item in sc.read_copy(self.install.copy_folder())["kept_apart"] if "workspace" in item]
+        self.assertEqual(kept, [
+            {"kind": "key_file", "workspace": "-", "provider": "cloud", "path": str(self.key), "name": "CLOUD_KEY", "jobs": ["answer", "read_pages"]},
+            {"kind": "keychain_item", "workspace": "-", "provider": "proxy", "jobs": ["answer"]},
+            {"kind": "environment", "workspace": "-", "provider": "agent", "name": "AGENT_KEY", "jobs": ["harness_generate"]},
+            {"kind": "key_file", "workspace": "-", "provider": "nobody", "path": str(self.base / "unused.env"), "name": "UNUSED", "jobs": []},
+            {"kind": "weights_file", "workspace": "-", "provider": "speech", "path": str(self.base / "speech.bin"), "jobs": ["recognize_speech"]},
+            {"kind": "key_file", "workspace": "w2", "provider": "own", "path": str(self.own), "name": "OWN", "jobs": ["embed"]}])
+
+    def test_a_key_typed_where_a_name_belongs_is_neither_stored_nor_said(self):
+        # Each value is an invented key at the place of a name, in the forms such keys have: with hyphens, or of letters, digits and underscores.
+        for key in ("sk-invented-0a1B2c3D4e5F", "gsk_invented0a1B2c3D4e5F"):
+            for number, provider in enumerate((f'key = {{ env = "{key}" }}', f'key = {{ file = "{self.key}", var = "{key}" }}', f'key = {{ file = "{key}", var = "ONE" }}',
+                                               f'key = {{ keychain = {{ service = "{key}", account = "one" }} }}', f'key = {{ keychain = {{ service = "one", account = "{key}" }} }}',
+                                               f'key = "{key}"', f'weights = "{key}"', None)):
+                name = "one" if provider else f'"{key}"'
+                with self.subTest(key=key, provider=provider):
+                    (self.data / "models.toml").write_text(f'[providers.{name}]\n{provider or "key = 7"}\n[jobs.embed]\nuse = ["{name.strip(chr(34))}:m"]\n[jobs."{key}"]\nuse = ["one:m"]\n')
+                    self.assertNotIn(key, json.dumps(sc.kept_apart(self.install.roots, None)))
+                    said = "\n".join(sc.absent_lines(self.data, {}))
+                    self.assertNotIn(key, said)
+                    self.assertEqual(len([line for line in said.splitlines() if "main workspace" in line and "embed" in line and "models.toml" in line]), 1, said)
+                    if number in (2, 5, 7) or number < 2 and "-" in key:
+                        self.assertIn("the key reference of " + ("the provider one" if provider else "a provider whose name is not valid either") + " is not valid", said)
+
+    def test_a_backup_says_where_a_key_may_stand_in_plain_text_and_never_repeats_it(self):
+        key = "sk-invented-0a1B2c3D4e5F"
+        self.assertNotIn("plain text", "\n".join(self.install.backup()[1]))
+        for path, provider in ((self.data / "models.toml", "cloud"), (self.second / "models.toml", "own")):
+            path.write_text(f'[providers.{provider}]\nkey = "{key}"\n[providers.good]\nkey = {{ env = "ONE" }}\n[jobs.embed]\nuse = ["{provider}:m"]\n')
+        code, lines = self.install.backup()
+        said, copy = [line for line in lines if "plain text" in line], self.install.copy_folder()
+        self.assertEqual((code, len(said)), (0, 2), lines)
+        for line, path, provider in zip(said, (self.data / "models.toml", self.second / "models.toml"), ("cloud", "own")):
+            for words in (f"the key reference of the provider {provider} in {path} is not valid", f"the copy {copy.name}", "make a new copy"):
+                self.assertIn(words, line)
+        self.assertNotIn(key, "\n".join(lines))
+        self.assertEqual((copy / "data" / "models.toml").read_bytes(), (self.data / "models.toml").read_bytes())      # copied as it is
+        self.assertEqual(sc.last_copy_keys(self.install.state), said)                                                # Update says it too
+
+    def restored(self) -> str:
+        self.assertEqual(self.install.backup()[0], 0)
+        code, lines = sc.run_restore(self.install.ctx(), self.install.platform, self.install.hooks, self.install.emit, sc.list_copies(self.install.backups)[-1]["id"], None, None)
+        self.assertEqual(code, 0, lines)
+        said = "\n".join(lines)
+        return said[said.index("restored into generation"):]
+
+    def test_after_a_restore_each_missing_key_is_named_with_its_place_and_its_jobs(self):
+        self.key.write_text("OTHER=secret-value\n")
+        self.key.chmod(0o600)
+        said = self.restored().splitlines()
+        self.assertNotIn("secret-value", "\n".join(said))
+        line = lambda *words: [text for text in said if all(word in text for word in words)]   # noqa: E731
+        self.assertEqual(len(line("main workspace", str(self.key), "CLOUD_KEY", "answer, read_pages")), 1, said)
+        self.assertEqual(len(line("main workspace", "Keychain", "the provider proxy", "answer", "/models.toml")), 1, said)
+        self.assertEqual(len(line("main workspace", "AGENT_KEY", "harness_generate")), 1, said)
+        self.assertEqual(len(line("Second", str(self.own), "embed")), 1, said)
+        self.assertEqual(len(line("main workspace", str(self.base / "speech.bin"))), 1, said)
+        self.assertEqual(line("unused.env"), [])         # no job waits for it
+        self.assertNotIn("-w", self.asked.read_text().split())     # the Keychain is never asked for a value
+
+    def test_after_a_restore_with_every_key_in_its_place_nothing_is_said(self):
+        for path, name in ((self.key, "CLOUD_KEY"), (self.own, "OWN")):
+            path.write_text(f"{name}=secret-value\n")
+            path.chmod(0o600)
+        self.names["weights"].write_bytes(b"w")
+        document = plistlib.loads(self.install.plist.read_bytes())
+        document["EnvironmentVariables"]["AGENT_KEY"] = "secret-value"
+        self.install.plist.write_bytes(plistlib.dumps(document))
+        security_stub(self, self.base, "KWIZ models")
+        self.assertNotIn("models.toml", self.restored())
+        self.own.chmod(0o644)
+        said = self.restored()
+        self.assertIn(str(self.own), said)
+        self.assertIn("600", said)
+        self.own.chmod(0o600)
+        self.own.write_text("OWN=\nOWN=late\n")        # the pipeline takes the first line of the name
+        said = self.restored()
+        self.assertIn(f"{self.own} has no line OWN=...", said)
+        self.assertIn("the jobs then go on by themselves", said)
+
+    def test_a_path_inside_the_old_folders_is_named_for_every_workspace(self):
+        inside = self.second / "own.env"
+        (self.second / "models.toml").write_text(f"[providers.own]\nkey = {{ file = \"{inside}\", var = \"OWN\" }}\n")
+        self.assertIn(f"a path inside the old folders in {self.install_new('w2')}: {inside}", self.restored())
+
+    def install_new(self, workspace) -> str:
+        generation = self.install.ctx().next_generation()
+        return str(Path(sc.new_roots_for(self.install.roots, generation, None)[1]["data"]) / "workspaces" / workspace / "models.toml")
+
+    def test_the_reader_for_an_older_python_reads_what_the_newer_one_reads(self):
+        example = (Path(sc.__file__).resolve().parents[2] / "docs" / "models.example.toml").read_text()
+        for text in (example, MODELS % self.names, "a.b = 'c'\n[[x]]\ny = [1, [true, -0.5], {z = \"\\u0416\\n\"}]\n[[x]]\n[x.\"q r\"]\nk = 1_000\n"):
+            own = sc.read_plain_toml(text)
+            try:
+                import tomllib
+            except ImportError:
+                continue
+            self.assertEqual(own, tomllib.loads(text))
+        self.assertEqual(sc.read_plain_toml(example)["providers"]["openrouter"]["key"]["var"], "OPENROUTER_API_KEY")
+        for broken in ("a = ", "a = \"b", "[a", "a = 1 2", "a = [1", "a = {b = 1", "a = 1\na = 2"):
+            with self.assertRaises(ValueError):
+                sc.read_plain_toml(broken)
+
+
+class DamagedCopies(unittest.TestCase):
+    def test_a_copy_with_a_damaged_record_is_listed_as_damaged_and_never_restored(self):
+        install = Install(self)
+        self.assertEqual(install.backup()[0], 0)
+        folder = install.copy_folder()
+        (folder / sc.COPY_FILE).write_text((folder / sc.COPY_FILE).read_text().replace('"complete": true', '"complete": false'))
+        (install.backups / "Films").mkdir()                                         # a person's folder is not a copy
+        gone = install.backups / "20200101T000000-aaaaaa"; gone.mkdir()              # a copy whose record is gone
+        code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, None, None, None)
+        self.assertEqual((code, len(lines)), (0, 2), lines)
+        self.assertTrue(all("DAMAGED" in line for line in lines), lines)
+        self.assertIn(folder.name, lines[1])
+        calls = list(install.platform.calls)
+        for name, reason in ((folder.name, "(copy_damaged)"), (gone.name, "(copy_unreadable: copy.json)")):
+            code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, name, None, None)
+            self.assertEqual((code, install.platform.calls), (2, calls))
+            self.assertIn(reason, lines[-1])
+
+    def test_a_folder_of_copies_that_is_away_is_not_an_empty_one(self):
+        install = Install(self)
+        self.assertEqual(install.backup()[0], 0)
+        folder = install.copy_folder()
+        marker = (install.backups / sc.STORE_FILE).read_bytes()
+
+        def refused():
+            calls = list(install.platform.calls)
+            for name in (None, folder.name):
+                code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, name, None, None)
+                self.assertEqual((code, install.platform.calls), (2, calls), lines)
+                self.assertIn(f"The folder for the copies, {install.backups}, is not there", lines[-1])
+        (install.backups / sc.STORE_FILE).write_bytes(marker.replace(install.ctx().install.encode(), b"another"))        # another disk of the same name
+        refused()
+        away = install.backups.rename(install.base / "away")
+        refused()
+        code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, None, away / folder.name, None)
+        self.assertEqual(code, 0, lines)
+
+    def test_copies_whose_folder_has_lost_its_store_file_are_still_there(self):
+        for spoil in (Path.unlink, lambda mark: mark.write_text("{")):
+            install = Install(self)
+            ask = lambda name: sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, name, None, None)     # noqa: E731
+            self.assertEqual(install.backup()[0], 0)
+            name = install.copy_folder().name
+            spoil(install.backups / sc.STORE_FILE)
+            code, lines = ask(None)
+            self.assertEqual((code, len(lines), lines[0].split()[0]), (0, 1, name), lines)
+            code, lines = ask(name)
+            self.assertEqual(code, 0, lines)
+        install = Install(self)
+        (install.backups / sc.STORE_FILE).unlink()                               # an empty folder where the disk should be
+        said = ask(None)[1][-1]
+        self.assertIn(f"{install.backups}, is not there", said)
+        self.assertNotIn("setup", said)             # another folder for the copies would only hide the ones there are
+        self.assertIn("`store restore --from`", said)
+
+    def closed(self, folder: Path) -> Path:
+        """A folder that this user may not enter, as a disk's own `.Spotlight-V100`. Before Python 3.14 `Path.exists` raises inside one."""
+        folder.mkdir(exist_ok=True)
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o700)
+        return folder
+
+    def test_a_folder_of_the_disk_that_nobody_may_enter_is_passed_over(self):
+        install = Install(self)
+        self.assertEqual(install.backup()[0], 0)
+        self.closed(install.backups / ".Spotlight-V100")
+        code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, None, None, None)
+        self.assertEqual((code, len(lines)), (0, 1), lines)
+        code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, lines[0].split()[0], None, None)
+        self.assertEqual(code, 0, lines)
+
+    def test_a_former_store_or_a_new_place_that_nobody_may_enter_breaks_no_command(self):
+        install = Install(self)
+        shut = self.closed(install.base / "shut")
+        away = {"data": str(shut / "data"), "blob": str(shut / "data/blobs"), "graph": str(shut / "data/graph")}
+        (install.state / "restores").mkdir()
+        (install.state / "restores" / "r1.json").write_text(json.dumps({"stage": "dropped", "command": "restore", "changes": None, "pointer": {"roots": away}}))
+        self.assertEqual(sc.notices(install.state), [])
+        self.assertEqual(sc.backup_folder_problem(shut / "copies", install.roots, install.state, install.clone), "backup_folder_missing")
+        self.assertEqual(sc.backup_folder_problem(shut, install.roots, install.state, install.clone), "backup_folder_missing")
+        self.assertEqual(install.backup()[0], 0)
+        code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, install.copy_folder().name, None, shut / "there")
+        self.assertEqual(code, 2)
+        self.assertIn(f"{shut}/there is not there.", lines[-1])
+        sc.write_atomic(install.state / sc.STORES, json.dumps({"format": 1, "stores": [{"generation": 1, "roots": away}, {"generation": 2, "roots": install.roots}]}).encode())
+        code, lines = sc.run_new_store(install.ctx(), install.platform, install.hooks, install.emit)
+        self.assertEqual(code, 0, lines)
+
+    def test_a_copy_that_cannot_be_read_now_is_not_called_damaged(self):
+        install = Install(self)
+        self.assertEqual(install.backup()[0], 0)
+        folder = install.copy_folder()
+        listed = lambda *which: sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, *(which or (None,)), None, None)[1][-1]     # noqa: E731
+        folder.chmod(0)
+        try:
+            for said in (listed(), listed(folder.name)):
+                self.assertIn("Permission denied", said)
+                self.assertNotIn("damaged", said.lower())
+        finally:
+            folder.chmod(0o700)
+        self.assertIn("originals missing 0", listed())
+        raw = json.dumps({**sc.read_copy(folder), "format": 2}).encode()       # written whole, by a version that is not here yet
+        (folder / sc.COPY_FILE).write_bytes(raw)
+        (folder / sc.DIGEST_FILE).write_text(sha(raw))
+        for said in (listed(), listed(folder.name)):
+            self.assertIn("another version of the app", said)
+            self.assertNotIn("damaged", said.lower())
 
 
 class SetupTests(unittest.TestCase):
@@ -651,6 +1236,70 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(refusal.reason, "store_from_earlier_build")
         self.assertTrue(refusal.detail.startswith("data/sync.sqlite"))
         self.assertFalse((Path(base / "x" / "data") / sc.STORE_FILE).exists())
+
+    def fresh(self, prepare=lambda base, roots: None, backups="b") -> tuple:
+        base = Path(tempfile.mkdtemp(prefix="kwiz-setup-test-")); self.addCleanup(shutil.rmtree, base, True)
+        roots = make_store(base, "x")
+        plist = base / "a.plist"
+        plist.write_bytes(plistlib.dumps({"Label": "com.example.t", "EnvironmentVariables": {"DATA_DIR": roots["data"], "BLOB_DIR": roots["blob"], "GRAPH_DATA_DIR": roots["graph"]}}))
+        named = shapes(roots)
+        prepare(base, roots)
+        with mock.patch.object(sc, "named_schemas", lambda clone: named):
+            try:
+                return base, roots, sc.setup_store(base / "c", base / "s", plist, base / backups, lambda *a, **k: None), None
+            except sc.Refusal as refusal:
+                return base, roots, None, refusal
+
+    def test_a_graph_that_has_not_run_yet_gets_its_folder_and_a_lost_folder_is_named(self):
+        base, roots, done, refusal = self.fresh(lambda base, roots: shutil.rmtree(roots["graph"]) or (base / "b").mkdir())
+        self.assertIsNone(refusal)
+        self.assertTrue((Path(roots["graph"]) / sc.STORE_FILE).is_file())
+        base, roots, done, refusal = self.fresh(lambda base, roots: shutil.rmtree(roots["blob"]) or (base / "b").mkdir())
+        self.assertEqual((refusal.reason, refusal.detail), ("store_missing", roots["blob"]))      # the server makes it at every start
+        self.assertFalse((base / "s").exists())
+        base, roots, done, refusal = self.fresh(lambda base, roots: shutil.rmtree(roots["data"]) or (base / "b").mkdir())
+        self.assertIn(roots["data"], sc.sentence(refusal.reason, refusal.detail))
+
+    def test_a_setup_cut_at_any_file_it_writes_ends_well_when_it_is_run_again(self):
+        # A graph that has not run yet has no folder. The cut comes before each file in turn, and the last run is not cut.
+        for number in range(12):
+            written, real = [], sc.write_atomic
+
+            def write(path, *rest, **options):
+                if len(written) == number:
+                    raise KeyboardInterrupt
+                written.append(path)
+                return real(path, *rest, **options)
+            base = Path(tempfile.mkdtemp(prefix="kwiz-setup-test-")); self.addCleanup(shutil.rmtree, base, True)
+            roots = make_store(base, "x")
+            named = shapes(roots)
+            shutil.rmtree(roots["graph"])
+            plist = base / "a.plist"
+            plist.write_bytes(plistlib.dumps({"Label": "com.example.t", "EnvironmentVariables": {"DATA_DIR": roots["data"]}}))
+            again = lambda: sc.setup_store(base / "c", base / "s", plist, base / "b", lambda *a, **k: None)      # noqa: E731
+            with mock.patch.object(sc, "named_schemas", lambda clone: named):
+                try:
+                    with mock.patch.object(sc, "write_atomic", write):
+                        again()
+                    break
+                except KeyboardInterrupt:
+                    pass
+                self.assertEqual(again()["roots"]["graph"], roots["graph"], number)
+            self.assertTrue((Path(roots["graph"]) / sc.STORE_FILE).is_file() and (base / "s/setup.json").is_file(), number)
+        self.assertGreater(number, 5)
+
+    def test_setup_makes_the_backup_folder_and_never_the_place_of_a_disk_that_is_away(self):
+        base, roots, done, refusal = self.fresh()
+        self.assertIsNone(refusal)
+        self.assertEqual((json.loads((base / "b" / sc.STORE_FILE).read_text())["install"], done["made"]), (done["install"], [str(base / "b")]))
+        base, roots, done, refusal = self.fresh(backups="disk/copies")
+        self.assertEqual((refusal.reason, (base / "disk").exists(), (base / "s").exists()), ("backup_folder_missing", False, False))
+        base, roots, done, refusal = self.fresh(backups="x/data/copies")
+        self.assertEqual((refusal.reason, (base / "x" / "data" / "copies").exists()), ("backup_folder_unsuitable", False))
+
+    def test_the_products_own_files_are_known(self):
+        found = {"data": {"files": ["enrich-again-mcp.sqlite3", "operations/diagnostics.jsonl", "mine.txt"]}, "graph": {"files": ["graph.lock"]}}
+        self.assertEqual(sc.unknown_files(found), ["data/mine.txt"])
 
     def test_a_backup_folder_inside_a_root_is_unsuitable(self):
         base = Path(tempfile.mkdtemp(prefix="kwiz-setup-test-")); self.addCleanup(shutil.rmtree, base, True)
@@ -699,6 +1348,20 @@ class Names(unittest.TestCase):
         self.assertEqual(sc.remap(kept + "/data/blobs/x", {"data": typed + "/data"}, {"data": "/new"}), "/new/blobs/x")
 
 
+class UpdateNotice(unittest.TestCase):
+    def test_writes_after_reopening_go_to_the_active_store(self):
+        install = Install(self)
+        pointer = install.ctx().pointer
+        previous = make_store(install.base, "previous")
+        pointer["left"] = {"why": "failed_update", "at": "2026-01-02T03:04:05Z", "roots": previous}
+        sc.write_pointer(install.state, pointer)
+        notice = " ".join(sc.notices(install.state))
+        self.assertIn("2026-01-02", notice)
+        self.assertIn("saved after reopening goes into the active store", notice)
+        self.assertIn(previous["data"], notice)
+        self.assertNotIn("only in", notice)
+
+
 class TypesFile(unittest.TestCase):
     """`MEMORY_OS_MENTION_TYPES_FILE` goes with the store it lies in (SPEC-329, B3)."""
 
@@ -738,6 +1401,14 @@ class TypesFile(unittest.TestCase):
 
     def test_after_new_store_the_file_is_the_one_the_graph_set_up_will_write(self):
         install, types = self.with_types()
+
+        def first_start():
+            # A real server initializes the empty store during the switch, before the launch tested below.
+            path = Path(install.ctx().roots["data"]) / "sync.sqlite"
+            with closing(sqlite3.connect(path)) as history:
+                history.execute("CREATE TABLE events (seq_num INTEGER PRIMARY KEY, name TEXT, args TEXT)")
+
+        install.platform.on_start = first_start
         code, lines = sc.run_new_store(install.ctx(), install.platform, install.hooks, install.emit)
         self.assertEqual(code, 0, lines)
         self.assertEqual(self.served_with(install, types)["MEMORY_OS_MENTION_TYPES_FILE"], install.ctx().roots["graph"] + "/mention-types.json")
@@ -772,6 +1443,67 @@ class TypesFile(unittest.TestCase):
             named = json.loads((new / "workspaces.json").read_text())["workspaces"][0]["settings"]["MEMORY_OS_MENTION_TYPES_FILE"]
             self.assertEqual(named, str(new / "workspaces" / "w2" / "graph" / "mention-types.json"))
             self.assertEqual(Path(named).read_text(), '{"types": ["second"]}')
+
+
+class StoreCodeBesideTheLauncher(unittest.TestCase):
+    """An update that was cut, or the updater of an earlier version that ends one, can leave another version's `store_copy.py` there."""
+
+    def setUp(self):
+        self.install = Install(self)
+        self.head = two_commits(self.install.clone)[1]
+        here, state = Path(launcher.__file__).parent, self.install.state
+        self.current = (here / "store_copy.py").read_text()
+        shutil.copyfile(here / "launcher.py", state / "launcher.py")
+        (state / "store_copy.py").write_text(self.current + "\n\ndel installed_commit, missing_active_histories\n")       # the published one has neither
+        (state / "launcher-config.json").write_text(json.dumps({"clone": str(self.install.clone), "plist": None}))
+        self.shown = self.install.base / "shown.json"
+
+    def in_the_clone(self, text: str) -> None:
+        folder = self.install.clone / "apps" / "updater"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "store_copy.py").write_text(text)
+
+    def start(self) -> tuple:
+        env = {**os.environ, "PATH": stub_osascript(self.install.base) + ":" + os.environ["PATH"]}
+        done = subprocess.run([sys.executable, "-B", str(self.install.state / "launcher.py"), "--state", str(self.install.state), "--port", "8908", "--",
+                               sys.executable, "-c", f"import json, os; json.dump(dict(os.environ), open({str(self.shown)!r}, 'w'))"],
+                              env=env, capture_output=True, text=True, timeout=60)
+        shown = json.loads(self.shown.read_text()) if self.shown.exists() else None
+        self.shown.unlink(missing_ok=True)
+        return done.returncode, shown, done.stderr
+
+    def test_the_server_starts_with_the_code_of_the_clone(self):
+        self.in_the_clone(self.current)
+        code, shown, said = self.start()
+        self.assertEqual(code, 0, said)
+        self.assertEqual((shown["DATA_DIR"], shown["KWIZ_RELEASE_COMMIT"]), (self.install.roots["data"], self.head))
+        (Path(self.install.roots["data"]) / "sync.sqlite").unlink()             # and a lost history is still not covered by an empty one
+        self.assertEqual(self.start()[:2], (0, None))
+        self.assertEqual(json.loads((self.install.state / "status.json").read_text())["reason"], "history_missing")
+
+    def test_the_server_starts_also_where_no_file_is_of_this_version(self):
+        for beside, clone in ((None, None), (None, "del nothing_here\n"), ("cut in the mid", None)):
+            if beside:
+                (self.install.state / "store_copy.py").write_text(beside)
+            if clone:
+                self.in_the_clone(clone)
+            code, shown, said = self.start()
+            self.assertEqual((code, shown and shown["DATA_DIR"]), (0, self.install.roots["data"]), said)
+
+    def test_a_recovery_that_returns_the_former_launcher_hands_the_start_to_it(self):
+        state = self.install.state
+        (state / "update-incomplete").write_text("u1")
+        kept = state / "updates" / "u1"
+        kept.mkdir(parents=True)
+        former = f"open({str(self.shown)!r}, 'w').write('[7]')"
+        (kept / "updater.py").write_text(f"import pathlib, sys\nstate = pathlib.Path(sys.argv[sys.argv.index('--state') + 1])\n"
+                                         f"(state / 'launcher.py').write_text({former!r})\n(state / 'update-incomplete').unlink()\n")
+        code, shown, said = self.start()
+        self.assertEqual((code, shown), (0, [7]), said)
+
+    def test_the_launcher_names_everything_it_asks_of_the_store_code(self):
+        asked = set(re.findall(r"\bcode\.([A-Za-z_]+)", Path(launcher.__file__).read_text()))
+        self.assertEqual(asked, set(launcher.STORE_CODE))
 
 
 class LauncherTests(unittest.TestCase):
@@ -820,6 +1552,135 @@ class LauncherTests(unittest.TestCase):
         thread.join(30)
         self.assertTrue(marker.exists())
         self.assertFalse((install.state / "status.json").exists())
+
+    # ---- the store's disk while the server runs (T-436): small disk images, so that a disk really leaves, fills up and comes back ----
+
+    PORT = 8909
+
+    def on_a_disk(self) -> tuple:
+        """A set-up install whose data folder is a disk of its own, and what takes that disk away and puts one there."""
+        install = Install(self)
+        data, image = Path(install.roots["data"]), install.base / "disk.sparseimage"
+        whole = shutil.move(data, install.base / "whole")
+        data.mkdir()
+
+        def disk(*words):
+            subprocess.run(["nice", "-n", "15", "hdiutil", *words, "-quiet"], check=True, capture_output=True)
+
+        attach = lambda name="disk": disk("attach", "-nobrowse", "-mountpoint", str(data), str(install.base / (name + ".sparseimage")))     # noqa: E731
+        detach = lambda: disk("detach", "-force", str(data))     # noqa: E731
+        disk("create", "-size", "12m", "-type", "SPARSE", "-fs", "HFS+", "-volname", "Invented", str(image))
+        self.addCleanup(subprocess.run, ["hdiutil", "detach", "-force", "-quiet", str(data)], capture_output=True)
+        attach()
+        shutil.copytree(whole, data, dirs_exist_ok=True)
+        return install, data, attach, detach
+
+    def running(self, install, body: str, **env) -> Path:
+        """The launcher as a process, with a server that notes each start and then does `body`. The file of the starts."""
+        starts = install.base / "starts"
+        server = f"import os, socket, sys, time\nopen({str(starts)!r}, 'a').write('x')\n" + body
+        child = subprocess.Popen([sys.executable, str(Path(launcher.__file__)), "--state", str(install.state), "--port", str(self.PORT), "--",
+                                  sys.executable, "-c", server],
+                                 env={**os.environ, "KWIZ_STORE_LOOK_S": "0.2", "KWIZ_BEGIN_AGAIN_S": "0.1", "KWIZ_STORE_RESERVE_BYTES": "1000000",
+                                      "PATH": stub_osascript(install.base) + ":" + os.environ["PATH"], **env})
+        self.addCleanup(lambda: (child.terminate(), child.wait()))
+        self.launcher = child
+        wait_for(starts.exists)
+        return starts
+
+    LISTENS = f"with socket.create_server(('127.0.0.1', {PORT})):\n    time.sleep(120)"
+
+    def waits_for(self, install, reason: str) -> None:
+        wait_for(lambda: (sc.read_json(install.state / "status.json") or {}).get("reason") == reason)
+
+    def page(self) -> tuple:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{self.PORT}/configuration/storage", timeout=5)
+        except urllib.error.HTTPError as answer:
+            with answer:
+                return answer.code, json.loads(answer.read())
+
+    @unittest.skipUnless(shutil.which("hdiutil"), "a disk that leaves is a disk image here")
+    def test_a_disk_that_leaves_while_the_app_runs_is_waited_for_and_the_app_starts_again(self):
+        install, data, attach, detach = self.on_a_disk()
+        starts = self.running(install, self.LISTENS)
+        wait_for(lambda: launcher.listening(self.PORT))
+        sc.write_atomic(data / sc.STORE_FILE, (data / sc.STORE_FILE).read_bytes())   # `setup` run again writes the file anew: no loss
+        time.sleep(0.5)
+        self.assertEqual(starts.read_text(), "x")
+        detach()
+        self.waits_for(install, "store_missing")
+        self.assertEqual((starts.read_text(), list(data.iterdir())), ("x", []))      # no server and nothing created while the disk is away
+        code, answer = self.page()
+        self.assertEqual((code, {(item["role"], item["reason"]) for item in answer["troubles"]}),
+                         (503, {("data", "missing"), ("originals", "missing"), ("graph", "missing")}))
+        with open(install.state / "updater.lock", "a+") as updater_at_work:          # it must find the port as closed as without a server
+            launcher.fcntl.flock(updater_at_work, launcher.fcntl.LOCK_EX)
+            with self.assertRaises(OSError):
+                self.page()
+            wait_for(lambda: not launcher.listening(self.PORT), 5)
+        attach()
+        wait_for(lambda: starts.read_text() == "xx" and launcher.listening(self.PORT))
+        self.assertFalse((install.state / "status.json").exists())
+        detach()                                                                     # back at once: no look at the path would see it
+        attach()
+        wait_for(lambda: starts.read_text() == "xxx")
+
+    @unittest.skipUnless(shutil.which("hdiutil"), "a disk that leaves is a disk image here")
+    def test_an_older_copy_of_the_disk_put_in_its_place_is_not_written_to(self):
+        install, data, attach, detach = self.on_a_disk()
+        detach()
+        shutil.copyfile(install.base / "disk.sparseimage", install.base / "older.sparseimage")
+        attach()
+        starts = self.running(install, self.LISTENS)
+        wait_for((data / "operations" / "last-run.json").exists)
+        time.sleep(1)
+        detach()
+        attach("older")
+        self.waits_for(install, "store_older")
+        before = tree_digest(data)
+        time.sleep(0.5)
+        self.assertEqual((starts.read_text(), tree_digest(data)), ("x", before))
+        detach()
+        attach()
+        wait_for(lambda: starts.read_text() == "xx")
+
+    @unittest.skipUnless(shutil.which("hdiutil"), "a full disk is a disk image here")
+    def test_a_start_that_fails_on_a_full_or_closed_disk_waits_for_it_and_is_not_given_up(self):
+        install, data, _attach, _detach = self.on_a_disk()
+        filler = data / "filler"
+        with contextlib.suppress(OSError), open(filler, "wb", buffering=0) as handle:
+            while handle.write(b"x" * 65536):
+                pass
+        writes = f"open({str(data / 'written')!r}, 'wb').write(b'x' * 1000000)\n"
+        starts = self.running(install, writes + self.LISTENS)
+        self.waits_for(install, "store_full")
+        time.sleep(1)
+        self.assertEqual((starts.read_text(), launcher.read_failures(install.state)), ("x", []))
+        self.assertLess(self.page()[1]["troubles"][0]["freeBytes"], 1_000_000)
+        filler.unlink()
+        wait_for(lambda: launcher.listening(self.PORT) and starts.read_text() == "xx")
+        self.launcher.terminate()
+        self.launcher.wait()
+        starts.unlink()
+        (data / "written").unlink()
+        data.chmod(0o500)
+        self.addCleanup(data.chmod, 0o700)
+        starts = self.running(install, writes + self.LISTENS)
+        self.waits_for(install, "store_closed")
+        time.sleep(1)
+        self.assertEqual((starts.read_text(), launcher.read_failures(install.state)), ("x", []))
+        data.chmod(0o700)
+        wait_for(lambda: launcher.listening(self.PORT) and starts.read_text() == "xx")
+
+    def test_a_server_that_asks_for_a_new_one_gets_it_and_not_without_end(self):
+        install = Install(self)
+        starts = self.running(install, f"assert os.environ['KWIZ_LAUNCHER_BEGINS_AGAIN'] == '1' and 'KWIZ_LAUNCHER_AGAIN' not in os.environ\n"
+                                       "sys.exit(75)", KWIZ_SUPERVISOR_FAILED_STARTS="3")
+        self.assertEqual(self.launcher.wait(30), 0)
+        self.assertEqual(starts.read_text(), "xxx")
+        self.assertEqual(json.loads((install.state / "status.json").read_text())["reason"], "repeating_failure")
+        self.assertEqual([launcher.pause_before([0.0] * times, 1800, 0) for times in (0, 1, 2, 3, 4, 20)], [0, 0, 10, 20, 40, 300])
 
 
 class OpsTests(unittest.TestCase):

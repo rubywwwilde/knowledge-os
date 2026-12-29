@@ -2,7 +2,7 @@ import { NodeCrypto, NodeFileSystem, NodePath } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { EventSequenceNumber, type LiveStoreEvent } from "@livestore/common/schema"
 import { SqliteClient } from "@effect/sql-sqlite-node"
-import { Effect, FileSystem, Layer, Option, Path, Stream } from "effect"
+import { Deferred, Effect, Fiber, FileSystem, Layer, Option, Path, Stream } from "effect"
 import { SqlClient } from "effect/sql"
 import { afterEach, beforeEach, vi } from "vitest"
 import { SyncHistory } from "./SyncHistory.ts"
@@ -42,6 +42,31 @@ const seqNums = (received: ReadonlyArray<{ readonly event: LiveStoreEvent.Global
   received.map(({ event }) => event.seqNum)
 
 describe("Sync history", () => {
+  it.effect("a queued browser push cannot overtake the guarded local push", () =>
+    inMemory(Effect.gen(function*() {
+      const history = yield* SyncHistory
+      const admitted = yield* Deferred.make<void>()
+      const finish = yield* Deferred.make<void>()
+      const writing = yield* Effect.forkChild(history.withHead!("store", 0, Effect.gen(function*() {
+        yield* Deferred.succeed(admitted, undefined)
+        yield* Deferred.await(finish)
+        return "written"
+      })))
+      yield* Deferred.await(admitted)
+      const pending = yield* Effect.forkChild(Effect.flip(history.append("store", [event(1)])), { startImmediately: true })
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* history.head("store"), 0)
+      yield* Deferred.succeed(finish, undefined)
+      yield* Effect.yieldNow
+      yield* history.appendLocal!("store", [event(1, "v1.ObjectCreated")])
+      assert.deepStrictEqual(yield* Fiber.join(writing), Option.some("written"))
+      assert.strictEqual((yield* Fiber.join(pending))._tag, "ServerAheadError")
+      assert.isTrue(Option.isNone(yield* history.withHead!("store", 0, Effect.die("stale write"))))
+      assert.strictEqual(yield* Effect.flip(history.withHead!("store", 1, Effect.fail("refused"))), "refused")
+      assert.strictEqual(yield* history.head("store"), 1)
+      yield* history.append("store", [event(2)])
+    })))
+
   it.effect("appends events after the last one and refuses a push whose parent is older", () =>
     inMemory(Effect.gen(function*() {
       const history = yield* SyncHistory
@@ -73,7 +98,7 @@ describe("Sync history", () => {
         make(5, "v1.FileVersionStarted", { id: "one", contentId: b }),
         make(6, "v1.ObjectRenamed", { id: "one", name: "renamed.txt" })
       ])
-      yield* history.append("other", [make(1, "v1.FileVersionStarted", { id: "one", contentId: a })])
+      yield* history.append("other", [make(1, "v1.FileVersionStarted", { id: "other-file", contentId: a })])
       assert.deepStrictEqual(seqNums(yield* history.about("store", "one")), [1, 2, 5, 6])
       assert.deepStrictEqual(seqNums(yield* history.about("store", "two")), [3, 4])
       assert.deepStrictEqual(yield* history.about("store", "none"), [])
@@ -81,6 +106,10 @@ describe("Sync history", () => {
       assert.deepStrictEqual([...(yield* history.holding("store", a))], ["one"])
       assert.deepStrictEqual([...(yield* history.holding("store", b))].sort(), ["one", "two"])
       assert.deepStrictEqual([...(yield* history.holding("store", "sha256:" + "c".repeat(64)))], [])
+      yield* history.append("store", [make(7, "v1.FileVersionStarted", { id: "one", contentId: a })])
+      assert.deepStrictEqual((yield* history.versionFiles("store")).map(({ contentId, fileId }) => [contentId, fileId]).sort(), [
+        [a, "one"], [b, "one"], [b, "two"]
+      ])
     })))
 
   it.effect("reads the events after a cursor in pages and says how many follow", () =>

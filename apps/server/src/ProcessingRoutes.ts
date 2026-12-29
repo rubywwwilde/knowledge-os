@@ -4,7 +4,8 @@
 //   each version stands, as `{ "pipeline": <availability>, "versions": [<processing>, …] }` in the
 //   asked order. A pipeline that is down is an answer, never a 5xx.
 // - `GET /notes/<content ID>`, such as `/notes/sha256:9f86…`: the note of that content, whatever file
-//   it belongs to, with the state it belongs to. A content whose every holding file is in the trash gives
+//   it belongs to, with the state it belongs to. While a file is read again it is the note from before, marked
+//   `previous`. A content whose every holding file is in the trash gives
 //   `404` instead (SPEC-094).
 //
 // Both read only the pipeline view (PipelineView.ts) and write nothing: not to the Lake, not to the
@@ -296,6 +297,13 @@ export const ProcessingRoutes = HttpRouter.use(Effect.fnUntraced(function*(route
       }, 503)
     }
     const note = read.success
+    if (!note.found && note.previous !== undefined) {
+      const { epoch, sha256, markdown } = note.previous
+      yield* trace("NOTE_SERVED", {
+        operation_id: operationId, digest, epoch, note_sha256: sha256, bytes: Buffer.byteLength(markdown), state: "converting"
+      }, 8)
+      return reply(operationId, { contentId, epoch, final: false, sha256, markdown, ...(selected ? { gone: selected.gone } : {}), previous: true })
+    }
     if (!note.found) {
       yield* trace("NOTE_ABSENT", { operation_id: operationId, digest, reason: "no_note", status: 404 }, 9)
       return reply(operationId, { message: "The pipeline has no note for this version yet." }, 404)

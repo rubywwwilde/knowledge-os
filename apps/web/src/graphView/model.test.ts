@@ -9,7 +9,7 @@ import { inMemory } from "@knowledge-os/lake/testing"
 import type { TypeRow } from "@knowledge-os/lake/queries"
 import { Effect } from "effect"
 import { inventedWorld, type World } from "./inventedWorld.ts"
-import { buildGraphModel, type GraphEdge, type GraphModel, ASSERTION_FIELDS, hiddenByDefault, type ModelInput, readAssertionSnapshot, readFocus, readModelInput, type Reader } from "./model.ts"
+import { buildGraphModel, type GraphEdge, type GraphModel, ASSERTION_FIELDS, hiddenByDefault, type ModelInput, planReads, readAssertionSnapshot, readFocus, readModelInput, type Reader } from "./model.ts"
 import { computeDrawn, defaultFilters, type Filters, type View } from "./selection.ts"
 import { writeWorld } from "./worldWriter.testing.ts"
 
@@ -271,9 +271,10 @@ describe("the fix round: trashed Assertions, types under #text, snapshot reads",
       { id: "t:person", name: "Person", supertypeId: null },
       { id: "t:work", name: "Work", supertypeId: null },
       { id: "t:task", name: "Task", supertypeId: "t:work" },
+      { id: "t:marker", name: "kos-graph separate test lake", supertypeId: SystemTypeId.thing },
       { id: "t:assertion", name: "Assertion", supertypeId: null }
     ] as unknown as ReadonlyArray<TypeRow>
-    for (const id of ["t:note", "t:memo", "t:assertion", SystemTypeId.text, SystemTypeId.file, SystemTypeId.folder]) assert.isTrue(hiddenByDefault(id, types), id)
+    for (const id of ["t:note", "t:memo", "t:assertion", "t:marker", SystemTypeId.text, SystemTypeId.file, SystemTypeId.folder]) assert.isTrue(hiddenByDefault(id, types), id)
     for (const id of ["t:person", "t:work", "t:task"]) assert.isFalse(hiddenByDefault(id, types), id)
     // The model marks the nodes of those types as system, so they are one group in the filter.
     const object = (id: string, typeId: string) => ({ id, name: id, typeIds: [typeId], text: null, trashed: false }) as never
@@ -284,6 +285,33 @@ describe("the fix round: trashed Assertions, types under #text, snapshot reads",
     const model = buildGraphModel(input)
     assert.isTrue(model.nodes.get("a")!.system)
     assert.isFalse(model.nodes.get("b")!.system)
+  })
+
+  it("a person's own field on every thing does not stand in for the Assertion's field of the same name", () => {
+    const own = ASSERTION_FIELDS.map((name) => ({ id: `own:${name}`, name }))
+    // The fields of the types above come first, as `Queries.fieldsOf` gives them.
+    const fields = [{ id: "person:Subject", name: "Subject" }, { id: "person:Date", name: "Date" }, ...own]
+    const expected = new Map([["person:Date", [SystemTypeId.date]], ["own:Date", [SystemTypeId.date]]])
+    const plan = planReads([], fields, expected, own.map((field) => field.id), fields, "t:assertion")
+    assert.strictEqual(plan.assertionType, "t:assertion")
+    assert.strictEqual(plan.assertionFields.get("Subject"), "own:Subject")
+    assert.isTrue([...plan.assertionFields.values()].every((id) => id.startsWith("own:")))
+    // The person's two fields are shown as any other link and date of theirs.
+    assert.deepStrictEqual(plan.relationProperties, ["person:Subject"])
+    assert.deepStrictEqual(plan.dateProperties, ["person:Date"])
+  })
+
+  it("on an older store with ten own fields and no own date fields, a person's own date and link of those names stay theirs", () => {
+    const own = ASSERTION_FIELDS.map((name) => ({ id: `own:${name}`, name }))
+    const person = [{ id: "person:Reference date", name: "Reference date" }, { id: "person:Reference rule", name: "Reference rule" }]
+    const fields = [...person, ...own]
+    const expected = new Map([["person:Reference date", [SystemTypeId.date]], ["person:Reference rule", [SystemTypeId.thing]]])
+    const plan = planReads([], fields, expected, own.map((field) => field.id), fields, "t:assertion")
+    assert.isFalse(plan.assertionFields.has("Reference date"))
+    assert.isFalse(plan.assertionFields.has("Reference rule"))
+    assert.strictEqual(plan.assertionFields.size, ASSERTION_FIELDS.length)
+    assert.deepStrictEqual(plan.dateProperties, ["person:Reference date"])
+    assert.deepStrictEqual(plan.relationProperties, ["person:Reference rule"])
   })
 
   it("given snapshot reads, a missing field read is empty and never read live (and with none given, all ten are live)", () => {

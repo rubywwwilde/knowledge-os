@@ -373,6 +373,13 @@ class ObjectIndex:
         self.conn.execute("INSERT INTO idx_keys (object_id, form_kind, form, norm_key, latin_key, run) VALUES (?,?,?,?,?,?)",
                           (object_id, "name", name, n, latin, run))
 
+    def drop_object(self, object_id: str) -> None:
+        """Takes back an object this transaction added: no run, assertion or Lake object knows it yet."""
+        self._words = None
+        self.conn.execute("DELETE FROM idx_pairs WHERE object_a=? OR object_b=?", (object_id, object_id))
+        self.conn.execute("DELETE FROM idx_keys WHERE object_id=?", (object_id,))
+        self.conn.execute("DELETE FROM idx_objects WHERE object_id=? AND lake_id IS NULL", (object_id,))
+
     def set_lake_id(self, object_id: str, lake_id: str) -> None:
         self.conn.execute("UPDATE idx_objects SET lake_id=? WHERE object_id=?", (lake_id, object_id))
 

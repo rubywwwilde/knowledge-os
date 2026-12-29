@@ -10,6 +10,7 @@ import { Dialog } from "@kobalte/core/dialog"
 import { DropdownMenu } from "@kobalte/core/dropdown-menu"
 import { Check, ChevronsUpDown, Copy, Plus, X } from "lucide-solid"
 import { createResource, createSignal, For, type JSX, Show } from "solid-js"
+import { typedMark } from "./screen/typed.ts"
 import { Button } from "./ui/button.tsx"
 import { inputClass } from "./ui/input.ts"
 import { workspace } from "./workspace.ts"
@@ -111,7 +112,7 @@ export function WorkspaceSwitcher(): JSX.Element {
 }
 
 // The window's content. The server makes the workspace and answers with its address; the page
-// goes there at once, as a switch does.
+// goes there at once, as a switch does. The server has what was typed by then, so the browser doesn't ask (src/screen/typed.ts).
 function NewWorkspace(props: { readonly close: () => void }): JSX.Element {
   const [name, setName] = createSignal("")
   const [id, setId] = createSignal("")
@@ -150,6 +151,7 @@ function NewWorkspace(props: { readonly close: () => void }): JSX.Element {
         <input
           class={`${inputClass} kos-ws-input`}
           autocomplete="off"
+          data-typed={busy() ? undefined : typedMark(name())}
           value={name()}
           onInput={(event) => setName(event.currentTarget.value)}
         />
@@ -161,6 +163,7 @@ function NewWorkspace(props: { readonly close: () => void }): JSX.Element {
           autocomplete="off"
           spellcheck={false}
           aria-describedby="kos-ws-id-hint"
+          data-typed={busy() ? undefined : typedMark(id())}
           value={id()}
           onInput={(event) => setId(event.currentTarget.value)}
         />

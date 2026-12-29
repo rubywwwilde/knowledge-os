@@ -1,11 +1,12 @@
 // A selection, its binding, any outstanding decision and an uncertain send
 // live only in this tab. Navigation inside the Lake keeps the tab. A workspace
 // switch loads a new page and cannot inherit the File or the request key.
+import { browserFetch, sameInstallation } from "./replica.ts"
 import { A } from "@solidjs/router"
 import { Schema } from "effect"
 import { Upload } from "lucide-solid"
 import { createSignal, For, type JSX, onMount, Show } from "solid-js"
-import { exactSize, modifiedTime, type Repeat, uploadFile } from "./files.ts"
+import { exactSize, modifiedTime, type Repeat, repeatLead, uploadFile } from "./files.ts"
 import { objectPath } from "./paths.ts"
 import { Button } from "./ui/button.tsx"
 import { api, workspace } from "./workspace.ts"
@@ -65,7 +66,7 @@ const check = async (expected?: Binding) => {
     const flag = response.headers.get("x-kwiz-upload")
     const setup = response.headers.get("x-kwiz-setup")
     const id = workspace.id
-    if (!listed.workspaces.some((w) => w.id === id) ||
+    if (!sameInstallation(response) || !listed.workspaces.some((w) => w.id === id) ||
       (flag === null ? setup !== null : flag !== "1" || !Schema.is(uuid)(setup)) ||
       (expected && (expected.id !== id || expected.setup !== setup))) {
       stop()
@@ -99,7 +100,7 @@ const send = async (request: Selection) => {
       return
     }
     const query = new URLSearchParams({ name: file.name, modified: String(file.lastModified), ...confirmed })
-    const response = await fetch(api(`/files?${query}`), {
+    const response = await browserFetch(api(`/files?${query}`), {
       method: "POST", body: file, redirect: "error",
       headers: { "Idempotency-Key": key, "X-Kwiz-Setup": pin.setup }
     })
@@ -217,10 +218,7 @@ export function UploadFile(): JSX.Element {
 // The question about an upload that repeats files of an ordinary workspace: which case it is, each file named, and the
 // choices. Nothing was recorded when it was asked.
 function Question(props: { readonly question: Repeat }): JSX.Element {
-  const first = () => props.question.candidates[0]
-  const lead = () => first()?.sameContent ? "The same content is already here."
-    : first()?.earlierMatch ? "This content was here in an earlier version."
-    : "A file of this name has other content."
+  const lead = () => repeatLead(props.question)
   return <>
     <div tabindex="-1" aria-label="What to do with this upload" ref={(el) => queueMicrotask(() => el.focus())}>
       <p role="status">{lead()}</p>

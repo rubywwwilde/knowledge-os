@@ -75,10 +75,25 @@ def test_review_only_while_the_same_passage_is_visible(publish):
     assert not read(epoch=2).get("review")
 
 
+def test_a_writing_with_no_day_beside_the_day_of_its_note_is_not_said_to_be_replaced(publish):
+    _, read = publish("Nora will submit report by Friday, 4 December.", written="4 December", also=["Friday"], header="30 November 2025")
+    due = {f["asWritten"] or f["value"]: f for f in read()["facts"] if f["relation"] == "due_date"}
+    assert {written: f["current"] for written, f in due.items()} == {"4 December": True, "Friday": True}
+    assert due["Friday"]["marks"] == ["date_unresolved"] and [a["asWritten"] for a in due["Friday"]["alternatives"]] == ["4 December", "Friday"]
+
+
+def test_the_weekday_of_a_deadline_moved_in_the_same_note_is_not_current(publish):
+    moved = {"change": "moved", "previous_as_written": "4 December", "modality": "decided"}
+    _, read = publish("The deadline of Nora to submit report was moved from Friday, 4 December to 11 December.", written="4 December",
+                      also=["Friday", ("11 December", moved)], header="10 November 2025")
+    due = {f["asWritten"] or f["value"]: f["current"] for f in read()["facts"] if f["relation"] == "due_date"}
+    assert due == {"4 December": False, "Friday": False, "11 December": True}
+
+
 def test_a_statement_is_never_removed_for_a_wrong_citation_or_an_inferred_year_but_marked(publish):
     from kos_search.answer import check
 
-    _, read = publish("Nora will submit report by 15 May.", written="15 May")
+    _, read = publish("Nora will submit report by 15 May.", written="15 May", header="1 April 2030")
     evidence = {f["n"]: f for f in read()["facts"]}
     facts = {n: f["passage"] for n, f in evidence.items()}
     assert len(facts) == 2
@@ -265,6 +280,17 @@ def test_two_unresolved_values_conflict_only_by_a_component_both_hold():
 def test_a_single_unresolved_due_date_shows_alone_with_its_mark_and_no_alternatives():
     reader = _dates(("unresolved", "Friday", None))
     assert reader.date_conflicts() == {} and reader.unresolved_alternatives == {}
+
+
+def test_a_value_that_is_no_date_is_no_alternative_of_another_though_a_date_of_each_was_left_out():
+    reader = _dates(("unresolved", "cook", None), ("unresolved", "head of the Alder team", None))
+    for a, words in zip(reader.loaded.assertions, ("since the fair", "since spring")):
+        a["relation"], a["evidence"]["asWritten"] = "role", words
+    assert reader.date_conflicts() == {} and reader.unresolved_alternatives == {}
+    meeting = _dates(("unresolved", "17 January", {"year": None, "month": 1, "day": 17}), ("day", "2031-01-18"))
+    for a in meeting.loaded.assertions:
+        a["relation"] = "date"
+    assert set(meeting.date_conflicts()) == {"k0", "k1"}               # a meeting's date is one: it still takes part
 
 
 def test_a_fact_with_the_unresolved_mark_carries_its_reading_and_alternatives_and_the_writer_is_told_the_rule():

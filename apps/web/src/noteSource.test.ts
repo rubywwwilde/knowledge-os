@@ -319,8 +319,16 @@ describe("what the panel shows", () => {
   it("keeps a note shown in the states that keep it, and drops it in the others", () => {
     const keeping = ["enriching", "ready", "ready_base", "not_watched", "unavailable"]
     for (const state of processingStates) {
-      const view = noteViewOf(seenOf({ state, note: true, noteSha256: "d1" }), aNote, undefined)
+      const view = noteViewOf(seenOf({ state, note: false }), aNote, undefined)
       assert.strictEqual(view.status === "shown", keeping.includes(state), state)
+    }
+  })
+
+  it("keeps the note from before while the file is read again, and says so", () => {
+    for (const state of ["queued", "converting"] as const) {
+      const view = noteViewOf(seenOf({ state, note: true, noteSha256: "d1" }), aNote, undefined)
+      assert.strictEqual(view.status, "shown", state)
+      assert.strictEqual(view.status === "shown" && noteRemark(view), "This file is read again. Until the new text is ready, this is the one from before.")
     }
   })
 
@@ -560,8 +568,8 @@ describe("Enrich again (SPEC-114, AC-9)", () => {
     const waiting = noteViewOf(seenOf({ state: "queued", why: "enrich_again_waiting", final: false, note: true, noteSha256: "d1" }), aNote, undefined)
     assert.strictEqual(waiting.status, "shown")
     assert.strictEqual(waiting.processing?.title, "Waiting to be enriched again.")
-    // A queued version for any other reason still hides a note it did not make.
-    assert.notStrictEqual(noteViewOf(seenOf({ state: "queued", why: "pipeline_queue", final: false, note: true, noteSha256: "d1" }), aNote, undefined).status, "shown")
+    // A version that is queued for the first time has no note, and hides the one that was shown before it.
+    assert.notStrictEqual(noteViewOf(seenOf({ state: "queued", why: "pipeline_queue", final: false, note: false }), aNote, undefined).status, "shown")
   })
 })
 

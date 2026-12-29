@@ -476,6 +476,30 @@ def give_flat_lines_their_height():
     RapidOCR.__call__ = called
 
 
+def keep_hyphens_of_numbers():
+    """Docling joins the lines of a paragraph and drops the hyphen at the end of a line, as in a word divided there. No word is
+    divided with a digit on either side of it (`12-` / `14` is a range, `A-` / `14` a code), between Roman numerals (`I-` / `II`)
+    or after a space (`10:00 -` / `18:00`). Such lines are joined with their hyphen before Docling sees them."""
+    from docling.models.stages.page_assemble.page_assemble_model import PageAssembleModel
+
+    join = PageAssembleModel.sanitize_text
+
+    def joined(model, lines):
+        whole = []
+        for line in lines:
+            sign = whole[-1][-2:-1] if whole and whole[-1].endswith("-") else ""
+            if sign.isspace():
+                whole[-1] += " " + line
+            elif sign and (sign.isdigit() or line[:1].isdigit()
+                           or re.search(r"\b[IVXLCDM]+-$", whole[-1]) and re.match(r"[IVXLCDM]+\b", line)):
+                whole[-1] += line
+            else:
+                whole.append(line)
+        return join(model, whole)
+
+    PageAssembleModel.sanitize_text = joined
+
+
 def keep_only_text(doc, scanned):
     """Docling leaves running heads and page numbers out of the note. On a scanned page that holds nothing else they
     are its text."""
@@ -1504,6 +1528,7 @@ def extract(kind, source):
             keep_scans_apart()
             note_turned_pages(tally := {})
             give_flat_lines_their_height()
+            keep_hyphens_of_numbers()
         elif kind == "html":
             options[format_] = html_options(captions, resources)
         converter = DocumentConverter(allowed_formats=[format_], format_options=options)

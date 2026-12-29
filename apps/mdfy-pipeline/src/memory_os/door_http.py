@@ -16,6 +16,7 @@ from uuid import uuid7
 from .door import Door, DoorError
 from .door import _ref as validate_ref
 from .door_health import summary
+from .older_methods import listing
 from .routes import HINTS
 
 logger = logging.getLogger(__name__)
@@ -29,14 +30,16 @@ _ROUTES = (
     ("again", "POST", re.compile(r"/v1/notes/([^/]+)/again")),
     ("changes", "GET", re.compile(r"/v1/changes")),
     ("health", "GET", re.compile(r"/v1/health")),
+    ("keys", "GET", re.compile(r"/v1/keys")),
     ("status", "GET", re.compile(r"/v1/status")),
     ("items", "GET", re.compile(r"/v1/items")),
     ("lookup", "POST", re.compile(r"/v1/items/lookup")),
     ("queue", "GET", re.compile(r"/v1/queue")),
+    ("older", "GET", re.compile(r"/v1/older")),
     ("log", "GET", re.compile(r"/v1/notes/([^/]+)/log")),
 )
 # Routes that only read: a request for one may carry `X-Log: failures`, and then writes no log line unless it fails.
-_READ_ONLY = frozenset({"read", "changes", "health", "status", "items", "lookup", "queue", "log"})
+_READ_ONLY = frozenset({"read", "changes", "health", "keys", "status", "items", "lookup", "queue", "older", "log"})
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
@@ -372,11 +375,13 @@ class DoorHandler(BaseHTTPRequestHandler):
                             include_fragment_metadata=_include_fragment_metadata(fields))
         if route == "again":
             self._query(query, set())
-            body = self._body({"wait_seconds", "step", "names"}, required=False)
+            body = self._body({"wait_seconds", "step", "names", "renewal"}, required=False)
+            if type(body.get("renewal", False)) is not bool:
+                raise DoorError(400, "usage")
             names = _names(body["names"]) if "names" in body else None
             ref = validate_ref(arguments[0])
             return door.again(ref, _wait(body.get("wait_seconds", 0)), operation, self._disconnected,
-                              step=body.get("step", "full"), names=names)
+                              step=body.get("step", "full"), names=names, renewal=body.get("renewal", False))
         if route == "items":
             fields = self._query(query, {"after", "limit", "include_fragment_metadata"})
             return door.items(_decimal(fields.get("after", "0"), "invalid_cursor"),
@@ -403,9 +408,16 @@ class DoorHandler(BaseHTTPRequestHandler):
             limit = _decimal(fields.get("limit", "200"), "invalid_limit")
             return door.changes(cursor, limit, fields.get("item"), operation,
                                 include_fragment_metadata=_include_fragment_metadata(fields))
+        if route == "older":
+            asked = self._query(query, {"when_idle"}).get("when_idle", "0")
+            if asked not in {"0", "1"}:
+                raise DoorError(400, "usage")
+            return listing(door, operation, asked == "1")
         self._query(query, set())
         if route == "health":
             return summary(door)
+        if route == "keys":
+            return door.waiting_keys(operation)
         return door.status(operation)
 
     def _respond(self, status: int, operation: str, fields: dict):

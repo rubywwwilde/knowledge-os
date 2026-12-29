@@ -5,7 +5,7 @@ import { Cause, Exit } from "effect"
 import { defaultTeardown } from "effect/Runtime"
 import { retrySettingsFrom } from "./FailureClasses.ts"
 import { killEveryChild } from "./PipelineProcess.ts"
-import { attachShutdown, shutdownFinished } from "./Shutdown.ts"
+import { attachShutdown, gracefulCode, limitExit, shutdownFinished } from "./Shutdown.ts"
 import { setup } from "./KwizSetup.ts"
 import * as Workspaces from "./Workspaces.ts"
 
@@ -33,6 +33,9 @@ const ServerLive = Layer.unwrap(Effect.map(setup(process.env), (checkInput) => W
   checkInput
 ))).pipe(Layer.provide(NodeServices.layer))
 
+// Before the start, during which a file call can hang too.
+limitExit()
+
 Layer.launch(ServerLive).pipe(
   // The default reporter would include the source path in the error stack.
   Effect.mapError((error) => error instanceof Workspaces.WorkspacesInvalid && error.reason === "profile_required"
@@ -42,8 +45,8 @@ Layer.launch(ServerLive).pipe(
     // A stop by signal is a normal end: launchd, with `KeepAlive` on a failed exit only, then does not restart it.
     teardown: (exit, onExit) => {
       if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) {
-        shutdownFinished(0)
-        onExit(0)
+        shutdownFinished(gracefulCode())
+        onExit(gracefulCode())
       } else defaultTeardown(exit, onExit)
     }
   })

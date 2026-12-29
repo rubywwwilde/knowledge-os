@@ -41,6 +41,7 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { Context, Effect, Layer, Path, Schema, Semaphore } from "effect"
 import * as fs from "node:fs/promises"
 import * as DataDir from "./DataDir.ts"
+import { opens } from "./FolderWatchAccess.ts"
 import { attempt, Unreadable } from "./Unreadable.ts"
 import { reportingStoreErrors } from "./LakeStoreError.ts"
 
@@ -129,9 +130,12 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
             Effect.mapError((error) => unusable("can't be written", error._tag === "Unreadable" ? error.code : null))
           )
 
-        // A path as the file system spells it now. One that leads nowhere stays as written.
-        const real = (written: string) =>
-          attempt(() => fs.realpath(written)).pipe(Effect.orElseSucceed(() => path.resolve(written)))
+        // A path as the file system spells it now. One that leads nowhere stays as written, and so does one on a disk that
+        // doesn't answer (FolderWatchAccess.ts): the others must not wait for it.
+        const real = Effect.fnUntraced(function*(written: string) {
+          if (!(yield* opens(written, 0))) return path.resolve(written)
+          return yield* attempt(() => fs.realpath(written)).pipe(Effect.orElseSucceed(() => path.resolve(written)))
+        })
 
         const see = (root: string) =>
           attempt(async (): Promise<Seen> => {
@@ -142,7 +146,9 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
 
         // The entries with the paths as the file system spells them now.
         const spelled = (entries: ReadonlyArray<Watched>) =>
-          Effect.forEach(entries, (entry) => Effect.map(real(entry.path), (path): Watched => ({ ...entry, path })))
+          Effect.forEach(entries, (entry) => Effect.map(real(entry.path), (path): Watched => ({ ...entry, path })), {
+            concurrency: "unbounded"
+          })
 
         const folderAt = Effect.fn("WatchedFolders.folderAt")(function*(root: string) {
           const store = yield* LakeStore
@@ -172,6 +178,10 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
                 "which the Lake has files in. Put the list back, or add what it lacks (docs/deployment.md, \"The watched folder\")"
             )
           }
+
+          // As the list has it, which is so in all but a few passes: the disks of the other folders aren't asked then.
+          const same = kept.findLast((entry) => entry.path === seen.path)
+          if (forgotten.length === 0 && same !== undefined && same.directory === seen.directory) return same.folderId
 
           const known = yield* spelled(kept)
           const found = recognise(known, seen)

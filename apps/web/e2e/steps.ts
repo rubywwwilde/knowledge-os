@@ -109,3 +109,13 @@ export const choices = (page: Page, picker: string) => page.getByRole("listbox",
 
 // One of them, by its text: a type's choice reads "#people".
 export const choice = (page: Page, picker: string, text: string) => choices(page, picker).filter({ hasText: new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) })
+
+// Holds up every worker of the page for that long. In the browser's leading tab that is the one that saves the changes.
+export const holdUp = async (page: Page, ms: number) => {
+  for (const worker of page.workers()) {
+    void worker.evaluate((ms) => {
+      const end = Date.now() + ms
+      while (Date.now() < end);
+    }, ms).catch(() => {})
+  }
+}

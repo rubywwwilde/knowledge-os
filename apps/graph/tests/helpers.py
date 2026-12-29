@@ -23,6 +23,7 @@ def sha(text: str) -> str:
 class Env:
     def __init__(self, tmp_path, extra_registry=None, ensure=True, mark=True, level=11):
         log.setup("00000000-0000-7000-8000-000000000001", level, "test")
+        self.commands = 1
         self.lake = FakeLake()
         self.store = Store.open(tmp_path / "store")
         self.reg = registry.load_with_base(extra_registry or [])
@@ -34,14 +35,24 @@ class Env:
         if ensure and mark:
             registry.ensure(self.reg, self.client, self.writer, self.store)
 
+    def command(self, name, work):
+        """One command as `cli.main` runs it: a run ID of its own and a row in the store, which ends `done` only when the work came back."""
+        self.commands += 1
+        run_id = f"00000000-0000-7000-8000-{self.commands:012d}"
+        log._STATE["run_id"] = run_id
+        self.store.start_run(run_id, name)
+        answer = work()
+        self.store.end_run(run_id, "done", "{}")
+        return answer
+
     def enter(self, batches, today=TODAY, run=None):
         from kos_graph.enter import enter_batches
-        return enter_batches(self.store, self.writer, self.reg, batches, today, run)
+        return self.command("enter", lambda: enter_batches(self.store, self.writer, self.reg, batches, today, run))
 
     def project(self, today=TODAY):
         from kos_graph.project import run_project
         S = Session(self.store, self.writer, self.reg, today)
-        run_project(S)
+        self.command("project", lambda: run_project(S))
         return S
 
 

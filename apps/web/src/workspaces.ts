@@ -2,6 +2,8 @@
 // new one. These two routes are the server's own, not a workspace's, so they are not prefixed
 // (src/workspace.ts, `api`).
 
+import { browserFetch, pinRegistry } from "./replica.ts"
+
 export interface WorkspaceEntry {
   readonly id: string
   readonly name: string
@@ -52,7 +54,7 @@ export const verdictOn = (list: ReadonlyArray<WorkspaceEntry> | undefined, id: s
 // One answer for the page's life: the switcher and the check of the page's own workspace share it.
 let listed: Promise<ReadonlyArray<WorkspaceEntry> | undefined> | undefined
 export const workspaceList = (): Promise<ReadonlyArray<WorkspaceEntry> | undefined> => {
-  listed ??= fetchWorkspaces()
+  listed ??= fetchWorkspaces(pinRegistry)
   return listed
 }
 
@@ -70,7 +72,7 @@ const notMade = "The server can't be reached."
 export const makeWorkspaceOnServer = async (
   name: string,
   id: string,
-  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(input, init)
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => browserFetch(input, init)
 ): Promise<Made> => {
   const response = await fetcher("/workspaces", {
     method: "POST",

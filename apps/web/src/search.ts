@@ -10,6 +10,7 @@
 // The words of the state line are written in the specification's table, "Words for the states".
 // The console keeps its own copy (apps/server/src/SearchCommand.ts); a test here requires an entry
 // for every code of `Engines` and `SearchState` in apps/server/src (Search.ts).
+import { browserFetch } from "./replica.ts"
 import { ClaimDetails, EvidenceStatus, ReviewDetails } from "./ClaimEvidence.ts"
 import { basisWords, yearWords } from "@knowledge-os/lake/DateBasis"
 import { Option, Schema } from "effect"
@@ -173,7 +174,7 @@ const readError = Schema.decodeUnknownOption(ErrorBody)
 export const ask = async (
   query: string,
   cancel: AbortSignal,
-  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(api(input), init),
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => browserFetch(api(input), init),
   limit: number = answerLimit
 ): Promise<Outcome> => {
   try {
@@ -338,6 +339,10 @@ export const placeOf = (unit: Unit): string => {
   return parts.join(", ")
 }
 
+// Files with the same content as a file (src/sameContent.tsx): under a search result, and after the last one named.
+export const sameContentWords = (others: number): string => `Same content in ${counted(others, "more file", "more files")}`
+export const moreFilesWords = (more: number): string => `and ${whole.format(more)} more`
+
 // The passage's text on one line, with the ellipsis when the answer cut it.
 export const lineOf = (unit: Unit): string => {
   const text = unit.text.replace(/\s+/gu, " ").trim()
@@ -489,7 +494,7 @@ export const askAnswer = async (
   query: string,
   searchOperationId: string,
   cancel: AbortSignal,
-  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(api(input), init),
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => browserFetch(api(input), init),
   limit: number = writtenLimit,
   graphOn: boolean = false
 ): Promise<WrittenOutcome> => {
@@ -524,7 +529,7 @@ const readStatus = Schema.decodeUnknownOption(StatusBody)
 // Whether an answer can be asked here (`GET /notes/answer`): the block and the button show only for "configured".
 export const askStatus = async (
   cancel: AbortSignal,
-  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(api(input), init)
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => browserFetch(api(input), init)
 ): Promise<string> => {
   try {
     const response = await fetcher("/notes/answer", { method: "GET", signal: AbortSignal.any([cancel, AbortSignal.timeout(10_000)]) })
@@ -567,6 +572,8 @@ export const rejectedWordsOf = (reason: string | undefined): string =>
 export const refusedWords = (reason: string | undefined): string =>
   reason === "daily_cap_reached"
     ? "Today's limit on written answers is used up."
+    : reason === "update_in_progress"
+    ? "The app is being updated. Try again in a few minutes."
     : "Written answers are not allowed for this material on this instance."
 export const removedWords = (removed: number): string =>
   `${counted(removed, "statement", "statements")} removed: not supported by the passages`
@@ -594,9 +601,11 @@ export const missingWords = (written: Written): string | undefined =>
     : written.answer.missingScope === true ? `${written.answer.missing} (${scopeWords})` : written.answer.missing
 // Statements removed by the citation check alone: `removed` counts both checks, and the meaning check has its own line.
 export const removedByCitations = (written: Written): number => Math.max(0, written.answer.removed - written.answer.removedMeaning)
+// The documents the passages are from, counted by their content: several files with the same content are one document here.
+export const documentsOf = (written: Written): number => new Set(written.answer.passages.map((passage) => passage.contentId)).size
 // "and M links of the graph" only when the graph gave links to this answer.
-export const sourcesWords = (passages: number, links?: number): string =>
-  `Written by a model from ${counted(passages, "passage", "passages")}${links === undefined ? "" : ` and ${counted(links, "link", "links")} of the graph`}; check the sources.`
+export const sourcesWords = (passages: number, documents: number, links?: number): string =>
+  `Written by a model from ${counted(passages, "passage", "passages")} of ${counted(documents, "document", "documents")}${links === undefined ? "" : ` and ${counted(links, "link", "links")} of the graph`}; check the sources.`
 export const linksOf = (written: Written): number | undefined =>
   written.answer.graph.state === "used" ? written.answer.graph.facts.length : undefined
 // The marks of one statement, plain text: through the graph, and checked against its source.
@@ -643,6 +652,7 @@ export const stateWordsOf = (written: Written): string | undefined => {
 }
 export const retryable = (written: Written): boolean =>
   ["timed_out", "unavailable", "failed"].includes(written.answer.state) ||
+  (written.answer.state === "refused" && written.answer.reason === "update_in_progress") ||
   (written.answer.state === "rejected" && ["wrong_language", "no_statements", "check_unavailable"].includes(written.answer.reason ?? ""))
 // The line for a dropped `missing` (SPEC-325 B1): only when the check refused it or gave no verdict, in `answered` and `not_found`, and not
 // when the check could not run (the could-not-check line covers it).

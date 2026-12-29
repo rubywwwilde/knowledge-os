@@ -43,6 +43,9 @@ describe("the graph state of a note", () => {
     assert.deepStrictEqual(await stateOf([[one, "not_done", "stopped"], [one, "skipped", "version_changed"]]), { state: "failed", reason: "stopped" })
     assert.deepStrictEqual(await stateOf([[one, "not_done", "stopped"], [one, null, null]]), { state: "started" })
     assert.deepStrictEqual(await stateOf([[one, "skipped", "not_enriched"]]), { state: "skipped", reason: "not_enriched" })
+    // A file that left its folder keeps what the graph read of it; a note never read is said to have been left out.
+    assert.strictEqual((await stateOf([[one, "done", null], [one, "skipped", "not_watched"]])).state, "processed")
+    assert.deepStrictEqual(await stateOf([[one, "skipped", "not_watched"]]), { state: "skipped", reason: "not_watched" })
     // A backfill or a fill is never a full run, whole, failed or unfinished.
     assert.deepStrictEqual(await stateOf([[one, "done", null, "backfill"], [one, "not_done", "x", "fill"], [one, null, null, "backfill"]]), { state: "waiting" })
   })

@@ -143,6 +143,9 @@ Media keep SPEC-011's epoch: the current note stays, and a failed description ke
 The new blocks and keys (`BASE_REUSED`, `BASE_DROPPED`, `base_epoch`, `base_kept`) are added to the host's vocabulary
 (`tests/fixtures/host_vocabulary.json`, `PipelineProcess.ts`), so the host relays them.
 
+A finished description keeps the number of its method and the digest of its prompts and class rules (`describe_method`,
+`describe_rules`). The digest is information; only the number says that a description should be made again.
+
 ### S1 · Which versions may be enriched again
 
 `processingOf` (`ProcessingState.ts`) adds `enrichAgain: true` to a version's processing exactly when the version is

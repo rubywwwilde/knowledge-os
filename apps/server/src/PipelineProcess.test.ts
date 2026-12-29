@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   defaultBackoff, defaultLaunch, disabledPipelineProcess, failureCounter, exitReading, maxRelayedLine, pipelineChild, pipelineStderr, startPipelineProcess, syncReason, type Backoff, type Launch, type ReadyPipeline
@@ -417,6 +419,70 @@ describe("a disabled supervisor", () => {
     }
     await pipeline.close()
     expect(pipeline.phase()).toEqual({ state: "stopping" })
+  })
+
+  // An update is judged by the shape of every store, and with the pipeline switched off no service brings this one to it.
+  const module = fileURLToPath(new URL("../../mdfy-pipeline/", import.meta.url))
+  const earlier = () => {
+    const file = join(directory, "data", "mdfy-pipeline", "door.sqlite3")
+    mkdirSync(dirname(file))
+    const db = new DatabaseSync(file, { enableForeignKeyConstraints: false })   // the dump names a table before it makes it
+    db.exec(readFileSync(join(module, "tests/fixtures/door-schema-10.sql"), "utf8"))
+    db.close()
+    return file
+  }
+  const version = (file: string) => {
+    const db = new DatabaseSync(file, { readOnly: true })
+    const row = db.prepare("PRAGMA user_version").get()
+    db.close()
+    return row?.user_version
+  }
+  const off = (over: Partial<Launch> = {}) =>
+    disabledPipelineProcess("one", { dataDir: join(directory, "data"), launch: { ...launch(over) } })
+
+  it.skipIf(!existsSync(join(module, ".venv/bin/python")))("brings the store of an earlier release to this one's schema, once, and starts no service", async () => {
+    const file = earlier()
+    expect(version(file)).toBe(10)
+    const pipeline = disabledPipelineProcess("one", { dataDir: join(directory, "data") })
+    await wait(() => blocks("MIGRATED").length === 1, "the migration")
+    expect(version(file)).toBe(11)
+    expect(blocks("MIGRATE_STARTED")).toEqual([expect.objectContaining({ workspace: "one" })])
+    expect(pipeline.phase()).toEqual({ state: "down", reason: "disabled" })
+    for (const block of ["ENVIRONMENT_SYNC_STARTED", "CONFIG_CHECK_STARTED", "SPAWN", "CHILD_RESTART_SCHEDULED"]) expect(blocks(block), block).toEqual([])
+    await pipeline.close()
+  })
+
+  it("makes no store where there is none", async () => {
+    const pipeline = off()
+    await pipeline.close()
+    expect(blocks("MIGRATE_STARTED")).toEqual([])
+    expect(existsSync(join(directory, "data", "mdfy-pipeline"))).toBe(false)
+  })
+
+  it("logs a migration that failed, does not try again and goes on", async () => {
+    earlier()
+    const pipeline = off({ migrate: () => ["node", "-e", "process.exit(5)"] })
+    await wait(() => blocks("MIGRATE_EXIT").length === 1, "the failure")
+    expect(blocks("MIGRATE_EXIT")).toEqual([expect.objectContaining({ exit_code: 5, reason: "migration_failed", importance: 10 })])
+    const missing = off({ migrate: () => [join(directory, "no-such-python")] })
+    await wait(() => blocks("MIGRATE_EXIT").length === 2, "the missing interpreter")
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(blocks("MIGRATE_STARTED")).toHaveLength(2)
+    expect([pipeline.phase(), missing.phase()]).toEqual([{ state: "down", reason: "disabled" }, { state: "down", reason: "disabled" }])
+    await Promise.all([pipeline.close(), missing.close()])
+  })
+
+  it("ends a migration that still runs when the host closes, or that reaches its limit", async () => {
+    earlier()
+    const hang: Partial<Launch> = { migrate: () => ["node", "-e", "process.stderr.write(String(process.pid)); setTimeout(() => {}, 30000)"] }
+    const pipeline = off(hang)
+    await wait(() => blocks("MIGRATE_STARTED").length === 1, "the start")
+    await pipeline.close()
+    const pid = blocks("MIGRATE_STARTED")[0]!.launcher_pid as number
+    expect(() => process.kill(pid, 0)).toThrow()
+    const slow = off({ ...hang, migrateLimitMs: 100 })
+    await wait(() => blocks("MIGRATE_EXIT").some((record) => record.reason === "migration_timeout"), "the limit")
+    await slow.close()
   })
 })
 
@@ -1039,11 +1105,22 @@ describe("the step that reads the models file (SPEC-064)", () => {
     expect(blocks("OTHER")).toEqual([])
   }, 30_000)
 
-  it("refuses to spawn the service when a variable the file refers to is not set, naming the variable and never a value", async () => {
+  it("starts the service when a variable the models file refers to is not set: only the jobs that need that key wait", async () => {
+    const env = { PATH: nodePath, NAME_B: "an-invented-secret-value", NAME_A: "" }
+    const run = begin({
+      launch: launch({ check: printing(checkJson({ origin: "file", models_configured: true, env_names: ["NAME_B", "NAME_A"] })) }), stopAfter: 1, env
+    })
+    await wait(() => run.ready.length === 1, "a ready worker")
+    await run.child.close()
+    expect(blocks("MODEL_CONFIG_REFUSED")).toEqual([])
+    expect(JSON.stringify(records)).not.toContain("an-invented-secret-value")
+  }, 30_000)
+
+  it("without a models file refuses to spawn the service when the variable of the page model's key is not set, naming it and never a value", async () => {
     const env = { PATH: nodePath, NAME_B: "an-invented-secret-value", NAME_A: "" }
     const refused: Array<string> = []
     const run = begin({
-      launch: launch({ check: printing(checkJson({ models_configured: true, env_names: ["NAME_B", "NAME_A"] })) }), stopAfter: 1, env,
+      launch: launch({ check: printing(checkJson({ origin: "env", models_configured: true, env_names: ["NAME_B", "NAME_A"] })) }), stopAfter: 1, env,
       checkFailed: (reason) => refused.push(reason)
     })
     await wait(() => run.delays.length >= 1, "a refused start")
@@ -1456,6 +1533,12 @@ describe("the pipeline provider relay", () => {
       { operation: operationOf, request_id: id, provider_outcome: "cut", http_status: 200, harness_attempt: 3 },
       { operation: operationOf, request_id: id, request: 1, cost_usd: "-" }
     ])
+  })
+
+  it.each(["key_missing", "key_file_unsafe", "model_key_refused"])("keeps the end of a page reading that waits for its key (%s)", (reason) => {
+    send("PROVIDER_CLOSED", `vision_call=1 vision_unit=page ordinal=1 vision_mode=scan diagram_retry=False request_id=${id} provider_stage=vision ` +
+      `job=read_pages dispatch_count=0 provider_outcome=refused provider_reason=${reason}`)
+    expect(records).toMatchObject([{ block: "PROVIDER_CLOSED", request_id: id, provider_outcome: "refused", provider_reason: reason }])
   })
 
   it("drops a wrongly scoped field, malformed identity or untrusted value with the whole event", () => {

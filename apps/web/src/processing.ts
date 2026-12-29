@@ -21,6 +21,7 @@
 // `createProcessingStore` takes its `fetch`, timers and the document's visibility, so tests run on
 // fake timers with no network. `processingStore` is the page's instance and `useSeen` its Solid
 // reading.
+import { browserFetch } from "./replica.ts"
 import { Option, Schema } from "effect"
 import { type Accessor, createSignal } from "solid-js"
 import { api } from "./workspace.ts"
@@ -506,7 +507,7 @@ let page: ProcessingStore | undefined
 // The page's own store, made when first used.
 export const processingStore = (): ProcessingStore => {
   page ??= createProcessingStore({
-    fetch: (input, init) => fetch(api(input), init),
+    fetch: (input, init) => browserFetch(api(input), init),
     ...pageClock
   }, () => setTick((n) => n + 1))
   return page

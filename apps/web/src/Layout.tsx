@@ -6,11 +6,14 @@
 import type { TypeId } from "./schema.ts"
 import { A, type RouteSectionProps, useLocation } from "@solidjs/router"
 import { Brain, ChevronRight, Cpu, Inbox, LibraryBig, Pickaxe, Search, Waypoints, X } from "lucide-solid"
-import { createEffect, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
+import { createEffect, createResource, createSignal, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 import { inboxSummary, usePendingCount } from "./inbox.ts"
 import { DismissAlert } from "./commands/screen/index.ts"
-import { lakeFailure, lakeInMemory, lakeReady, lakeReceiving, lakeReplaced, lakeStopped } from "./lake/runtime.ts"
-import { loadRestoredHistory } from "./lake/restored.ts"
+import { CopyNotice } from "./copyNotice.tsx"
+import { lakeFailure, lakeInMemory, lakeReady, lakeReceiving, lakeReplaced, lakeStopped, lakeUnsaved, lakeWaiting } from "./lake/runtime.ts"
+import { closeOldCopyNotice, loadRestoredHistory, oldCopyNotice, servedInstallation, unsentHere } from "./lake/restored.ts"
+import { type Notice, wording } from "./lake/oldCopy.ts"
+import { anotherInstallation, confirmLoss, whyUnsent } from "./lake/stopped.ts"
 import { workspace as currentWorkspace } from "./workspace.ts"
 import { nameOf, objectById, shownTypeOf } from "./objects.ts"
 import {
@@ -32,6 +35,7 @@ import {
 import { subtypesOf, typeById } from "./schema.ts"
 import { dispatch } from "./screen/CommandBus.ts"
 import { alertMessage } from "./screen/tab.ts"
+import { StorageNotice } from "./storageNotice.tsx"
 import { ThemeSwitch } from "./ThemeSwitch.tsx"
 import { ancestorsOf } from "./typeTree.ts"
 import { TypeTile } from "./typeMarks.tsx"
@@ -272,9 +276,11 @@ export function Layout(props: RouteSectionProps) {
         <ThemeSwitch class="kos-theme" showName />
       </nav>
       <div class="kos-pane kos-main">
+        <StorageNotice />
         <header class="kos-bar">
           <Breadcrumb />
         </header>
+        <CopyNotice />
         <div class="kos-scroll" ref={scroller}>
           <main class="kos-page">
             <LakeGate>{props.children}</LakeGate>
@@ -285,6 +291,67 @@ export function Layout(props: RouteSectionProps) {
   )
 }
 
+// A press moves the focus, and on a stopped store the screen takes it back to where it was and scrolls there
+// (screen/element.ts): a button of the alert would leave from under the pointer before the click. So a press on one leaves the
+// focus alone, and one that waits is marked `aria-disabled`: a disabled one gets no press event, so the page would move again.
+const keepFocus = (event: MouseEvent) => event.preventDefault()
+
+// What a page says and offers that stopped because the server has another history than this browser's copy: `why`, and
+// "Load restored history". That deletes the copy, which can't be undone, so the button only asks, and a second one deletes.
+// The first stays where it is meanwhile, without effect, so a double click can't reach the second. Changes the server never
+// took are told before any press. When the server has become another installation, a press only reloads, and the page says so.
+function RestoredHistory(props: { readonly why: string }) {
+  const [switched, setSwitched] = createSignal(false)
+  const [unsent, setUnsent] = createSignal<Notice>()
+  const [asking, setAsking] = createSignal(false)
+  const [loading, setLoading] = createSignal(false)
+  onMount(() => {
+    void servedInstallation().then((served) => setSwitched(served === "another"))
+    void unsentHere(currentWorkspace).then(setUnsent)
+  })
+  const load = async (confirmed?: Notice) => {
+    if (loading()) return
+    setLoading(true)
+    try {
+      const done = await loadRestoredHistory(currentWorkspace, confirmed)
+      if (done === "reload") location.reload()
+      else if (done === "offline") window.alert("Cannot verify the installation. Try again when the server is running.")
+      else if (done === "busy") window.alert("Close the other tabs of Knowledge OS, then press the button again.")
+      else {
+        // The copy changed after the question: its new number is shown and the question closed, so that a second press of a
+        // double click, or a held Enter, doesn't confirm what nobody has read.
+        setUnsent(done)
+        setAsking(confirmed === undefined)
+        setSwitched(false)
+      }
+    } catch (error) {
+      console.error("This browser's copy couldn't be removed", error)
+      window.alert("This browser couldn't remove its copy, and a part of it may be gone. Reload the page and try again.")
+    } finally {
+      setLoading(false)
+    }
+  }
+  return (
+    <Show
+      when={!switched()}
+      fallback={<><p>{anotherInstallation(lakeUnsaved())}</p><button type="button" onMouseDown={keepFocus} onClick={() => void load()}>Reload</button></>}
+    >
+      <p>{props.why}</p>
+      <Show when={unsent() && whyUnsent(unsent()!)}>{(why) => <p>{why()}</p>}</Show>
+      <button type="button" class="aria-disabled:opacity-60" aria-disabled={asking()} onMouseDown={keepFocus} onClick={() => { if (!asking()) void load() }}>Load restored history</button>
+      <Show when={asking() && unsent()}>
+        {(found) => (
+          <>
+            <p>{confirmLoss(found())}</p>
+            <button type="button" onMouseDown={keepFocus} onClick={() => void load(found())}>Delete and load the restored history</button>
+            <button type="button" onMouseDown={keepFocus} onClick={() => setAsking(false)}>Keep this copy</button>
+          </>
+        )}
+      </Show>
+    </Show>
+  )
+}
+
 // The pages read the Lake synchronously, so they are drawn only once this browser's copy is
 // open. Opening it can fail where the browser lacks what LiveStore needs (OPFS, Web Locks,
 // WebAssembly), or when it can't read the saved copy (src/lake/stopped.ts, `whyFailed`, says
@@ -292,6 +359,8 @@ export function Layout(props: RouteSectionProps) {
 // page says so above every page. Above them too, the tab's alert: a refusal that no field could
 // show, such as a value that couldn't be removed, or a bug (src/screen/CommandBus.ts).
 function LakeGate(props: { readonly children: JSX.Element }) {
+  const [prior] = createResource(() => oldCopyNotice(currentWorkspace))
+  const [closed, setClosed] = createSignal(false)
   return (
     <Switch>
       <Match when={!lakeReady() && lakeFailure() === undefined}>
@@ -310,16 +379,27 @@ function LakeGate(props: { readonly children: JSX.Element }) {
         )}
       </Match>
       <Match when={lakeReady()}>
+        <Show when={closed() || lakeWaiting() !== undefined ? undefined : prior()}>
+          {(notice) => (
+            <div role="status" class="kos-alert">
+              <p>{wording(notice())}</p>
+              <button type="button" onClick={() => { closeOldCopyNotice(notice()); setClosed(true) }}>Close</button>
+            </div>
+          )}
+        </Show>
         <Show when={lakeStopped()}>
           {(message) => (
             <div role="alert" class="kos-alert">
-              <p>{message()}</p>
-              <Show when={lakeReplaced()}>
-                <button type="button" onClick={() => void loadRestoredHistory(currentWorkspace.storeId).then((done) => {
-                  if (done === "reload") location.reload()
-                  else window.alert("Close the other tabs of Knowledge OS, then press the button again.")
-                })}>Load restored history</button>
+              <Show when={lakeReplaced()} fallback={<><p>{message()}</p><button type="button" onMouseDown={keepFocus} onClick={() => location.reload()}>Reload</button></>}>
+                <RestoredHistory why={message()} />
               </Show>
+            </div>
+          )}
+        </Show>
+        <Show when={lakeWaiting()}>
+          {(message) => (
+            <div role="alert" class="kos-alert">
+              <p>{message()}</p>
             </div>
           )}
         </Show>

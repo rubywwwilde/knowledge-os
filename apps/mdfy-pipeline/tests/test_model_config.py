@@ -200,13 +200,19 @@ def test_the_env_key_is_found_deferred_or_missing(tmp_path):
     text = HEAD + OPENAI + RULE + TEXT_JOB
     assert load(tmp_path, text, {"STUB_KEY": "sk-invented"}, "check").valid
     missing = load(tmp_path, text, {}, "check")
-    assert [(e.reason, e.config_path, e.provider, e.job) for e in missing.errors] == [
-        ("key_missing", "providers.openai.key", "openai", "harness_generate")]
+    assert missing.valid and model_config.waiting_keys(missing) == [{"provider": "openai", "reason": "key_missing", "jobs": ["harness_generate"],
+                                                                     "place": {"source": "env", "name": "STUB_KEY"}}]
     deferred = load(tmp_path, text, {}, "defer")
     assert deferred.valid and deferred.key_state["openai"] == ("env", "deferred")
     assert model_config.report(deferred)["env_names"] == ["STUB_KEY"]
     resolved = load(tmp_path, text, {"STUB_KEY": "sk-invented"}, "resolve")
     assert resolved.keys == {"openai": "sk-invented"}
+
+
+def waits(eff):
+    """The file is valid, no key was taken, and this is why its provider waits."""
+    assert eff.valid and not eff.keys
+    return [row["reason"] for row in model_config.waiting_keys(eff)]
 
 
 def test_a_key_file_must_be_safe_and_hold_the_variable(tmp_path):
@@ -217,13 +223,13 @@ def test_a_key_file_must_be_safe_and_hold_the_variable(tmp_path):
     eff = load(tmp_path, text, keys="resolve")
     assert eff.valid and eff.keys == {"openai": "sk-from-file"} and eff.key_state["openai"][0] == "file"
     secret.chmod(0o644)
-    assert [e.reason for e in load(tmp_path, text, keys="check").errors] == ["key_file_unsafe"]
+    assert waits(load(tmp_path, text, keys="check")) == waits(load(tmp_path, text, keys="resolve")) == ["key_file_unsafe"]
     secret.chmod(0o600)
     for body in ("", "EMPTY=\n", "STUB_KEY=\n"):
         secret.write_text(body)
-        assert [e.reason for e in load(tmp_path, text, keys="check").errors] == ["key_missing"]
+        assert waits(load(tmp_path, text, keys="check")) == ["key_missing"]
     secret.unlink()
-    assert [e.reason for e in load(tmp_path, text, keys="check").errors] == ["key_missing"]
+    assert waits(load(tmp_path, text, keys="check")) == ["key_missing"]
 
 
 def test_a_keychain_key_goes_through_the_stubbed_security_call(tmp_path, monkeypatch):
@@ -241,7 +247,15 @@ def test_a_keychain_key_goes_through_the_stubbed_security_call(tmp_path, monkeyp
     assert load(tmp_path, text, keys="resolve").keys == {"openai": "sk-from-keychain"}
     assert calls[-1][:5] == ["find-generic-password", "-s", "SVC", "-a", "ACC"]
     monkeypatch.setattr(model_config, "_security", lambda arguments: (44, b""))
-    assert [e.reason for e in load(tmp_path, text, keys="resolve").errors] == ["key_missing"]
+    eff = load(tmp_path, text, keys="resolve")
+    assert waits(eff) == ["key_missing"]
+    assert model_config.waiting_keys(eff)[0]["place"] == {"source": "keychain", "service": "SVC", "account": "ACC"}
+    calls.clear()
+    monkeypatch.setattr(model_config, "_security", lambda arguments: calls.append(arguments) or (44, b""))
+    assert model_config.look_for_keys(eff, {}) == [] and all("-w" not in arguments for arguments in calls)   # no question on the screen
+    monkeypatch.setattr(model_config, "_security", fake)
+    assert model_config.look_for_keys(eff, {}) == ["openai"] and eff.keys == {"openai": "sk-from-keychain"}
+    assert model_config.waiting_keys(eff) == [] == model_config.unseen_keys(eff)
 
 
 def test_the_security_child_has_a_minimal_environment_and_a_time_limit(monkeypatch):
@@ -317,12 +331,12 @@ def test_no_file_refusals_exit_with_the_model_configuration_status(tmp_path, mon
     assert any("START_REFUSED" in m and "invalid_model_config" in m and "status=6" in m for m in caplog.messages)
 
 
-def test_serve_refuses_with_status_six_for_a_file_reason_and_a_missing_key(tmp_path, monkeypatch, caplog):
+def test_serve_refuses_with_status_six_for_a_file_reason_also_while_a_key_is_missing(tmp_path, monkeypatch, caplog):
     monkeypatch.setenv("MEMORY_OS_DOOR_TOKEN", "t" * 40)
     monkeypatch.delenv("STUB_KEY", raising=False)
     (tmp_path / "instance").mkdir()
     caplog.set_level(logging.INFO)
-    for text, reason in ((HEAD.replace("synthetic", "x"), "layer_invalid"), (HEAD + OPENAI + RULE + TEXT_JOB, "key_missing")):
+    for text, reason in ((HEAD.replace("synthetic", "x"), "layer_invalid"), (HEAD + OPENAI + TEXT_JOB, "job_without_egress")):
         caplog.clear()
         monkeypatch.setenv("KOS_MODELS_CONFIG", write(tmp_path, text))
         assert cli.main(["serve", "--instance", str(tmp_path / "instance")]) == 6
@@ -384,14 +398,14 @@ def test_the_embed_probe_runs_isolated_with_the_expected_answers(tmp_path):
 # ---- the example file --------------------------------------------------------------------------------------------
 
 
-def test_the_example_holds_no_secret_and_is_valid_apart_from_its_placeholder_keys(tmp_path, capsys, monkeypatch):
+def test_the_example_holds_no_secret_and_is_valid_with_its_placeholder_keys_waited_for(tmp_path, capsys, monkeypatch):
     source = Path(__file__).resolve().parents[3] / "docs" / "models.example.toml"
     text = source.read_text()
     path = write(tmp_path, text)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    assert cli.main(["config", "check", "--config", path, "--json"]) == 2
+    assert cli.main(["config", "check", "--config", path, "--json"]) == 0
     answer = json.loads(capsys.readouterr().out)
-    assert {error["reason"] for error in answer["errors"]} == {"key_missing"}
+    assert {row["reason"] for row in answer["waiting_keys"]} == {"key_missing"}
     weights = {row["job"]: row["weights"] for row in answer["jobs"] if row["weights"]}
     assert weights == {"recognize_speech": "missing"}   # search runs on the cloud provider; local runtimes are in comments
     # Generic rules: no secret-looking string, no absolute path but the placeholder, no host but public API hosts
@@ -529,9 +543,9 @@ def test_the_store_migrates_from_schema_six_and_keeps_jobs_not_run(tmp_path, cap
     store.close()
     assert any("MIGRATION_STARTED" in m and "from_version=6" in m for m in caplog.messages)
     # The chain from schema 6 runs to the store's current version (7 added `convert_jobs_not_run`; 8, the layer's
-    # publication sequence and fragment metadata, SPEC-031's migration rule; 9, the kept base of SPEC-114; 10, the file's names of SPEC-113), and the
+    # publication sequence and fragment metadata, SPEC-031's migration rule; 9, the kept base of SPEC-114; 10, the file's names of SPEC-113; 11, the methods), and the
     # jobs-not-run column is kept.
-    assert SCHEMA_VERSION == 10
+    assert SCHEMA_VERSION == 11
     assert any("MIGRATION_FINISHED" in m and f"to_version={SCHEMA_VERSION}" in m for m in caplog.messages)
     with closing(sqlite3.connect(instance / "door.sqlite3")) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
@@ -654,10 +668,10 @@ def test_each_key_goes_only_to_its_own_provider_and_request_parameters_to_their_
 def test_the_check_says_key_state_in_words_and_json(tmp_path, capsys, monkeypatch):
     path = write(tmp_path, HEAD + OPENAI + RULE + TEXT_JOB + WHISPER + '[jobs.recognize_speech]\nuse = ["whisper_local"]\n')
     monkeypatch.delenv("STUB_KEY", raising=False)
-    assert cli.main(["config", "check", "--config", path, "--json"]) == 2
+    assert cli.main(["config", "check", "--config", path, "--json"]) == 0
     answer = json.loads(capsys.readouterr().out)
-    assert answer["valid"] is False and answer["errors"] == [
-        {"reason": "key_missing", "path": "providers.openai.key", "variable": None, "line": None, "provider": "openai"}]
+    assert answer["valid"] is True and answer["errors"] == [] and answer["waiting_keys"] == [
+        {"provider": "openai", "reason": "key_missing", "jobs": ["harness_generate"], "place": {"source": "env", "name": "STUB_KEY"}}]
     row = next(r for r in answer["jobs"] if r["job"] == "harness_generate")
     assert (row["key_source"], row["key"], row["egress"]) == ("env", "missing", "all")
     assert next(r for r in answer["jobs"] if r["job"] == "recognize_speech")["weights"] == "missing"

@@ -58,7 +58,7 @@ def test_a_due_date_a_quote_does_not_hold_stays_in_the_draft_only(tmp_path):
 def test_without_a_reference_date_a_relative_date_is_kept_as_unresolved_with_no_reading():
     assert batch_mod._unresolved("Friday", None) is True
     assert batch_mod._unresolved("15 May 2031", None) is False          # an absolute day needs no reference
-    assert batch_mod._unresolved_reading("March 2031", {"year": 2031, "month": 3, "day": None}, None) is None
+    assert batch_mod._unresolved_reading("Friday", {"year": None, "month": 5, "day": None}) is None
     assert batch_mod._unresolved("Friday", __import__("datetime").date(2031, 5, 12)) is True
     assert batch_mod._unresolved("15 May 2031", __import__("datetime").date(2031, 5, 12)) is False
 

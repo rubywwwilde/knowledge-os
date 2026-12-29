@@ -24,6 +24,7 @@ _PREPOSITIONS = ("as of", "с", "со", "от", "до", "по", "на", "к", "�
 _PREP_RE = re.compile(r"^(?:" + "|".join(re.escape(p) for p in _PREPOSITIONS) + r")\s+")
 _TIME_RE = re.compile(r"\s+(?:(?:в|at)\s+)?\d{1,2}:\d{2}$")
 _YEAR_SUFFIX = r"(?:\s+(?:года?|г\.?))?"
+TRAILING = " \t.,;:!?"          # what closes a sentence or a clause is no part of the date before it
 
 
 class DateError(Exception):
@@ -43,6 +44,10 @@ class Span:
     lo: dt.date
     hi: dt.date
     precision: str
+
+
+def strip_trailing(value: str) -> str:
+    return value.strip().rstrip(TRAILING).strip()
 
 
 def parse_iso(text: str) -> dt.date | None:
@@ -88,7 +93,7 @@ _DIGITS = re.compile(r"\d+")
 
 def _digit_runs(text: str) -> list[int]:
     """The digit runs of the date as written, a trailing time of day (`10:30`) left out: it is no part of the date."""
-    return [int(run) for run in _DIGITS.findall(_TIME_RE.sub("", re.sub(r"\s+", " ", text.strip().lower())))]
+    return [int(run) for run in _DIGITS.findall(_TIME_RE.sub("", re.sub(r"\s+", " ", strip_trailing(text).lower())))]
 
 
 def _whole(value) -> int | None:
@@ -113,6 +118,11 @@ def reading_fits(text: str, reading) -> bool:
     if not all(run in parts for run in runs):
         return False
     return all(c is None or c in runs for c in (year, day))
+
+
+def digit_runs(text: str) -> set:
+    """The numbers a date as written holds."""
+    return set(_digit_runs(text))
 
 
 def has_digit(text: str) -> bool:
@@ -147,12 +157,13 @@ def _from_reading(text: str, ref: dt.date | None, reading: dict) -> Span | None:
 
 def resolve(text: str, ref: dt.date | None, reading: dict | None = None) -> Span:
     """The span a date as written stands for, against `ref` when it needs one (no year, or relative). A fitting `reading` of the
-    model comes first; the closed month tables are used only when there is none (SPEC-326 B5)."""
+    model comes first; the closed month tables are used only when there is none (SPEC-326 B5). Trailing punctuation is left out here, for
+    every reader alike: a date that closes its sentence is the same date in the check of an answer and at the entry to the graph."""
     if reading is not None and reading_fits(text, reading):
         found = _from_reading(text, ref, reading)
         if found is not None:
             return found
-    x = re.sub(r"\s+", " ", text.strip().lower())
+    x = re.sub(r"\s+", " ", strip_trailing(text).lower())
     x = _PREP_RE.sub("", x, count=1)
     x = _TIME_RE.sub("", x)
     try:

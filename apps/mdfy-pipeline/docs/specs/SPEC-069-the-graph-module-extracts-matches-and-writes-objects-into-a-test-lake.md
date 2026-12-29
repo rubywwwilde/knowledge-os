@@ -210,7 +210,7 @@ below and the text further down differ, this paragraph wins and the lines it nam
     - **The order.** `--all` orders the contents by their **day**: the resolved document date, or, without one, the UTC
       date of the weak modification time (step 5); a content with neither comes last. Within one day a content with a
       document date comes before one with only a weak date, then by content ID. A note without a document date thus
-      sits among the dated ones by its file's date. SPEC-074's fill and backfill use the same order.
+      sits among the dated ones by its file's date. A note whose header writes no year is ordered by its weak modified day. SPEC-074's fill and backfill use the same order.
     - **The extractor version rises** (the draft stores what the guard refused, and a decision may change): the single
       run's to `2.3`, the staged run's to `3.3` (SPEC-074).
     - AC-18 checks it.
@@ -1215,6 +1215,12 @@ below and the text further down differ, this paragraph wins and the lines it nam
         like any other (cause `merge_unquoted`, or `alias_hint` as revision 4 says) and goes to the second look.
         Exemption (b) (the owner by name), (c)–(e) and the order of the checks are unchanged. The rule names no word,
         type or language; it is `stands`'s word rule applied to the note.
+      - **A name in a table (29 December 2026).** A name is looked for in the note's text as written and, beside it, in a reading
+        where the tags of a table, `<br>`, references, escapes and the signs `< > | = ~` stand apart from the words. In that
+        reading a name is in the note when one cell holds every word of it, or when the cells of one row (`<tr>`) that hold words of
+        the name and no other word hold every word of it together (a table written with pipes is found in the text as written); a quote names an object only when one cell holds the name. A
+        fill reads the stored text and, beside it, its items' own passages. Neither the stored keys nor the note's text that a
+        model reads are made from this reading.
       - **The rule layer reads the same evidence.** Exemption (a) exists because an equal key is the rule layer's own
         evidence (amendment 28): an item whose pick the guard refuses, and whose name has a rule hit on that same
         object, is enriched by the rule all the same (step 11's branch "exactly one strong rule hit"). So grounding
@@ -2920,9 +2926,9 @@ below and the text further down differ, this paragraph wins and the lines it nam
       new ending.
     - **2. An object left with no current assertion goes to the trash.**
       - **When.** In SPEC-070's entry, right after step 4 (statuses and the projection) of a batch whose withdrawal ran
-        (complete, no refused claim). The check covers each object that is the subject, or the object value, of an
+        ([SPEC-070](SPEC-070-assertions-and-the-projection-of-current-links-and-values.md), "Withdrawal"). The check covers each object that is the subject, or the object value, of an
         assertion this batch withdrew. Nothing else triggers it: fill and backfill batches (`complete: false`), a batch
-        with a refused claim and `kos-graph project` never trash anything, and there is no sweep command.
+        with a refused claim other than `object_in_trash` and `kos-graph project` never trash anything, and there is no sweep command.
       - **Which objects. All of these must hold:**
         - (a) this module made it on this Lake: a row of `asrt_refs` under this Lake's marker;
         - (b) its type is not one code makes: not `content`, `meeting_recording`, `assertion` or `system_work`
@@ -2931,7 +2937,8 @@ below and the text further down differ, this paragraph wins and the lines it nam
         - (d) at least one assertion of this Lake names it, as subject or object value, and after step 4 every such
           assertion is `withdrawn`;
         - (e) it is not touched in the app, as far as the Lake's MCP lets code see (below);
-        - (f) it is not in the trash already, and not in `asrt_emptied` as restored.
+        - (f) it is not in the trash already, and not in `asrt_emptied` as restored. An object a person put in the trash gets
+          a row with `reason` `trashed_by_person` and no `trash` write.
       - **Touched in the app.** The MCP shows no author of a change, so code reads the object once (`get_object`) and
         takes it as touched when any of these holds:
         - its Lake name differs from the index's name for it (`idx_objects.name`, where the index has it);
@@ -2940,12 +2947,14 @@ below and the text further down differ, this paragraph wins and the lines it nam
         - after the projection, a property holds a value other than an alias or the partner side of an assertion's Subject
           or Object, that is, a link, value or text no withdrawn assertion of this module accounts for;
         - it has an alias the index does not hold for it (where the index has it).
+        - an entry noted a person's work on a value or a link of a fact that names it (`asrt_status_changes`, `set_by_hand` or
+          `removed_by_hand`).
 
         A touch that leaves none of these traces, such as only looking at the object, cannot be seen (open question 22).
       - **What code does.**
         - One `trash` write (the app's tool, unchanged), one row of `asrt_emptied`, and `OBJECT_TRASHED`.
         - `asrt_emptied` is new and append-only, added by a store step. Its columns are `lake_marker`, `lake_id`, `run`,
-          `batch_id`, `file`, `content_id`, `assertions` (how many were withdrawn), `reason` (`no_current_assertion`),
+          `batch_id`, `file`, `content_id`, `assertions` (how many were withdrawn), `reason` (`no_current_assertion`, `trashed_by_person`),
           `held_at` and `released_at` (the hold above; null otherwise), `trashed_at` (null while held), and the restore
           fields `restored_at`, `restored_by` (`command`, `claim` or `app`),
           `restored_who` and `restored_basis` (the `--by` and `--basis` of a command; null otherwise), `restore_run`, and
@@ -2988,7 +2997,7 @@ below and the text further down differ, this paragraph wins and the lines it nam
           `emptied list --mcp URL`, and sets `restored_by: app` (`OBJECT_RESTORED reason=app`).
         - (3) A claim. A batch whose declaration or claim names an object that `asrt_emptied` holds as trashed and not
           restored restores it first, in step 1 (identity): one `restore` write, `restored_by: claim`, `OBJECT_RESTORED
-          reason=claimed`. So the claims are not refused `object_not_found`, and the object keeps its ID. For this reason
+          reason=claimed`. So the claims are not refused `object_not_found`, and the object keeps its ID. A row `trashed_by_person` is not restored by a claim. For this reason
           the matching index keeps a trashed object.
 
         An object restored by any of the three ways is never trashed by code again.
@@ -3289,7 +3298,7 @@ below and the text further down differ, this paragraph wins and the lines it nam
       - **SPEC-070's check at entry** *[amendment 39, after its reading R5-S1]*. `enter` refuses a claim
         `as_written_not_in_quote` when its date mention is not in its quote. A date with a mark inside it, such as
         `**12** ноября` with `as_written` "12 ноября", would be found by marks and then refused at entry. A batch
-        with a refused claim withdraws nothing and, under amendment 37, trashes nothing. So `enter` looks for the
+        with a refused claim other than `object_in_trash` withdraws nothing and, under amendment 37, trashes nothing. So `enter` looks for the
         mention in the quote as written first, then in the quote's plain view, with the hard boundaries and the cell
         pipes of the checks above. It uses the same function as the finder (`quotes.plain`). A claim is refused only
         when both fail. SPEC-070's refusal list is marked. This was chosen over dropping such mentions in the batch:
@@ -3442,7 +3451,10 @@ URL as SPEC-070's commands do.
   another in the order given. `--all` lists the files with `list_objects` (`typeId` `system:file`), asks `processing`
   for their file IDs in pages of 200, keeps each content whose version is `final` and `ready` once, reads its note
   (step 3) and orders the contents by their day: the resolved document date, or else the UTC date of the resolved weak
-  date (step 5), a content with neither last; within a day a document date first; then by content ID *[amendment 25]*. `URL` is the app's `/mcp` (or `KOS_GRAPH_MCP_URL`). `--again` makes a new
+  date (step 5), a content with neither last; within a day a document date first; then by content ID *[amendment 25]*.
+  A content whose every file is out of a watched folder (`not_watched`) is skipped with that reason and nothing entered from
+  it is withdrawn; a content also held by a file in a watched folder is taken from that file. A state of one file is that
+  note's result and never ends the command. `URL` is the app's `/mcp` (or `KOS_GRAPH_MCP_URL`). `--again` makes a new
   run even where the shortcut below would answer `unchanged`. `--today` is passed to SPEC-070's entry as today (the
 command run's UTC date when not given).
 - `kos-graph show --data DIR --mcp URL --content-id ID [--run RUN]` prints the latest (or the given) run's draft with
@@ -3483,8 +3495,8 @@ A note run's results and reasons, in `run_runs` and in `NOTE_RUN_FINISHED`:
 |---|---|
 | `done` | — |
 | `unchanged` | `unchanged`, `epoch_updated` |
-| `skipped` | `no_note`, `not_final`, `not_enriched`, `reader_not_supported`, `transcripts_not_allowed` *[amendment 34]*; `no_note` is logged and counted but leaves no `run_runs` row, as AC-2 asks no write *[2026-12-07, defect fix]* |
-| `not_done` | `model_not_configured`, a refusal `extract_graph_job` or `resolve_key` answers (`key_missing`, `job_without_egress`, …), `base_url_not_https` *[amendment 26, rev 2]*, `layer_not_allowed`, `prompt_not_filled`, `note_too_long`, `model_unavailable`, `provider_refused` *[amendments 25–26, reading]*, `egress_not_allowed` *[amendment 27]*, `schema_failed`, `stopped` (week 51) |
+| `skipped` | `no_note`, `not_final`, `not_enriched`, `not_watched`, `version_changed`, `reader_not_supported`, `transcripts_not_allowed` *[amendment 34]*; `no_note` is logged and counted but leaves no `run_runs` row, as AC-2 asks no write *[2026-12-07, defect fix]* |
+| `not_done` | `model_not_configured`, a refusal `extract_graph_job` or `resolve_key` answers (`key_missing`, `job_without_egress`, …), `base_url_not_https` *[amendment 26, rev 2]*, `layer_not_allowed`, `prompt_not_filled`, `note_too_long`, `version_changed`, `identity_unavailable`, `model_unavailable`, `provider_refused` *[amendments 25–26, reading]*, `egress_not_allowed` *[amendment 27]*, `schema_failed`, `stopped` (week 51) |
 
 ### One run
 
@@ -3541,14 +3553,14 @@ A note run's results and reasons, in `run_runs` and in `NOTE_RUN_FINISHED`:
      content, read with `get_object` on a file ID `processing` names for the content (the smallest file ID when there
      are several); in fed mode the server sends it with the note. None when no file holds the content.
    - **The document date** (`document_date`): the header's identity `Date` row, resolved with SPEC-070's closed date
-     grammar ("Dates: from as written to an interval") as a `holds_at` mention, against the modification time's UTC date
-     as its reference, after trailing punctuation is removed from the row's value (`22.10.` is read as `22.10`, the
-     grammar's `DD.MM`). It is set only when it resolves to a single day: a date with its year resolves alone; a day and
-     a month without a year (`22.10.`, `15 сентября`) resolves against the modification time and is null when there is
-     none; a month, a year, a period, prose outside the grammar, or no identity date gives null. The row as written
-     stays in the draft whatever happens.
-   - **The meeting date** (`meeting_date`): the recorded meeting's date (step 6), resolved the same way; for a meeting
-     note it is the same row, so it equals the document date.
+     grammar ("Dates: from as written to an interval") as a `holds_at` mention, with no reference date. It is set only
+     when the row by itself names a single day, its year included. A day and a month without a year (`22.10.`,
+     `15 сентября`), a relative day (`today`), a month, a year, a period, prose outside the grammar, or no identity date
+     gives null. The file's modification time never completes a date, since a copy resets it. The row as written stays in
+     the draft whatever happens, and a full date of the note that is shown to be the document's or the meeting's own may
+     complete it.
+   - **The meeting date** (`meeting_date`): the recorded meeting's date (step 6), resolved the same way and completed by
+     the same rule; for a meeting note it is the same row, so it equals the document date.
 
    A claim that needs a reference when all three are null is refused by SPEC-070 (`no_reference`); the run counts it
    and the draft keeps it.
@@ -3825,7 +3837,7 @@ This specification's own events:
 | `SECOND_LOOK_DECIDED` • | 8 | `pairs`, `same`, `merged`, `conflict`, `not_same`, `no_quote`, `quote_not_found`, `not_answered`, `answer_invalid`, `call_failed`, `cost` *[amendment 28, revision 2]*, `quote_too_long`, `no_answer`, `unused` *[amendment 28, revision 2, reading]* |
 | `BATCH_BUILT` • | 7 | `objects` (declared), `claims`, `by_model`, `by_code`, `dates_kept`, `parties_unresolved`, `complete`, `links_self` (link items whose two ends resolve to one object, so no claim) *[amendment 29, reading]* |
 | `CLAIMS_HANDED` • | 8 | `claims`, `recorded`, `unchanged`, `refused`, `refs` (SPEC-070's answer) |
-| `NOTE_RUN_SKIPPED` • | 9 | `reason` (`unchanged`, `epoch_updated`, `not_final`, `not_enriched`, `no_note`, `reader_not_supported`, `transcripts_not_allowed` *[amendment 34]*) |
+| `NOTE_RUN_SKIPPED` • | 9 | `reason` (`unchanged`, `epoch_updated`, `not_final`, `not_enriched`, `not_watched`, `version_changed`, `no_note`, `reader_not_supported`, `transcripts_not_allowed` *[amendment 34]*) |
 | `NOTE_RUN_FINISHED` • | 9 | `result`, `reason`, `created`, `enriched`, `aliases`, `aliases_script_refused` *[amendment 25]*, `merges_unquoted` (a fill run's ~~0~~ its hint-only rule hits *[amendment 28, revision 4]*) *[amendment 28]*, `merges_hint_only` *[amendment 28, revision 4]*, `repeats` (a fill's 0), `key_ungrounded` *[amendment 29, reading]*, `form_weak` *[amendment 29, revision 2]*, `second_look_asked`, `second_look_same`, `second_look_refused` (a fill run's 0) *[amendment 28, revision 2]*, `claims`, `refused`, `possibly_same`, `calls`, `tokens_in`, `tokens_out`, `cost` *[amendment 26]*, `ms`, `trashed`, `task_names_with_doer` *[amendment 37]*, `retyped` (SPEC-074 Amendment 6), `by_given_name`, `given_name_refused` *[amendment 38]* |
 | `TASK_NAME_HAS_DOER` • | 6 | function `match`; `count` (Task items whose name holds a form of their `assigned_to` endpoint); only when above 0 *[amendment 37]* |
 | `INDEX_CHECKED` | 8 | `aliases_checked`, `aliases_failing` *[amendment 25]* |
@@ -4027,7 +4039,7 @@ server's and the module's stderr. Invented data only; no file of the stand enter
   (b) the run is `done` with a new draft kept beside the earlier one; no `OBJECT_CREATED` names an object an earlier
   run created (no declared ref is created a second time); every claim it makes whose key the earlier note's batch
   entered is answered `unchanged`; what the new note no longer claims is withdrawn (the batch is complete, SPEC-070's
-  "Withdrawal"), or, when the batch had a refused claim, nothing is withdrawn and `WITHDRAWAL_SKIPPED
+  "Withdrawal"), or, when the batch had a refused claim other than `object_in_trash`, nothing is withdrawn and `WITHDRAWAL_SKIPPED
   reason=refused_claims` is logged, with the refused claims counted in `CLAIMS_HANDED`; the events added equal the Lake events of the command's `LAKE_WRITE` events.
 - **Trace:** (a) `NOTE_RUN_SKIPPED reason=unchanged`; (b) `NOTE_RUN_STARTED`, `MODEL_CALL_SENT`, `CLAIMS_HANDED`,
   SPEC-070's `WITHDRAWN` or `WITHDRAWAL_SKIPPED`, `NOTE_RUN_FINISHED`.
@@ -5586,7 +5598,7 @@ The Concept half of the live check waits for Concept.
 
     These are never candidates: an object with one current assertion from another file, and an object no withdrawn
     assertion names.
-  - (iv) A batch with `complete: false`, one with a refused claim, and `kos-graph project` trash nothing.
+  - (iv) A batch with `complete: false`, one with a refused claim other than `object_in_trash`, and `kos-graph project` trash nothing.
     *[amendment 37, after round 2 of the reading]* The hold:
     - a batch whose run has the same `extractor_version` and `prompt_digest` as the file's previous complete batch,
       and that would trash 3 of the 4 objects it supported, trashes nothing. It logs `EMPTY_HELD would=3

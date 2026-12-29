@@ -14,6 +14,7 @@ import {
   stageNote,
   stageWords,
   stateSentence,
+  waitingLines,
   wordsOf
 } from "./models.ts"
 
@@ -112,6 +113,7 @@ function Answer(props: { readonly answer: Models }): JSX.Element {
       fallback={<p role="status" class="kos-hint">{sentence()}</p>}
     >
       <For each={headLines(props.answer)}>{(line) => <p class="kos-hint">{line}</p>}</For>
+      <For each={waitingLines(props.answer)}>{(line) => <p role="status" class="kos-hint">{line}</p>}</For>
       <For each={props.answer.stages}>
         {(stage) => (
           <section class="kos-models-stage">

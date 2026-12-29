@@ -28,7 +28,7 @@ from time import monotonic
 from typing import NamedTuple
 from uuid import uuid7
 
-from . import dependencies, door_steps, failure_classes, not_run, page_gate, page_outcomes, vision_trace
+from . import dependencies, door_steps, failure_classes, methods, not_run, page_gate, page_outcomes, vision_trace
 from .converters import docling_comparison, docling_route
 from .reader import SourceError, check_source_identity
 
@@ -72,6 +72,7 @@ class Unread:
     first: str | None     # when the file was first converted since then
     at: str               # when its note was made
     returned: bool = False  # one start was given back, because the page model or Docling was away; a later one counts
+    keys: int = 0           # of the pictures an outage left, those that were not asked for at all: the model's key was not there
 
 
 def rank(entry: Unread) -> tuple[int, int]:
@@ -116,6 +117,21 @@ def today(entries: list, digest: str, reads_whole) -> list:
     return [{**entry, "reason": SET_UP_SINCE} if changed else entry for entry, changed in zip(entries, of_settings)]
 
 
+def still_unread(entries: list, reason: str, *, nothing_read: bool) -> list:
+    """The count beside a note that stayed when a person started its file again (`door_steps.page_text_lost`): what nobody had read is
+    still unread, now for the reason that kept the page model from it this time. Only when the model did not answer, or refused all of
+    it (`nothing_read`): any other reason was said of one picture whose text would have been lost, and may be one that asks nothing of
+    the person."""
+    count: dict[tuple[str, str], int] = {}
+    of_all = reason in page_gate.OUTAGE or reason == "model_refused" and nothing_read
+    for entry in entries:
+        key = entry["job"], entry["reason"]
+        if key[0] == "read_pages" and of_all and key[1] not in NOT_LOST | SAME_AGAIN:
+            key = key[0], reason
+        count[key] = count.get(key, 0) + entry["units"]
+    return [{"job": job, "reason": why, "units": units} for (job, why), units in count.items()]
+
+
 def load(db, item_id: str | None = None, reads_whole=lambda digest: False) -> dict[str, Unread]:
     """The files with unread pictures, by today's settings; every file, or one."""
     mark, params = ("", ()) if item_id is None else (" AND item_id = ?", (item_id,))
@@ -136,7 +152,7 @@ def load(db, item_id: str | None = None, reads_whole=lambda digest: False) -> di
             sum(entry["units"] for entry in entries if entry["reason"] in page_gate.OUTAGE),
             sum(entry["units"] for entry in entries if entry["reason"] == "text_incomplete"), bool(lost - SAME_AGAIN),
             row["describe"], history.again and row["describe"] == "waiting", history.starts, history.last, history.closed, history.first,
-            row["stage_at"], history.returned)
+            row["stage_at"], history.returned, sum(entry["units"] for entry in entries if entry["reason"] in page_gate.KEYS))
     return found
 
 
@@ -157,7 +173,7 @@ def _readings(db, item_id: str, epoch: int) -> _History:
                           f"('restarted', 'converted', '{STARTED}', '{ENDED}') ORDER BY seq", (item_id,)):
         fields = json.loads(row["fields"])
         if row["change"] == "restarted":
-            again = row["seq"] == epoch and fields.get("step") == "describe"
+            again = row["seq"] == epoch and fields.get("step") == "describe" and not fields.get("given_back")
             if "step" not in fields and "epoch" not in fields:      # neither the description alone nor a published reading
                 starts, returned, last, closed, first = 0, False, None, False, None
         elif row["change"] == "converted":
@@ -196,10 +212,11 @@ def _now() -> str:
 
 
 def stored_route(store, item_id: str) -> str | None:
-    """The reader that made the file's base: the route of its last finished conversion that converted anything."""
+    """The reader that made the file's base: the route of its last finished conversion that converted anything. A whole start that failed
+    and gave the note back converted nothing."""
     for row in store.db.execute("SELECT fields FROM events WHERE item_id = ? AND change = 'step_finished' ORDER BY seq DESC", (item_id,)):
         fields = json.loads(row["fields"])
-        if fields.get("step") == "convert" and fields.get("route") != "reused":
+        if fields.get("step") == "convert" and fields.get("outcome") == "done" and fields.get("route") != "reused":
             return fields.get("route")
     return None
 
@@ -218,13 +235,14 @@ def publish(store, item, number: int, unit: str, result, duration: int, *, paid:
             """UPDATE items SET epoch = ?, reason = NULL, stage_at = ?, note = ?, note_sha256 = ?, note_bytes = ?,
                convert_pages = ?, convert_model = ?, convert_jobs_not_run = ?, provenance = ?,
                describe = 'waiting', describe_reason = NULL, describe_at = ?, describe_model = NULL,
-               legacy_description = 0, base_note = NULL, previous_note = NULL, previous_note_sha256 = NULL, previous_epoch = NULL
+               legacy_description = 0, base_note = NULL,
+               convert_method = ?, describe_method = NULL, describe_rules = NULL, reread_failed = NULL, reread_step = NULL
                WHERE item_id = ? AND epoch = ? AND convert = 'done' AND describe IS NOT 'done'""",
             (number, at, json.dumps(note, ensure_ascii=False), *store._note_size(note),
              json.dumps(result.pages) if result.pages is not None else None, result.model,
              json.dumps(list(result.jobs_not_run)) if result.jobs_not_run else None,
              json.dumps(result.provenance, ensure_ascii=False) if result.provenance is not None else None,
-             at, item_id, item["epoch"]))
+             at, methods.of_reading(item["kind"]), item_id, item["epoch"]))
         if changed.rowcount != 1:
             raise RuntimeError("the file's epoch has changed")
         store._event(item_id, "restarted", at, epoch=number)
@@ -260,7 +278,8 @@ def clean_up(store, say) -> None:
                 say(9, "PAGES_READING_ENDED", item_id=item_id, sha256=item["sha256"], reading=number, outcome="lost",
                     unread=before.units if before else 0)
     for item_id, number in latest.items():
-        docling_route.prune(store.item_light(item_id)["sha256"], number)      # epochs only grow: nothing before the number is in use
+        item = store.item(item_id)
+        docling_route.prune(item["sha256"], min(number, store.used_from(item)))      # epochs only grow: nothing before them is in use
 
 
 # ---- the worker --------------------------------------------------------------------------------------------------------------
@@ -285,7 +304,7 @@ class LaterReading:
     """The worker's side. Methods are called under the Door's condition unless they say otherwise."""
 
     def __init__(self, door, row):
-        self.door, self.row = door, row                       # the row of the page model's endpoint; None without a local one
+        self.door, self.row = door, row                       # the row of the page model; None without one that is ever asked again
         self.running: tuple[str, int] | None = None           # (item, number) while a reading runs
         self.released = False
         self._seen: dict[str, tuple[str, float]] = {}         # dependency -> its last verdict and when it was checked
@@ -303,6 +322,16 @@ class LaterReading:
 
     # -- what is left to read -----------------------------------------------------------------------------------------------------
 
+    def _again(self, unread) -> int:
+        """Of the pictures of a file (`Unread` or its receipt's outcomes), those to ask for again without a person: all that an outage of a
+        local page model left; of a cloud one, which costs money, only those it was never asked for, because its key was not there."""
+        return unread.outage if self.row.probed else unread.keys
+
+    def _limit(self) -> int:
+        """Readings a file has without a person: one with a cloud page model. A start that a stop of the service ended is not counted
+        (`_readings`), as with a first conversion: what the model had answered by then is lost, and asked and paid for again."""
+        return MAX_READINGS if self.row.probed else 1
+
     def judge(self) -> bool:
         """Outside the lock, between two turns: read the receipts of the next files whose counts name an outage. The receipt decides, the
         counts only find the files: a scan that the second local reader read has nothing left. True when there was something to do."""
@@ -313,14 +342,14 @@ class LaterReading:
             for item_id in [item_id for item_id in self._judged if item_id not in door.store.unread]:
                 del self._judged[item_id]
             found = [(entry, door.store.db.execute("SELECT kind, provenance, note_sha256 FROM items WHERE item_id = ?", (entry.item_id,)).fetchone())
-                     for entry in [entry for entry in door.store.unread.values() if entry.outage and entry.describe != "done"
+                     for entry in [entry for entry in door.store.unread.values() if self._again(entry) and entry.describe != "done"
                                    and self._judged.get(entry.item_id, (None,))[0] != entry.epoch][:JUDGE_BATCH]]
         for entry, row in found:
             outcomes = self._stored(entry.sha256, row)
             with door.changed:
-                self._judged[entry.item_id] = entry.epoch, None if outcomes is None else outcomes.outage
+                self._judged[entry.item_id] = entry.epoch, None if outcomes is None else self._again(outcomes)
             self._say(8, "PAGES_RECEIPT_READ", entry.item_id, entry.epoch, sha256=entry.sha256,
-                      outcome="not_comparable" if outcomes is None else "judged", unread=0 if outcomes is None else outcomes.outage)
+                      outcome="not_comparable" if outcomes is None else "judged", unread=0 if outcomes is None else self._again(outcomes))
         return bool(found)
 
     @staticmethod
@@ -334,7 +363,7 @@ class LaterReading:
     def _left(self, entry: Unread) -> int:
         """Pictures an outage left. Until the receipt is read, the counts stand."""
         epoch, left = self._judged.get(entry.item_id, (None, None))
-        return left or 0 if epoch == entry.epoch else entry.outage
+        return left or 0 if epoch == entry.epoch else self._again(entry)
 
     def _described_here(self) -> bool:
         """Whether a description is set up at all."""
@@ -346,7 +375,7 @@ class LaterReading:
         where that costs money."""
         if not self.needs or entry.again or entry.closed or entry.describe == "done" or not self._left(entry):
             return False
-        if entry.starts >= MAX_READINGS and not self._is_running(entry.item_id):
+        if entry.starts >= self._limit() and not self._is_running(entry.item_id):
             return False
         return entry.describe == "waiting" or not self._described_here() or self.door._local_recipient()
 
@@ -440,12 +469,17 @@ class LaterReading:
 
     def saw(self, name: str, state: str) -> None:
         needs = [row.name for row in self.needs]
-        if name in needs:
+        if name in needs or self.row is not None and name == self.row.name:      # the page model's is kept without Docling too: `checks`
             self._seen[name] = state, monotonic()
         elif state == "up" and self.door._dep[name].down:
             for need in needs:         # both were away: ask anew before the descriptions go on without the pictures
                 if self._seen.get(need, ("",))[0] == "down":
                     del self._seen[need]
+
+    def ask_anew(self) -> None:
+        """A person starts a file again: a page model that was away is asked before the conversion, however lately it was looked at."""
+        if self.row is not None:
+            self._seen.pop(self.row.name, None)
 
     def is_down(self) -> bool:
         """The page model: while it is away no picture is sent."""
@@ -553,7 +587,7 @@ class LaterReading:
         door.changed.notify_all()
         trace = door._unit_trace(item, number, unit, operation, dependencies.CONVERT)
         trace(8, "PAGES_READING_STARTED", reading=number, from_epoch=item["epoch"], unread=ready[0].units, readings=ready[0].starts + 1,
-              limit=MAX_READINGS)
+              limit=self._limit())
         return item, number, unit, trace, monotonic(), ready[0].units
 
     def release(self) -> bool:
@@ -650,7 +684,10 @@ class LaterReading:
         unread, duration = unread_units(result.jobs_not_run), int((monotonic() - started) * 1000)
         pictures = {"gained": verdict.gained, "lost": verdict.lost}
         entry = store.unread.get(item_id)
-        given_back = away and entry is not None and not entry.returned        # once, as A1 does; a file that ends each start so has an end
+        # Once, as A1 does; a file that ends each start so has an end. A cloud model may have been paid for some of the pictures: then only a
+        # reading in which it accepted no request at all, because of its key, is given back.
+        unpaid = result.model is None and all(entry["reason"] in page_gate.KEYS for entry in result.jobs_not_run or ())
+        given_back = away and entry is not None and not entry.returned and (self.row.probed or unpaid)
         returned = {"given_back": True} if given_back else {}
         try:
             outcome = self._refusal(item, result, verdict)
@@ -670,7 +707,7 @@ class LaterReading:
                 else:
                     store._refresh_skipped(item_id)
         if outcome is None:
-            docling_route.prune(item["sha256"], number)      # as after every conversion
+            docling_route.prune(item["sha256"], store.used_from(store.item(item_id)))      # as after every conversion
             trace(8, "PAGES_READ", reading=number, unread=unread, unread_before=before, **pictures, counted=not given_back,
                   note_sha256=result.note["sha256"], ms=duration)
             return

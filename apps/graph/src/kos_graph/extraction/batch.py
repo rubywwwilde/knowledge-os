@@ -47,14 +47,8 @@ class Built:
     link_claims: dict = field(default_factory=dict)  # link item key -> claim index (a fill covers a link class by what was recorded)
     sources: dict = field(default_factory=dict)      # claim index -> the draft item the claim came from (SPEC-326: its modality, speaker, doer_text...)
     doubts: dict = field(default_factory=dict)       # claim index -> names of the same-name objects a link end by label may mean (SPEC-326)
-
-
-def _reference_day(references) -> dt.date | None:
-    doc = references.document_date
-    meeting = references.meeting_date
-    chosen, _ = dates_mod.choose_reference(dt.date.fromisoformat(doc) if doc else None,
-                                           dt.date.fromisoformat(meeting) if meeting else None, references.modified_at)
-    return chosen
+    left_out: dict = field(default_factory=dict)     # claim index -> the dates as written that the note gives this fact and its row does not hold
+    written_again: dict = field(default_factory=dict)       # claim index -> the other writings of its due date, shown to be the same day
 
 
 def _change(item):
@@ -69,13 +63,13 @@ def _fitting(as_written: str, reading):
     return reading if reading is not None and dates_mod.reading_fits(as_written, reading) else None
 
 
-def _day_of(as_written: str, ref, reading=None) -> bool:
-    """Whether SPEC-070's grammar, or a fitting reading, resolves the date as written to a single day against the reference date."""
+def _day_of(as_written: str, ref, reading=None) -> dt.date | None:
+    """The single day SPEC-070's grammar, or a fitting reading, resolves the date as written to against the reference date, or None."""
     try:
         span = dates_mod.resolve(reference_mod.strip_trailing(as_written), ref, _fitting(as_written, reading))
     except dates_mod.DateError:
-        return False
-    return span.lo == span.hi
+        return None
+    return span.lo if span.lo == span.hi else None
 
 
 def _unresolved(as_written: str, ref, reading=None) -> bool:
@@ -88,10 +82,65 @@ def _unresolved(as_written: str, ref, reading=None) -> bool:
     return span.lo != span.hi
 
 
-def _unresolved_reading(as_written: str, reading, ref=True):
-    """The reading stored beside a due date that names no day: the model's fitting reading, and only when the text holds a digit run, so
-    each component it holds equals a digit run of the text and a word read as a month is never stored. None with no reference date."""
-    return _fitting(as_written, reading) if ref is not None and dates_mod.has_digit(as_written) else None
+def _unresolved_reading(as_written: str, reading):
+    """The reading stored beside a date that names no single day: the model's fitting reading, and only when the text holds a digit run, so
+    a word alone read as a month is never stored; else the day and month of a date that lacks only its year. Two such dates are compared by it."""
+    if not dates_mod.has_digit(as_written):
+        return None
+    return _fitting(as_written, reading) or reference_mod.day_and_month(as_written)
+
+
+def _side_by_side(one: str, other: str, texts) -> bool:
+    """Whether two writings stand together in one of the texts, with only spaces, commas or brackets between them on one line: `Friday,
+    16.05`, `Fri., 16 May`, `16 May (Friday)`. A full stop that is part of neither, a line break, an arrow, a slash or a dash may part two
+    different dates."""
+    return any(re.search(r"(?<!\w)" + re.escape(a) + r"[ \t\u00a0\u202f,()\[\]]+" + re.escape(b) + r"(?!\w)", text)
+               for a, b in ((one, other), (other, one)) for text in texts)
+
+
+def _is_the_day(as_written: str, reading, day) -> bool | None:
+    """Whether a date that names no day by itself is `day`: True when it is shown to be (it writes the same day and month), False when it is
+    shown not to be (a part or a number it writes is another), None when its words show neither: a weekday, `the 16th`, `tomorrow`, a month."""
+    fitting, digits = _fitting(as_written, reading) or {}, dates_mod.digit_runs(as_written)
+    shown = [getattr(day, part) == fitting[part] for part in ("year", "month", "day") if fitting.get(part) is not None]
+    shown.append(digits <= {day.year, day.year % 100, day.month, day.day})
+    same = bool(fitting.get("month") and fitting.get("day"))
+    try:
+        span = dates_mod.resolve(as_written, day)
+    except dates_mod.DateError:
+        pass
+    else:
+        if digits or span.lo != span.hi:              # a relative word counts from a day that is not known here: it shows nothing
+            shown.append(span.lo <= day <= span.hi)
+            same = same or span.lo == span.hi
+    return False if not all(shown) else True if same else None
+
+
+def _written_twice(rows: list, ref_day) -> tuple:
+    """`(same, beside)` for the due dates of an answer, `[(item, Task, date as written)]`. **Two writings of a deadline become one only when
+    they are shown to be the same day; that they stand together and nothing speaks against it is not enough.**
+
+    Looked at are two writings of one Task that stand side by side, of one modality and one aspect, with no move stated, of which one names a
+    day and the other does not. `same` is `{key: key of the one kept}`: the other writes that day and month too (`16 May (16.05.2031)`), so it
+    is one deadline and both writings stay on the stored fact. `beside` holds the keys of those that code can neither take for that day nor
+    tell from it (`Friday, 16.05`): no rule here knows the weekdays of every language, and Friday may be a deadline of its own, so both are
+    stored, and the writing with no day is marked and does not contradict the day. A date shown to be another one is left alone."""
+    def stance(item):
+        return item.get("modality") or "asserted", item.get("aspect") or "planned"
+    days = [_day_of(text, ref_day, item.get("reading")) for item, _, text in rows]
+    same, beside = {}, set()
+    for (item, subject, text), own in zip(rows, days):
+        if own is not None or item.get("change"):
+            continue
+        near = [(other, _is_the_day(text, item.get("reading"), day)) for (other, other_subject, other_text), day in zip(rows, days)
+                if day is not None and subject == other_subject and not other.get("change") and stance(item) == stance(other)
+                and _side_by_side(text, other_text, [*quotes.check_texts(item), *quotes.check_texts(other)])]
+        kept = next((other for other, shown in near if shown), None)
+        if kept is not None:
+            same[ikey(item)] = ikey(kept)
+        elif near and all(shown is None for _, shown in near):
+            beside.add(ikey(item))
+    return same, beside
 
 
 def _resolvable(as_written: str, ref, reading=None) -> bool:
@@ -196,10 +245,12 @@ def _clean(forms) -> list:
 
 
 def _claim(origin, subject, relation, *, obj=None, value=None, time=None, passage=None, rule=None, reading=None, change=None,
-           unresolved=False) -> dict:
+           unresolved=False, undated=False) -> dict:
     claim = {"origin": origin, "subject": subject, "relation": relation}
     if unresolved:
         claim["unresolved"] = True
+        if undated and not time:
+            claim["undated"] = True
     if reading:
         claim["reading"] = reading
     if change:
@@ -235,9 +286,10 @@ def _ref(item: dict, name: str):
     return item.get(name + "_key", item[name])
 
 
-def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, header: bool = True) -> Built:
+def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, header: bool = True, stated_only: bool = False) -> Built:
     """`header=False` (a fill or backfill batch, SPEC-074) leaves out what a full run alone says of a recorded meeting: `records`,
-    its date and `participant_of`."""
+    its date and `participant_of`. `stated_only=True` stops after the claims of the link, value and date items: no batch to hand over, only
+    the answer to what the note states of each object."""
     items = [i for i in draft["items"] if not i.get("dropped")]       # an item dropped by the schema check or the backfill is no claim
     by_id = {ikey(item): item for item in items}
     labels = draft["given"]["labels"]
@@ -297,7 +349,9 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
     link_claims: dict = {}
     sources: dict = {}
     doubts: dict = {}
-    ref_day = _reference_day(facts.references)
+    left: dict = {}
+    writings: dict = {}
+    ref_day, _ = facts.references.own_day()          # a date without a year is never read against the file's own date
 
     def add(claim):
         claims.append(claim)
@@ -310,6 +364,26 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
         if item["kind"] == "date":
             about.setdefault(_ref(item, "about"), []).append(item)
     used_dates: set = set()
+
+    def task_of(item):
+        """Whether an item is about an object of this answer that is a Task and is written."""
+        target = kept(by_id.get(_ref(item, "about")))
+        return target is not None and target["kind"] == "object" and target.get("decision") in WRITTEN and target.get("type") == "task"
+
+    def deadline(item):
+        """`(item, Task, date as written)` of an item that is stored as a due date and has no date of its own about it, else None. A closing
+        stop stays on the words (`Fr., 16.05.`): they have to be found beside each other as the note writes them."""
+        given = item.get("value") if item["kind"] == "value" and item["class"] == "due_date" else item["as_written"] if (
+            item["kind"] == "date" and item["date_kind"] == "ends" and derived_modality(item) != "completed" and task_of(item)) else None
+        if given is None or not item.get("quote_found") or not item.get("byte_range") or about.get(ikey(item)) or not any(given in t for t in quotes.check_texts(item)):
+            return None
+        subject = endpoint(_ref(item, "about"))
+        return None if subject is None else (item, subject, given.strip())
+
+    def left_out(item):
+        """The dates about an item that its quote holds and its claim does not: no day to count from, or words that name none."""
+        return [d["as_written"] for d in about.get(ikey(item), []) if d.get("quote_found") and ikey(d) not in used_dates
+                and any(d["as_written"] in t for t in quotes.check_texts(item))]
 
     def time_for(item_id, texts):
         mentions = about.get(item_id, [])          # amendment 39: `texts` are `quotes.check_texts` of the item (its plain view for a marks quote)
@@ -324,6 +398,14 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
             used_dates.add(ikey(d))
         return [{"as_written": d["as_written"], "kind": d["date_kind"],
                  **({"reading": d["reading"]} if _fitting(d["as_written"], d.get("reading")) else {})} for d in usable]
+
+    twice, beside = _written_twice([row for row in map(deadline, items) if row is not None], ref_day)
+    again: dict[str, list] = {}
+    for item in items:
+        if ikey(item) in twice:                   # one deadline: the fact holds this writing too, and the draft says which item it went to
+            item["same_date_as"] = twice[ikey(item)]
+            again.setdefault(twice[ikey(item)], []).append(item["value"] if item["kind"] == "value" else item["as_written"])
+    items = [i for i in items if ikey(i) not in twice]
 
     # ---- link and value items
     for item in items:
@@ -342,6 +424,7 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
             add(_claim("model", a, item["type"], obj=b, time=time_for(ikey(item), quotes.check_texts(item)), passage=_item_passage(item)))
             link_claims[ikey(item)] = len(claims) - 1
             sources[len(claims) - 1] = item
+            left[len(claims) - 1] = left_out(item)
             if doubt:
                 doubts[len(claims) - 1] = list(doubt)
         elif item["kind"] == "value":
@@ -352,32 +435,35 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
                 stats["links_dropped"] += 1
                 continue
             cls = item["class"]
+            if cls == "due_date" and not any(item["value"] in t for t in quotes.check_texts(item)):
+                stats["dates_kept"] += 1              # a span the quote does not hold: kept in the draft only (`span_missing`)
+                continue
+            time = time_for(ikey(item), quotes.check_texts(item))
             no_day = False
             if cls == "due_date":
-                if not any(item["value"] in t for t in quotes.check_texts(item)):
-                    stats["dates_kept"] += 1          # a span the quote does not hold: kept in the draft only (`span_missing`)
-                    continue
-                if not _day_of(item["value"], ref_day, item.get("reading")):
-                    no_day = True                     # A1: kept, as written, and marked
+                base = dates_mod.value_reference([(t["as_written"], t["kind"], t.get("reading")) for t in time or ()], ref_day)
+                no_day = not _day_of(item["value"], base, item.get("reading"))      # A1: kept, as written, and marked
             if item.get("member"):
                 kwargs = {"obj": {"member": item["member"]}}
             elif cls == "due_date":
                 kwargs = {"value": {"date": item["value"]}, "change": _change(item),
-                          "reading": _unresolved_reading(item["value"], item.get("reading"), ref_day) if no_day
-                          else _fitting(item["value"], item.get("reading")), "unresolved": no_day}
+                          "reading": _unresolved_reading(item["value"], item.get("reading")) if no_day
+                          else _fitting(item["value"], item.get("reading")), "unresolved": no_day, "undated": ikey(item) in beside}
             else:
                 kwargs = {"value": {"text": item["value"]}}
-            add(_claim("model", subject, cls, time=time_for(ikey(item), quotes.check_texts(item)), passage=_item_passage(item), **kwargs))
+            add(_claim("model", subject, cls, time=time, passage=_item_passage(item), **kwargs))
             sources[len(claims) - 1] = item
+            if cls == "due_date":                 # a date about it says when it was said, not when it is due
+                writings[len(claims) - 1] = again.get(ikey(item), [])
+            else:
+                left[len(claims) - 1] = left_out(item)
 
     # ---- date items about a meeting
     for item in items:
         if item["kind"] != "date" or ikey(item) in used_dates or not item.get("quote_found"):
             continue
         target = kept(by_id.get(_ref(item, "about")))
-        is_task = (target is not None and target["kind"] == "object" and target.get("decision") in WRITTEN
-                   and target.get("type") == "task")
-        task_day = is_task and item["date_kind"] == "ends" and derived_modality(item) != "completed" \
+        task_day = task_of(item) and item["date_kind"] == "ends" and derived_modality(item) != "completed" \
             and any(item["as_written"] in t for t in quotes.check_texts(item))
         no_day = bool(task_day) and not _day_of(item["as_written"], ref_day, item.get("reading")) \
             and _unresolved(item["as_written"], ref_day, item.get("reading"))
@@ -386,23 +472,28 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
             subject = endpoint(_ref(item, "about"))
             if subject is not None:
                 add(_claim("model", subject, "due_date", value={"date": item["as_written"]}, passage=_item_passage(item),
-                           reading=(_unresolved_reading(item["as_written"], item.get("reading"), ref_day) if no_day
+                           reading=(_unresolved_reading(item["as_written"], item.get("reading")) if no_day
                                     else _fitting(item["as_written"], item.get("reading"))),
-                           change=_change(item), unresolved=no_day))
+                           change=_change(item), unresolved=no_day, undated=ikey(item) in beside))
                 sources[len(claims) - 1] = item
+                writings[len(claims) - 1] = again.get(ikey(item), [])
                 used_dates.add(ikey(item))
                 continue
         is_meeting = _ref(item, "about") == M_REC or (target is not None and target["kind"] == "object"
                                                 and target.get("decision") in WRITTEN and target["type"] == "meeting")
-        if is_meeting and item["date_kind"] == "holds_at" and any(item["as_written"] in t for t in quotes.check_texts(item)) \
-                and _resolvable(item["as_written"], ref_day, item.get("reading")) and _day_of(item["as_written"], ref_day, item.get("reading")):
+        if is_meeting and item["date_kind"] == "holds_at" and any(item["as_written"] in t for t in quotes.check_texts(item)):
+            no_day = not _day_of(item["as_written"], ref_day, item.get("reading"))
             subject = endpoint(_ref(item, "about"))
-            if subject is not None:
+            if subject is not None and (not no_day or reference_mod.needs_reference(item["as_written"], item.get("reading"))):
                 add(_claim("model", subject, "date", value={"date": item["as_written"]}, passage=_item_passage(item),
-                           reading=_fitting(item["as_written"], item.get("reading")), change=_change(item)))
+                           reading=(_unresolved_reading if no_day else _fitting)(item["as_written"], item.get("reading")),
+                           change=_change(item), unresolved=no_day))       # no year, no day to count from: kept as written and marked
                 sources[len(claims) - 1] = item
                 used_dates.add(ikey(item))
     stats["dates_kept"] += sum(1 for i in items if i["kind"] == "date" and ikey(i) not in used_dates)
+
+    if stated_only:
+        return Built({"claims": claims}, stats, link_claims=link_claims, sources=sources)
 
     # ---- the content and the recorded meeting
     declarations = []
@@ -439,7 +530,7 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
             # Validate each offered source before de-duplication. A fresh
             # alias from this very proposal is not an independent witness.
             forms = product.strong_forms() if product.lake_id else [product.name]
-            text = " ".join(quotes.plain(quotes.decoded_text(_item_passage(item)[2])).casefold().split())
+            text = " ".join(quotes.plain(quotes.decoded_text(normalize.beside(_item_passage(item)[2]))).casefold().split())
             if not any(re.search(r"(?<![\w-])" + re.escape(" ".join(form.casefold().split())) + r"(?![\w-])", text)
                        for form in forms if form.strip()):
                 log.event(7, "evidence", "CLAIM_WITHHELD", run=draft.get("run"), reason="product_not_named",
@@ -458,11 +549,13 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
     if header and has_meeting and meeting is not None:
         add(_claim("code", content_sub, "records", obj=_sub(meeting), rule="records_from_doc_type"))
         date_row = facts.seeds.date
-        resolved = facts.references.meeting_date
         value = reference_mod.strip_trailing(date_row.value) if date_row else ""
         passage = _row_passage(date_row)
-        if resolved and value and passage and value in passage[2]:
-            add(_claim("code", _sub(meeting), "date", value={"date": value}, passage=passage, rule="identity_date"))
+        if value and passage and value in passage[2]:
+            no_day = not _day_of(value, ref_day)
+            if not no_day or reference_mod.needs_reference(value):
+                add(_claim("code", _sub(meeting), "date", value={"date": value}, passage=passage, rule="identity_date",
+                           reading=_unresolved_reading(value, None) if no_day else None, unresolved=no_day))
         done_people = set()
         for party in facts.seeds.parties:
             person = _party_person(party.value, written, index)
@@ -553,7 +646,8 @@ def build(facts: NoteFacts, draft: dict, index, view, *, complete: bool = True, 
              "source": {"file": facts.file, "content_id": facts.content_id, "note_epoch": facts.note_epoch,
                         "note_content_id": facts.note_content_id, "reference": facts.references.as_batch(), "complete": complete},
              "objects": declarations, "claims": claims}
-    return Built(batch, stats, alias_adds, pair_claims, sum(len(f) for f in lake_aliases.values()), link_claims, sources, doubts)
+    return Built(batch, stats, alias_adds, pair_claims, sum(len(f) for f in lake_aliases.values()), link_claims, sources, doubts,
+                 left_out=left, written_again=writings)
 
 
 def _retyped_by_file(index, facts) -> dict:

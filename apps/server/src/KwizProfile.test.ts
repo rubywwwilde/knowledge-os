@@ -2,8 +2,11 @@ import { assert, describe, it } from "@effect/vitest"
 import * as fs from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, beforeEach } from "vitest"
+import { DatabaseSync } from "node:sqlite"
+import { fileURLToPath } from "node:url"
+import { afterEach, beforeEach, vi } from "vitest"
 import { conversion } from "./KwizConversion.ts"
+import { disabledPipelineProcess } from "./PipelineProcess.ts"
 import { ItemHistory } from "./PipelineResult.ts"
 import { assertKwizOffline, checkStoragePaths, readProfile, recordName, stampName, unmarked } from "./KwizProfile.ts"
 
@@ -125,6 +128,30 @@ describe("Private conversion", () => {
     assert.isUndefined(launch(false))
     assert.equal(fs.readFileSync(db, "utf8"), "new")
   })
+
+  const module = fileURLToPath(new URL("../../mdfy-pipeline/", import.meta.url))
+  it.skipIf(!fs.existsSync(join(module, ".venv/bin/python")))("still knows the store of an earlier release after a paused start brought it to this one's schema", async () => {
+    const { launch, data, db } = prepared()
+    const plan = launch()!
+    const store = new DatabaseSync(db, { enableForeignKeyConstraints: false })
+    store.exec(fs.readFileSync(join(module, "tests/fixtures/door-schema-10.sql"), "utf8"))
+    store.close()
+    plan.verify("migrated")
+    assert.isUndefined(launch(false))
+    const said: Array<string> = []
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => said.push(String(chunk)) > 0)
+    const paused = disabledPipelineProcess(undefined, { dataDir: data })
+    for (let n = 0; n < 400 && !said.some((line) => /"block":"MIGRAT(ED|E_EXIT)"/.test(line)); n += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    await paused.close()
+    spy.mockRestore()
+    const now = new DatabaseSync(db, { readOnly: true })
+    assert.equal(now.prepare("PRAGMA user_version").get()?.user_version, 11)
+    now.close()
+    assert.isUndefined(launch(false))
+    launch()!.verify("serve")
+  }, 30_000)
 
   it("rejects orphaned workers, changed bindings, SQLite links and same-byte substitutions", () => {
     const { launch, dir, data, db } = prepared()

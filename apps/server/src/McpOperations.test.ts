@@ -15,6 +15,7 @@ import * as LocalOnly from "./LocalOnly.ts"
 import { recordDiagnostic } from "./OperationsDiagnostics.ts"
 import { OperationsToolHandlers, OperationsTools } from "./McpOperations.ts"
 import { PipelineView } from "./PipelineView.ts"
+import { Renewal, type RenewalState } from "./Renewal.ts"
 import { registerService } from "./ServiceControl.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 
@@ -36,7 +37,8 @@ const rows = (reason: string, count: number) => Array.from({ length: count }, (_
   state: "failed", stage: "describe", reason, convert: { state: "done" }, describe: { state: "failed", reason }, contentId: "sha256:" + String(index).padStart(64, "0")
 }))
 
-const setup = async (capabilities: Record<string, unknown>, updater?: string, groups: ReadonlyArray<object> = []) => {
+const setup = async (capabilities: Record<string, unknown>, updater?: string, groups: ReadonlyArray<object> = [], older?: RenewalState) => {
+  const renewals: Array<string> = []
   const reprocessed: Array<[string, string]> = []
   const graphStarts: Array<string> = []
   const failed = [...rows("model_timeout", 3), ...rows("attempts_exhausted", 2)]
@@ -64,6 +66,8 @@ const setup = async (capabilities: Record<string, unknown>, updater?: string, gr
       OperationsToolHandlers.pipe(Layer.provide([view, graph, ...(groups.length === 0 ? [] : [Layer.succeed(ModelsPageCheck, ModelsPageCheck.of({
         latest: Effect.succeed({ kind: "not_checked" }),
         workerHealth: async () => ({ operation: "019063d0-b3a3-74de-a863-52dd960ea9fe", activity: "idle", attemptLimit: 3, latestError: null, groups }) as any
+      }))]), ...(older === undefined ? [] : [Layer.succeed(Renewal, Renewal.of({
+        state: Effect.succeed(older), stop: () => Effect.succeed(false), start: (operationId) => Effect.sync(() => { renewals.push(operationId); return older.files })
       }))]), Layer.succeed(CurrentWorkspace, { id: "ws-test", env: {}, dataDir: directory } as any),
         ...(updater === undefined ? [] : [ConfigProvider.layer(ConfigProvider.fromUnknown({ DATA_DIR: directory, KWIZ_UPDATER_STATE: updater }))])])),
       LocalOnly.layer, HttpServer.layerServices, NodeServices.layer
@@ -115,7 +119,7 @@ const setup = async (capabilities: Record<string, unknown>, updater?: string, gr
     })()
     return { reply: JSON.parse(text) as any, questions }
   }
-  return { rpc, asking, reprocessed, graphStarts }
+  return { rpc, asking, reprocessed, graphStarts, renewals }
 }
 
 const yes = () => ({ action: "accept", content: { confirm: true } })
@@ -185,6 +189,34 @@ describe("the operations tools", () => {
     }
     expect(await question("model_timeout")).toBe("An agent asks to retry the convert work of this workspace that failed with model_timeout. Retry it?")
     expect(world.reprocessed).toEqual([])
+  })
+
+  const older: RenewalState = { running: false, files: 40, read: 38, described: 2, describedOnly: 1, recordings: 3, pages: 5, notNow: [], notRenewed: {}, waiting: null, ended: null }
+
+  it("shows the files an older method made, and renews them only after a yes to their number and cost", async () => {
+    const group = { stage: "convert", reason: "older_method" }
+    const world = await setup({ elicitation: { form: {} } }, undefined, [], older)
+    const status = (await world.rpc("tools/call", { name: "operations_status", arguments: {} })).result.structuredContent
+    expect(status.groups).toContainEqual(expect.objectContaining({ ...group, state: "older", count: 40, renewal: older }))
+    const declined = await world.asking("retry_group", group, no)
+    for (const part of ["renew 40 file(s)", "39 are read and described again", "1 only described again", "3 recording(s) are transcribed again", "up to 16 pictures or pages",
+      "A cloud model bills for pictures and descriptions; no figure is known before", "one at a time", "stays until the new one is ready"]) {
+      expect(declined.questions[0].message).toContain(part)
+    }
+    expect([text(declined.reply).includes("person_declined"), world.renewals]).toEqual([true, []])
+    const accepted = await world.asking("retry_group", group, yes)
+    expect(accepted.reply.result.structuredContent).toMatchObject({ outcome: "started", units: 40, refused: 0 })
+    expect([world.renewals.length, world.reprocessed]).toEqual([1, []])
+  })
+
+  it("asks nobody about a renewal that runs already, or when no file is older", async () => {
+    const running = await setup({ elicitation: { form: {} } }, undefined, [], { ...older, running: true })
+    const again = await running.asking("retry_group", { stage: "convert", reason: "older_method" }, yes)
+    expect([text(again.reply).includes("busy"), again.questions, running.renewals]).toEqual([true, [], []])
+    await dispose()
+    const current = await setup({ elicitation: { form: {} } }, undefined, [], { ...older, files: 0 })
+    const none = await current.asking("retry_group", { stage: "convert", reason: "older_method" }, yes)
+    expect([none.reply.result.structuredContent.outcome, none.questions, current.renewals]).toEqual(["nothing_to_retry", [], []])
   })
 
   it("starts one graph run through the graph's own admission, and refuses a group that is not a failure", async () => {

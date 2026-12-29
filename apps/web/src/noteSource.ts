@@ -2,6 +2,7 @@
 // `serverNotes` is the one implementation, which asks the server (apps/server, `GET /notes/<content
 // ID>`) and takes the state from the processing store. Where the note lives for good is the owner's
 // open choice: another implementation replaces `serverNotes` here and the panel doesn't change.
+import { browserFetch } from "./replica.ts"
 import { Option, Schema } from "effect"
 import { type Accessor, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { pageClock, processingStore, useSeen } from "./processing.ts"
@@ -296,7 +297,8 @@ export const noteViewOf = (
       ...(processing.enrichAgain === true ? { enrichAgain: true as const } : {}),
       ...(processing.enrichAgain === true && processing.media === true ? { media: true as const } : {})
     }
-  if (mine !== undefined && (processing === undefined || keepsNote(processing.state, processing.why))) {
+  // `processing.note`: also a file that is read again has a note to show, the one from before.
+  if (mine !== undefined && (processing === undefined || processing.note || keepsNote(processing.state, processing.why))) {
     const newer = failure !== undefined && processing?.note === true && processing.noteSha256 !== mine.sha256
     return {
       status: "shown",
@@ -345,6 +347,9 @@ export const noteRemark = (view: Extract<NoteView, { status: "shown" }>): string
   const processing = view.processing
   if (view.remark !== undefined) return view.remark
   if (processing === undefined) return undefined
+  if (processing.state === "converting" || (processing.state === "queued" && processing.why !== "enrich_again_waiting")) {
+    return "This file is read again. Until the new text is ready, this is the one from before."
+  }
   if (processing.state === "enriching") return processing.notRead ?? "Enriching; this is the note before enrichment."
   if (processing.state === "ready_base") return processing.title
   // A ready note that was not read in full says so, in the sentences alone (SPEC-111 W4).
@@ -381,7 +386,7 @@ const refusedWithoutWords = "The server refused the request."
 export const askEnrichAgain = async (
   fileId: string,
   contentId: string,
-  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(api(input), init),
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => browserFetch(api(input), init),
   limit: number = enrichAgainLimit,
   timers: NoteTimers = globalTimers
 ): Promise<EnrichAgainOutcome> => {

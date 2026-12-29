@@ -1,6 +1,7 @@
 # Pipeline state
 
-This checkout is based on `b7c31a4`. Check the working tree before treating any change as part of a build.
+This checkout is based on `b7c31a4`. Work on recovery and rereading is present
+locally. Check the working tree before treating any change as part of a build.
 The [earlier module snapshot](archive/STATE.md) predates later host changes.
 
 ## Processing

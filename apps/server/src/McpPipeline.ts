@@ -120,12 +120,24 @@ const VersionAnswer = Schema.Struct({
     description: "Present, and true, only while the pictures in notRead will be read by themselves when the page model answers again. " +
       "On enriching the description waits for them, at most a day by default; the text is there now."
   })),
+  rereadFailed: Schema.optionalKey(Schema.String.annotate({
+    description: "Present on ready and ready_base when the file was read again and that reading failed: the reason code. " +
+      "The text is the one that stood before; its description may be newer."
+  })),
+  newDescriptionFailed: Schema.optionalKey(Schema.String.annotate({
+    description: "Present on ready and ready_base when the file was read again and the new description of that text failed: the reason code. " +
+      "The text and its description are the ones that stood before."
+  })),
+  renewalFailed: Schema.optionalKey(Schema.String.annotate({
+    description: "Present on ready and ready_base when the last renewal of the file (the operations group `older_method`) brought no full note: the reason code. " +
+      "The text and its description are the ones that stood before."
+  })),
   descriptionAttempts: Schema.optionalKey(Schema.Struct({ epoch: Schema.Int, count: Schema.Int }).annotate({
     description: "Counted description starts in the reported service epoch, excluding conversion and released starts. " +
       "While a restart waits, this is the previous epoch. Absent means unknown. One start may make several model calls."
   })),
   enrichAgain: Schema.optionalKey(Schema.Boolean.annotate({
-    description: "Present, and true, only when the description failed or hit its spend cap and enrich_again can run it again from the stored base."
+    description: "Present only when an explicit enrich_again request is available from the stored base, subject to current permissions."
   })),
   stages: Schema.NullOr(Schema.Struct({ epoch: Schema.Int, convert: Stage, describe: Stage })).annotate({
     description: "The pipeline's own answer for the content: null when the pipeline has none yet. " +
@@ -168,8 +180,10 @@ const ProcessingTool = Tool.make("processing", {
     "content ID, size and epoch when the pipeline holds a note, and the pipeline's stages. A pipeline that is not " +
     "running is an answer: pipeline says so, and each version reads what the mapping gives it: unavailable with the " +
     "pipeline's state as why, or its hand-off state (a file gone from its watched folder stays not_watched). " +
-    "A version whose description failed, or hit its spend cap, says enrichAgain: true, and enrich_again may run it again. " +
-    "It changes nothing.",
+    "enrichAgain: true allows an explicit request after a retryable failure, a capped description, a text description skipped with model_not_configured " +
+    "or a DOCX, PDF or CSV skipped with section_map_unavailable. The pipeline may first reread the original locally. " +
+    "Calling enrich_again may cost up to USD 0.50 against the daily limit for agents. " +
+    "Reading processing changes nothing.",
   parameters: Schema.Struct({
     fileIds: Schema.optionalKey(
       Schema.Array(Schema.String).check(Schema.isMaxLength(maxVersions)).annotate({
@@ -214,6 +228,9 @@ const versionAnswer = (fileId: string, view: VersionView, result: Processing): t
     running: result.running === true,
     ...(result.notRead === undefined ? {} : { notRead: result.notRead }),
     ...(result.readLater === true ? { readLater: true } : {}),
+    ...(result.rereadFailed === undefined ? {} : { rereadFailed: result.rereadFailed }),
+    ...(result.newDescriptionFailed === undefined ? {} : { newDescriptionFailed: result.newDescriptionFailed }),
+    ...(result.renewalFailed === undefined ? {} : { renewalFailed: result.renewalFailed }),
     ...(result.descriptionAttempts === undefined ? {} : { descriptionAttempts: result.descriptionAttempts }),
     ...(result.enrichAgain === true ? { enrichAgain: true } : {}),
     // `note` is given exactly when the column says the pipeline holds one, with the column's digest.

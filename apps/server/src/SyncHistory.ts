@@ -103,21 +103,28 @@ const fromRow = (row: typeof EventRow.Type): Received => ({
   receivedAt: row.received_at
 })
 
+type Append = (
+  storeId: string, batch: ReadonlyArray<LiveStoreEvent.Global.Encoded>
+) => Effect.Effect<ReadonlyArray<Received>, ServerAheadError>
+
 export class SyncHistory extends Context.Service<SyncHistory, {
   // The store's backend ID, made the first time the store is used.
   readonly backendId: (storeId: string) => Effect.Effect<string>
   // The last sequence number stored for the store, 0 when it has none.
   readonly head: (storeId: string) => Effect.Effect<number>
+  // Admit a local write at a particular shared history head. A stale or unreadable head admits nothing.
+  readonly withHead?: <A, E, R>(
+    storeId: string, expected: number, change: Effect.Effect<A, E, R>
+  ) => Effect.Effect<Option.Option<A>, E, R>
   // The backend ID the store had before this start gave its history a new one because the file was a copy, or none.
   // Always none for a history that does not check its file.
   readonly rotatedFrom: (storeId: string) => Option.Option<string>
   // Appends the events after the store's last one. Refused when the first
   // event's parent isn't the last one: the device then pulls what it missed,
   // rebases and pushes again.
-  readonly append: (
-    storeId: string,
-    batch: ReadonlyArray<LiveStoreEvent.Global.Encoded>
-  ) => Effect.Effect<ReadonlyArray<Received>, ServerAheadError>
+  readonly append: Append
+  // Only the in-process sync backend can use this path. Never select it from a caller-supplied client ID.
+  readonly appendLocal?: Append
   // Up to `limit` events after `after`, in order, and how many more follow.
   readonly read: (
     storeId: string,
@@ -128,6 +135,10 @@ export class SyncHistory extends Context.Service<SyncHistory, {
   readonly about: (storeId: string, id: string) => Effect.Effect<ReadonlyArray<Received>>
   // The IDs of the files that have had the content as a version, now or before.
   readonly holding: (storeId: string, contentId: string) => Effect.Effect<ReadonlyArray<string>>
+  // One workspace scan for a full search reconciliation, including superseded versions.
+  readonly versionFiles: (storeId: string) => Effect.Effect<
+    ReadonlyArray<{ readonly contentId: string; readonly fileId: string }>, "history_unreadable"
+  >
   // The events appended to the store from now on, a batch at a time. The
   // subscription starts at once, so reading after it misses nothing.
   readonly subscribe: (storeId: string) => Effect.Effect<Stream.Stream<ReadonlyArray<Received>>, never, Scope.Scope>
@@ -146,6 +157,7 @@ export class SyncHistory extends Context.Service<SyncHistory, {
       const crypto = yield* Crypto.Crypto
       // One append at a time, so every store's events get one order.
       const appending = yield* Semaphore.make(1)
+      const admitting = yield* Semaphore.make(1)
       const appended = yield* PubSub.unbounded<{ readonly storeId: string; readonly events: ReadonlyArray<Received> }>()
 
       const backendId = Effect.fn("SyncHistory.backendId")(function*(storeId: string) {
@@ -167,6 +179,34 @@ export class SyncHistory extends Context.Service<SyncHistory, {
           Effect.map((rows) => rows[0]?.head ?? EventSequenceNumber.Client.ROOT.global),
           Effect.orDie
         )
+
+      // Fence browser pushes until the server's own async push has committed. Release the
+      // inner permit after the local disk commit so that push can run. The subscription
+      // starts before either commit and receives only events published after the SQL commit.
+      const withHead = <A, E, R>(storeId: string, expected: number, change: Effect.Effect<A, E, R>) =>
+        admitting.withPermit(Effect.scoped(Effect.gen(function*() {
+          const pushed = yield* subscribe(storeId)
+          const result = yield* appending.withPermit(Effect.gen(function*() {
+            const current = yield* head(storeId).pipe(
+              Effect.catchDefect(() => Effect.void),
+              Effect.timeoutOption(3000)
+            )
+            if (Option.isNone(current) || current.value !== expected) return Option.none<A>()
+            return Option.some(yield* change)
+          }))
+          if (Option.isSome(result)) {
+            yield* pushed.pipe(
+              Stream.filter((batch) => batch.some(({ event }) => event.seqNum > expected)),
+              Stream.runHead,
+              Effect.flatMap(Effect.fromOption),
+              Effect.orDie
+            )
+          }
+          return result
+        }))).pipe(Effect.timeoutOrElse({
+          duration: 15000,
+          orElse: () => Effect.die(new Error("Timed out waiting for a guarded Lake write. Check the history."))
+        }))
 
       const append = Effect.fn("SyncHistory.append")(function*(
         storeId: string,
@@ -236,6 +276,13 @@ export class SyncHistory extends Context.Service<SyncHistory, {
         return rows.map((row) => row.id)
       }, Effect.orDie)
 
+      const versionFiles = Effect.fn("SyncHistory.versionFiles")(function*(storeId: string) {
+        return yield* sql<{ contentId: string; fileId: string }>`
+          SELECT DISTINCT json_extract(args, '$.contentId') AS contentId, json_extract(args, '$.id') AS fileId
+          FROM events WHERE store_id = ${storeId} AND name = 'v1.FileVersionStarted'
+        `
+      }, Effect.mapError(() => "history_unreadable" as const))
+
       const subscribe = Effect.fn("SyncHistory.subscribe")(function*(storeId: string) {
         const subscription = yield* PubSub.subscribe(appended)
         return Stream.fromSubscription(subscription).pipe(
@@ -272,11 +319,14 @@ export class SyncHistory extends Context.Service<SyncHistory, {
       return SyncHistory.of({
         backendId,
         head,
+        withHead,
         rotatedFrom: (storeId) => Option.fromNullishOr(rotated.get(storeId)),
-        append,
+        append: (storeId, batch) => admitting.withPermit(append(storeId, batch)),
+        appendLocal: append,
         read,
         about,
         holding,
+        versionFiles,
         subscribe,
         pull
       })

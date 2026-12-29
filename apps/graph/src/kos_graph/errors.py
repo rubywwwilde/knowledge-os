@@ -75,6 +75,14 @@ class LakeProtocolError(LakeError):
         self.message = message
 
 
+class LakeNoteUnavailable(LakeError):
+    """The app answered, and cannot say now what note this one file or content has. That note is not done; the run goes on with the others."""
+
+    def __init__(self, message: str = "", tool: str = "-"):
+        super().__init__("identity_unavailable", tool=tool)
+        self.message = message
+
+
 class LakeUnreachable(LakeError):
     def __init__(self, deadline: bool = False, tool: str = "-"):
         super().__init__("deadline" if deadline else "unreachable", tool=tool)

@@ -34,7 +34,10 @@ const stage = {
   // When the stage ended, on the service's clock: reconciliation compares it with the worker's `started_at`.
   at: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
-  model: Schema.optionalKey(modelName)
+  model: Schema.optionalKey(modelName),
+  // The note stands, and this step of the last whole start of the file, which was to replace it, ended for this reason.
+  reread_failed: Schema.optionalKey(Schema.String),
+  renewal_failed: Schema.optionalKey(Schema.String)      // the same of a renewal, which no person asked of this file
 }
 
 export const FragmentMetadata = Schema.Struct({ version: Schema.Int, sha256: FragmentMetadataDigest, json: Schema.String })
@@ -80,6 +83,10 @@ export const Snapshot = Schema.Struct({
     describe: Schema.Struct(stage)
   }),
   note: Schema.NullOr(note),
+  // The note a start of the whole file is to replace: the worker keeps it until there is another.
+  previous_note: Schema.optionalKey(Schema.Struct({epoch: Counter, note: Schema.Struct({markdown: Schema.String, sha256: Digest})})),
+  // `note` is the new text of a renewal that waits for its description: until it has one, `previous_note` is the file's note.
+  renewing: Schema.optionalKey(Schema.Boolean),
   submission: Schema.optionalKey(Schema.Struct({
     sha256: Digest,
     outcome: Schema.Literals(["queued", "accepted", "seen_again"]),
@@ -586,7 +593,8 @@ export const ItemRow = Schema.Struct({
   previous_note: Schema.NullOr(Schema.Struct({epoch: Counter, sha256: Digest})),
   refusal: Schema.NullOr(Schema.Struct({reason: Schema.String, hint: Schema.optionalKey(Schema.String), submission_id: Schema.optionalKey(Uuid)})),
   // SPEC-327 B2.6: pictures nobody has read, and what happens to them: `first`, the description waits for them; `due`, read by itself when the page model answers; `person`, only a person's start.
-  unread_pages: Schema.optionalKey(Schema.Literals(["first", "due", "person"]))
+  unread_pages: Schema.optionalKey(Schema.Literals(["first", "due", "person"])),
+  renewing: Schema.optionalKey(Schema.Boolean)      // as in `Snapshot`
 })
 export type ItemRow = typeof ItemRow.Type
 
@@ -624,6 +632,20 @@ export const QueueReply = Schema.Struct({
   })),
   total: Counter
 })
+
+/** The files whose finished note an older method made (memory_os/older_methods.py). */
+export const OlderReply = Schema.Struct({
+  files: Schema.Array(Schema.Struct({
+    sha256: Digest, epoch: Counter, older: Step, step: Schema.Literals(["full", "describe"]),
+    recording: Schema.optionalKey(Schema.Boolean), pages: Schema.optionalKey(Schema.Boolean),
+    failed: Schema.optionalKey(Schema.String),      // why its last whole start brought no new note
+    refused: Schema.optionalKey(Schema.String),     // why it cannot be started now: a renewal would take this part of its note, or its original has other bytes
+    refused_part: Schema.optionalKey(Schema.Literals(["pages", "speech", "description", "original"]))
+  })),
+  head: Counter,
+  idle: Schema.Boolean
+})
+export type OlderReply = typeof OlderReply.Type
 
 export const LogReply = Schema.Struct({
   item_id: Schema.NullOr(Uuid),

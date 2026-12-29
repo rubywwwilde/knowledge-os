@@ -18,7 +18,6 @@ import {
   leaderHead,
   leaderThread,
   learnFloor,
-  receivedUp,
   refusedLine,
   root,
   rowsAfter,
@@ -54,7 +53,7 @@ const assertTrace = (
   if (below) {
     assert.deepStrictEqual(
       fromEventlogLine(fromEventlog[0]!),
-      { cursor: show(cursor), floor: show(floor), events: rowsRead },
+      { cursor: show(cursor), floor: show(floor), events: rowsRead, replaced: 0 },
       name
     )
   }
@@ -111,16 +110,18 @@ describe("The leader's window of payloads", () => {
           const floor = (yield* learnFloor)!
           assert.isDefined(floor, "the leader has dropped payloads")
           const cursor = cursorOf(floor, yield* leaderHead)
-          const lines = yield* checkPull(cursor, root, (lower) => rowsAfter(databases, lower))
-          const rowsRead = rowsAfter(databases, cursor).filter((seq) => !isAfter(seq, floor)).length
+          const rowsRead = rowsAfter(databases, cursor).length
+          const lines = yield* checkPull(cursor, (lower) => rowsAfter(databases, lower))
           assertTrace(name, lines, cursor, floor, below, rowsRead)
         }
       })
     ), 120_000)
 
-  // AC-2, on disk. The store is closed and opened again, so its leader starts at the head the first one
-  // ended at: a cursor below it is served from there on, as the unbounded cache served it.
-  it.live("gives a restarted leader's session no event from before the restart", () =>
+  // AC-2, on disk. The store is closed and opened again, so its leader starts at the head the first one ended at. A
+  // cursor below that head is a browser's tab that the first leader hadn't told everything before it ended, so it gets
+  // every event after its cursor. This test used to expect none from before the restart, as LiveStore's cache gave:
+  // such a tab then lacked those objects until it was reloaded.
+  it.live("gives a session that is behind a restarted leader every event after its cursor", () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "knowledge-os-pull-window-" })
@@ -151,8 +152,8 @@ describe("The leader's window of payloads", () => {
           const floor = (yield* learnFloor)!
           assert.isDefined(floor, "the leader has dropped payloads")
           assert.isTrue(isAfter(floor, first.initialHead), "the window is above the restart")
-          const lines = yield* checkPull(cursor, first.initialHead, rowsAfterOnDisk)
-          const rowsRead = rowsAfterOnDisk(first.initialHead).filter((seq) => !isAfter(seq, floor)).length
+          const rowsRead = rowsAfterOnDisk(cursor).length
+          const lines = yield* checkPull(cursor, rowsAfterOnDisk)
           assertTrace(name, lines, cursor, floor, true, rowsRead)
         }
       }).pipe(onDisk(dir))
@@ -163,14 +164,13 @@ describe("The leader's window of payloads", () => {
   // The tests delete rows the way `rollback` does (materialize-event.js), with no rebase offered.
   //
   // To see case 1 served with a gap without the two checks: in the installed
-  // `dist/leader-thread/LeaderSyncProcessor.js` of @livestore/common, `if (endsAtFloor === false || consecutive === false)`
+  // `dist/leader-thread/LeaderSyncProcessor.js` of @livestore/common, `if (endsAtHead === false || consecutive === false)`
   // is changed to `if (false)`, in a copy that replaces the file (not in place, pnpm links it to its store),
   // and this test is run; it then fails, waiting for a refusal that doesn't come: the pull is served, with a
   // hole in what it received. The original file is put back afterwards.
   const damaged = (
     name: string,
-    damage: (databases: Databases, floor: Seq) => { readonly lastRead: (rest: ReadonlyArray<Seq>) => Seq },
-    served: boolean
+    damage: (databases: Databases, floor: Seq) => void
   ) =>
     it.live(name, () =>
       inMemoryWithDatabases((databases) =>
@@ -178,17 +178,10 @@ describe("The leader's window of payloads", () => {
           yield* writeEvents(1_500)
           const floor = (yield* learnFloor)!
           assert.isDefined(floor, "the leader has dropped payloads")
-          const head = yield* leaderHead
-          const aboveFloor = rowsAfter(databases, floor)
-          const { lastRead } = damage(databases, floor)
-          const rest = rowsAfter(databases, root).filter((seq) => !isAfter(seq, floor))
+          damage(databases, floor)
+          const rest = rowsAfter(databases, root)
           const { result, fromEventlog, refused } = yield* sayingOfPulls(Effect.gen(function*() {
             const pull = yield* startPull(root)
-            if (served) {
-              yield* receivedUp(pull, root, head)
-              yield* Fiber.interrupt(pull.exit)
-              return { exit: undefined, received: pull.received().map((event) => show(event.seqNum)) }
-            }
             const exit = yield* Fiber.join(pull.exit).pipe(Effect.timeoutOption(Duration.seconds(5)))
             if (Option.isNone(exit)) {
               // Served, not refused. Say what it received, so that the hole is visible.
@@ -203,23 +196,17 @@ describe("The leader's window of payloads", () => {
             }
             return { exit: exit.value, received: pull.received().map((event) => show(event.seqNum)) }
           }))
-          if (served) {
-            assert.deepStrictEqual(refused, [])
-            assert.strictEqual(fromEventlog.length, 1)
-            assert.deepStrictEqual(result.received, [...rest, ...aboveFloor].map(show))
-          } else {
-            assert.isTrue(result.exit !== undefined && Exit.isFailure(result.exit) && Cause.hasDies(result.exit.cause), "fails with a defect")
-            assert.deepStrictEqual(result.received, [], "no payload is received")
-            assert.deepStrictEqual(fromEventlog, [])
-            assert.strictEqual(refused.length, 1)
-            assert.deepStrictEqual(refusedLine(refused[0]!), {
-              reason: "eventlog_gap",
-              cursor: show(root),
-              floor: show(floor),
-              rebase: "-",
-              last: show(lastRead(rest))
-            })
-          }
+          assert.isTrue(Exit.isFailure(result.exit) && Cause.hasDies(result.exit.cause), "fails with a defect")
+          assert.deepStrictEqual(result.received, [], "no payload is received")
+          assert.deepStrictEqual(fromEventlog, [])
+          assert.strictEqual(refused.length, 1)
+          assert.deepStrictEqual(refusedLine(refused[0]!), {
+            reason: "eventlog_gap",
+            cursor: show(root),
+            floor: show(floor),
+            rebase: "-",
+            last: show(rest.at(-1)!)
+          })
         })
       ), 120_000)
 
@@ -228,18 +215,17 @@ describe("The leader's window of payloads", () => {
   // 1. The rows from some point below the floor to the end are gone: the floor's own row is among them.
   damaged("refuses a pull when the rows from a point below the floor to the end are gone", ({ dbEventlog }, floor) => {
     dbEventlog.execute(`DELETE FROM ${eventlog} WHERE seqNumGlobal >= ${floor.global - 10}`)
-    return { lastRead: (rest) => rest.at(-1)! }
-  }, false)
+  })
 
-  // 2. Only the rows above the floor are gone: the cached payloads above it still carry their events.
-  damaged("serves a pull when only the rows above the floor are gone", ({ dbEventlog }, floor) => {
+  // 2. Only the rows above the floor are gone. This pull used to be served, those rows from the cache. A cursor below the
+  // window is served from the eventlog alone now, which has all that was told, so an eventlog that doesn't reach the
+  // leader's head is damaged.
+  damaged("refuses a pull when only the rows above the floor are gone", ({ dbEventlog }, floor) => {
     dbEventlog.execute(`DELETE FROM ${eventlog} WHERE seqNumGlobal > ${floor.global}`)
-    return { lastRead: (rest) => rest.at(-1)! }
-  }, true)
+  })
 
   // 3. One row between the cursor and the floor is gone, the rows after it are kept: not a suffix.
   damaged("refuses a pull when one row below the floor is gone and the rows after it are kept", ({ dbEventlog }, floor) => {
     dbEventlog.execute(`DELETE FROM ${eventlog} WHERE seqNumGlobal = ${floor.global - 100} AND seqNumClient = 0`)
-    return { lastRead: (rest) => rest.at(-1)! }
-  }, false)
+  })
 })

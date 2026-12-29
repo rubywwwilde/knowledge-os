@@ -118,6 +118,7 @@ describe("Starting after a pull was stopped halfway", () => {
       const { result: notes } = yield* onLaptop(backend, dir, (laptop) =>
         Effect.gen(function*() {
           yield* eventually(has(laptop.run, dune.id))
+          yield* settled(laptop.run)
           yield* laptop.online(false)
           return yield* laptop.run(Objects.create({ name: "Notes on Dune" }))
         }))
@@ -181,6 +182,40 @@ describe("Starting after a pull was stopped halfway", () => {
       assert.strictEqual(yield* timesInHistory(backend, "Dune Messiah", messiah.id), 1)
     }).pipe(Effect.scoped, Effect.provide(services)), 30_000)
 
+  // A tab can link its change to the one before under another rebase generation than the leader saved
+  // that one with. The two are pending together when the head is moved back.
+  it.live("starts with a change that was linked to the one before under another generation", () =>
+    Effect.gen(function*() {
+      const backend = yield* makeMockSyncBackend({ startConnected: true })
+      const dir = yield* tempDir
+      const phone = yield* syncedDevice(backend, "phone")
+      const dune = yield* phone.run(Objects.create({ name: "Dune" }))
+      const { result: notes } = yield* onLaptop(backend, dir, (laptop) =>
+        Effect.gen(function*() {
+          yield* eventually(has(laptop.run, dune.id))
+          const notes = yield* laptop.run(Objects.create({ name: "Notes on Dune" }))
+          yield* writeNote(laptop.run, "Reading Dune")
+          yield* settled(laptop.run)
+          yield* eventually(has(phone.run, notes.id))
+          return notes
+        }))
+      yield* Effect.scoped(Effect.map(storeFile(dir, "eventlog"), (file) => {
+        const { changes } = file.prepare("UPDATE eventlog SET parentSeqNumRebaseGeneration = parentSeqNumRebaseGeneration + 1 WHERE seqNumClient = 1 AND seqNumGlobal = (SELECT max(seqNumGlobal) FROM eventlog)").run()
+        assert.strictEqual(Number(changes), 1, "the note's event is linked to the change before it")
+      }))
+      const messiah = yield* phone.run(Objects.create({ name: "Dune Messiah" }))
+      yield* phone.run(Objects.create({ name: "Children of Dune" }))
+      yield* stopPullHalfway(dir, (yield* settled(phone.run)).upstreamHead.global)
+
+      yield* onLaptop(backend, dir, (laptop) =>
+        Effect.gen(function*() {
+          yield* eventually(has(laptop.run, messiah.id))
+          const god = yield* laptop.run(Objects.create({ name: "God Emperor of Dune" }))
+          yield* eventually(has(phone.run, god.id))
+        }))
+      assert.strictEqual(yield* timesInHistory(backend, "Notes on Dune", notes.id), 1, "the change is in the history once")
+    }).pipe(Effect.scoped, Effect.provide(services)), 30_000)
+
   // A rebase first rolls the offline change back, by its changeset, and the stopped pull may have
   // been in the middle of that: here the change is gone from the tables and its changeset is
   // deleted, but it is still in the eventlog. The state is rebuilt from the eventlog, so the
@@ -194,6 +229,7 @@ describe("Starting after a pull was stopped halfway", () => {
       const { result: notes } = yield* onLaptop(backend, dir, (laptop) =>
         Effect.gen(function*() {
           yield* eventually(has(laptop.run, dune.id))
+          yield* settled(laptop.run)
           yield* laptop.online(false)
           return yield* laptop.run(Objects.create({ name: "Notes on Dune" }))
         }))
@@ -289,6 +325,8 @@ describe("Starting after a pull was stopped halfway", () => {
       const phone = yield* syncedDevice(backend, "phone")
       yield* onLaptop(backend, dir, (laptop) =>
         Effect.gen(function*() {
+          // The laptop's own first events are on the backend before the phone's, so the last event it has is the phone's.
+          yield* settled(laptop.run)
           const dune = yield* phone.run(Objects.create({ name: "Dune" }))
           yield* eventually(has(laptop.run, dune.id))
           yield* settled(laptop.run)

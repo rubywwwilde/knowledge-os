@@ -11,6 +11,7 @@ implementation (`MacPlatform`) stays a thin layer over `git`, `launchctl`, `plut
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -21,6 +22,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.parse
@@ -37,6 +39,9 @@ MARKER = "update-incomplete"
 JOURNAL = "journal.json"
 MANIFEST = "manifest.json"
 DEFAULT_LOG = "~/Library/Logs/Knowledge OS/updater.log"
+TOOLS = ("node", "pnpm", "uv")   # the programs that build a version
+USUAL_TOOL_FOLDERS = ("/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin")
+NO_NETWORK = re.compile(r"\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|performing the request)\b")   # as Node and Corepack say it
 logger = logging.getLogger("kwiz.updater")
 
 
@@ -80,6 +85,15 @@ def _value(value) -> str:
     return text if re.fullmatch(r"[A-Za-z0-9_.:/\-+]*", text) else json.dumps(text)
 
 
+def unnamed(config: "Config", text: str) -> str:
+    """`text` for the log, without the place of the copies (`store_copy.unnamed`)."""
+    backups = (_read_json(config.state / "setup.json") or {}).get("backups")
+    if not backups:
+        return text
+    import store_copy
+    return store_copy.unnamed(text, backups)
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -88,19 +102,26 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def flush_to_device(path: Path) -> None:
+    """A file, or what was renamed in a folder, is on the disk itself: what is done next relies on it, also after a power loss. On macOS
+    `os.fsync` does not make a rename sure. As `store_copy.flush_folder`, which the kept copy of a protected install may not have."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+        except (AttributeError, OSError):
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def atomic_write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
-    with temporary.open("wb") as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
+    temporary.write_bytes(data)
+    flush_to_device(temporary)
     os.replace(temporary, path)
-    fd = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    flush_to_device(path.parent)
 
 
 @dataclass
@@ -132,6 +153,7 @@ class Platform:
     """Everything the updater does to the machine. Tests give a stand-in; `MacPlatform` is the real one."""
 
     def confirm(self, title: str, text: str) -> bool: raise NotImplementedError
+    def accept_losses(self, title: str, text: str) -> bool: return False    # only a person can say to go on without lost files
     def notify(self, title: str, text: str) -> None: raise NotImplementedError
     def free_bytes(self, path: Path) -> int: raise NotImplementedError
     def reachable(self, url: str) -> bool: raise NotImplementedError
@@ -163,14 +185,18 @@ class Platform:
     def store_state(self) -> dict: raise NotImplementedError  # {"history_head", "schemas"} read from the stores
     def restore_snapshot(self, snapshot: dict, allow_stale: bool) -> int: raise NotImplementedError  # returns the new generation
     def snapshot_age_seconds(self, snapshot: dict) -> float: raise NotImplementedError
+    def missing_tools(self) -> dict: return {}   # of `TOOLS`, with the words for the person; a stand-in machine has nothing to look for
+    def check_tools(self, package: Path, manifest: dict, update_id: str) -> None: pass   # refuses a version that they cannot build
     def run_install(self, commands: tuple[tuple[str, ...], ...], cwd: Path, env: dict | None = None) -> None: raise NotImplementedError
     def post_check(self, snapshot: dict) -> tuple[bool, str]: raise NotImplementedError
     def remove_superseded(self) -> int: raise NotImplementedError
 
 
 class Git:
-    def __init__(self, clone: Path):
-        self.clone = clone
+    """git on the installed clone. A Mac without git is `git_missing` for every step (`store_copy.git_program`)."""
+
+    def __init__(self, clone: Path, env: dict | None = None):
+        self.clone, self.env = clone, env
 
     def clear_stale_lock(self, update_id: str = "-", older_than: float = 30.0) -> bool:
         """An `index.lock` that a killed git left: removed when no git of this clone holds it any more (it is old enough)."""
@@ -189,7 +215,13 @@ class Git:
         return True
 
     def run(self, *args: str) -> str:
-        done = subprocess.run(["git", "-C", str(self.clone), *args], capture_output=True, text=True, check=False)
+        import store_copy
+        program = store_copy.git_program()
+        if program is None:
+            raise StepFailed("git_missing")
+        # Its index and HEAD are on the disk itself when it ends: by its own setting Apple's git hands them to the disk only.
+        done = subprocess.run([program, "-c", "core.fsync=all", "-c", "core.fsyncMethod=fsync", "-C", str(self.clone), *args],
+                              capture_output=True, text=True, check=False, env=self.env)
         if done.returncode != 0:
             raise StepFailed("git_" + (args[0] if args else "failed"))
         return done.stdout.strip()
@@ -198,13 +230,18 @@ class Git:
         return self.run("rev-parse", "HEAD")
 
     def has_commit(self, commit: str) -> bool:
-        return subprocess.run(["git", "-C", str(self.clone), "cat-file", "-e", commit + "^{commit}"],
-                              capture_output=True, check=False).returncode == 0
+        import store_copy
+        try:
+            return store_copy.ask_git(self.clone, "cat-file", "-e", commit, answers=(0, 1)).returncode == 0
+        except store_copy.Refusal as error:
+            raise StepFailed(error.reason) from None
 
     def contains(self, ancestor: str) -> bool:
-        return self.has_commit(ancestor) and subprocess.run(
-            ["git", "-C", str(self.clone), "merge-base", "--is-ancestor", ancestor, "HEAD"],
-            capture_output=True, check=False).returncode == 0
+        import store_copy
+        try:
+            return store_copy.contains_commit(self.clone, ancestor)
+        except store_copy.Refusal as error:
+            raise Refused(error.reason, error.detail) from None
 
 
 class Journal:
@@ -252,7 +289,7 @@ class Journal:
         atomic_write(self.path, json.dumps(self.data, sort_keys=True).encode())
         if new == "quiescing":
             atomic_write(self.marker, self.update_id.encode())
-        elif new in TERMINAL and new != "rollback_failed" and self.marker.exists():   # a failed rollback keeps it: no server on half-returned data (D6)
+        elif new in TERMINAL and new != "rollback_failed" and not self.data.get("resume_pending") and self.marker.exists():
             unfinished = [] if new == "done" else unfinished_keep(self.config, self.update_id)
             if unfinished:
                 # A bound directory that is not back as it was must block the next start: the marker stays, the launcher refuses
@@ -281,11 +318,20 @@ def _store_there(config: Config) -> bool:
     return ctx.pointer is not None and not store_copy.missing_store_files(ctx.install, ctx.roots)
 
 
-def _disks_missing(config: Config) -> list:
+def _disks_missing(config: Config, journal: Journal | None = None) -> list:
+    """The store files that are away. `journal`: of the update that is recovered, which asks for the disk of the copies only when it needs it."""
     if not _ordinary(config):
         return []
     import store_copy
-    return store_copy.disks_missing(config.state)
+    return store_copy.disks_missing(config.state, journal.data if journal else None)
+
+
+def _missing_histories(config: Config) -> list[str]:
+    """An existing store must not start a server that could create a fresh catalogue in place of a lost one."""
+    if not (config.state / "setup.json").is_file():
+        return []
+    import store_copy
+    return store_copy.missing_active_histories(config.state, _read_json(config.state / "generation.json"))
 
 
 def _ordinary_plan(config: Config) -> None:
@@ -300,6 +346,9 @@ def _ordinary_plan(config: Config) -> None:
     if away:
         copies = away[0] == str(ctx.backups / store_copy.STORE_FILE)
         raise Refused("backup_folder_missing", str(ctx.backups)) if copies else Refused("store_missing", away[0])
+    missing = _missing_histories(config)
+    if missing:
+        raise Refused("history_missing", missing[0])
     try:
         room = store_copy.update_room(config.state)
     except (OSError, store_copy.CopyError) as error:
@@ -308,7 +357,49 @@ def _ordinary_plan(config: Config) -> None:
         raise Refused(room)
 
 
-LAUNCHER_FILES = ("launcher.py", "store_copy.py")   # the launcher recovers a cut restore with the code beside it: they change together
+def _ask_about_losses(config: Config, platform: Platform, update_id: str) -> list:
+    """The files of an ordinary install whose originals are lost now. Every one is named, in the Terminal and then in a file, before the question
+    about those the person has not been told of yet, and without their word the update does not begin; a loss is never passed over in silence, and
+    an accepted one does not shut the install out of updates."""
+    import store_copy
+    ctx = store_copy.Context(config.state, config.clone)
+    listing = store_copy.losses_file(ctx)
+    try:
+        losses, accepted = store_copy.losses_now(config.state), store_copy.accepted_losses(config.state)
+        still = {loss["original"] for loss in losses} & accepted.keys()
+        if still != accepted.keys():
+            store_copy.accept_losses(config.state, sorted(still))      # a file that came back and is lost again is a new loss
+    except OSError as error:
+        raise Refused(*store_copy.reason_of(error))
+    if not losses:
+        try:
+            listing.unlink(missing_ok=True)
+        except OSError as error:
+            event(9, "run_update", "LOST_LIST_KEPT", update_id, reason=store_copy.reason_of(error)[0])
+        return losses
+    new = [loss for loss in losses if loss["original"] not in still]
+    known = [loss for loss in losses if loss["original"] in still]
+    say(store_copy.losses_list(new, known))
+    try:
+        store_copy.write_losses(ctx, new, known)
+    except OSError as error:
+        raise Refused(*store_copy.reason_of(error))
+    say(f"This list is also in {listing}")
+    if new:
+        event(9, "run_update", "ORIGINALS_LOST", update_id, new=len(new), accepted=len(known))
+        number = f"{len(new)} files" if len(new) > 1 else "1 file"
+        text = (f"The app's own copies of {number} are lost:\n\n" + store_copy.losses_text(new)
+                + f"\n\nThe whole list is in the file \"{listing.name}\" in the folder {config.state if listing.parent == config.state else 'of Update'}, and in the Terminal window."
+                + "\n\nPress Stop first. " + store_copy.WAY_BACK + " Then start the update again."
+                + "\n\nOnly if they cannot be brought back, go on without them: everything on the list stays lost.")
+        if not platform.accept_losses("Lost files", text):
+            raise Refused("originals_lost", store_copy.losses_text(new, "; ") + f" ({number}; every one is named in {listing})")
+    return losses
+
+
+# The launcher uses the store code beside it: they change together, that code first, and go back in the other order. So a cut leaves the
+# newer store code beside the former launcher, which it still serves, and never the reverse.
+LAUNCHER_FILES = ("store_copy.py", "launcher.py")
 
 
 def swap_launcher(config: Config, source: Path, kept: str | None = None) -> bool:
@@ -363,15 +454,16 @@ def refresh_launcher(config: Config, update_id: str) -> bool:
 
 
 def restore_launcher(config: Config, update_id: str) -> None:
-    for name in LAUNCHER_FILES:
+    for name in reversed(LAUNCHER_FILES):
         kept = config.state / f"{name}.before-{update_id}"
         if kept.is_file():
             atomic_write(config.state / name, kept.read_bytes())
     former = config.state / "updates" / update_id / "former-commands"
     folder = Path((_read_json(config.state / "setup.json") or {}).get("commands") or config.state / "commands")
-    for kept in sorted(former.iterdir()) if former.is_dir() and folder.is_dir() else []:
-        if not kept.name.endswith(".tmp"):      # a copy that was cut was not swapped either
-            _swap(folder / kept.name, kept.read_bytes(), 0o644 if kept.name.endswith(".py") else 0o755)
+    if former.is_dir() and folder.is_dir():
+        import store_copy
+        for name in reversed(store_copy.command_files(former)):      # a copy that was cut (`.tmp`) is not among them, and was not swapped either
+            _swap(folder / name, (former / name).read_bytes(), 0o644 if name.endswith(".py") else 0o755)
 
 
 def unfinished_keep(config: Config, update_id: str) -> list[str]:
@@ -485,6 +577,9 @@ def verify_package(package: Path, config: Config, platform: Platform, update_id:
         raise Refused("checksum_mismatch")
     if Git(config.clone).contains(manifest["commit"]):
         raise Refused("already_installed")     # the folder keeps its files: a second click must not put older code on newer data
+    import store_copy
+    if store_copy.git_program() is None:
+        raise Refused("git_missing")           # the new code is put in place with it
     if not Git(config.clone).contains(manifest["prerequisite"]):
         raise Refused("prerequisite_missing")
     for download in manifest["downloads"]:
@@ -534,6 +629,139 @@ def default_install_commands(clone: Path) -> tuple[tuple[str, ...], ...]:
     for lock in sorted((clone / "apps").glob("*/uv.lock")):
         commands.append(("uv", "sync", "--locked", "--project", str(lock.parent)))
     return tuple(commands)
+
+
+def service_node(agent: dict) -> str | None:
+    """The Node the app runs with: the first word after the launcher's `--`, or the first one where there is no launcher yet."""
+    words = [str(word) for word in agent.get("ProgramArguments") or []]
+    program = next(iter(words[words.index("--") + 1:] if "--" in words else words), "")
+    return program if os.path.isabs(program) and os.path.basename(program) == "node" else None
+
+
+def agent_settings(config: Config) -> dict:
+    try:
+        return read_plist(config.plist) if config.plist is not None else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def search_path(agent: dict) -> str:
+    """This command's own PATH, the LaunchAgent's (the app finds `uv` by it, and no update changes it) and the usual places."""
+    places = [os.environ.get("PATH", ""), (agent.get("EnvironmentVariables") or {}).get("PATH") or "", *map(os.path.expanduser, USUAL_TOOL_FOLDERS)]
+    return ":".join(dict.fromkeys(folder for folder in ":".join(places).split(":") if os.path.isabs(folder)))
+
+
+def is_program(path: str) -> bool:
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def tool_places(config: Config, first: dict | None = None, agent: dict | None = None) -> dict:
+    """Where the programs of a build are, by name and best first: what the installation recorded (`first`, by default from `setup.json`), so
+    that another set on the Mac is not taken instead; for Node then the one the app runs with; then what the search finds."""
+    if first is None:
+        first = (_read_json(config.state / "setup.json") or {}).get("tools") or {}
+    if agent is None:
+        agent = agent_settings(config)
+    folders = search_path(agent).split(":")
+    places = {name: (first.get(name), service_node(agent) if name == "node" else None, *(os.path.join(folder, name) for folder in folders)) for name in TOOLS}
+    return {name: list(dict.fromkeys(place for place in known if place and is_program(place))) for name, known in places.items()}
+
+
+def find_tools(config: Config, first: dict | None = None, agent: dict | None = None) -> dict:
+    """The best place of each program, without those that are not there."""
+    return {name: places[0] for name, places in tool_places(config, first, agent).items() if places}
+
+
+def record_tools(config: Config, private: Path | None = None, agent: dict | None = None) -> dict:
+    """What `setup.json` keeps, because a later update may run where no PATH names these programs: the `private` set of a one-file
+    install, else the pnpm and uv found now. Node is then not kept: it is the app's own, which may change."""
+    first = {name: str(private / name) for name in TOOLS} if private is not None else {}
+    return {name: place for name, place in find_tools(config, first, agent).items() if private is not None or name != "node"}
+
+
+def tools_after_setup(config: Config, platform: MacPlatform, recorded: dict) -> dict:
+    """`setup` run again: the pnpm and uv of this terminal, or an earlier one where it has none. A recorded Node stays while it starts and suits
+    the installed version; without one the app's own builds."""
+    tools = {**recorded, **record_tools(config)}
+    node = tools.get("node")
+    if node and not (is_program(node) and platform.starts(node) and platform.suits(node, installed_wishes(config.clone))[0]):
+        del tools["node"]
+    return tools
+
+
+def tool_wishes(package: str) -> dict:
+    """What a version's `package.json` asks of the tools."""
+    asked = json.loads(package)
+    return {key: asked[key] for key in ("packageManager", "devEngines", "engines") if key in asked}
+
+
+def installed_wishes(clone: Path) -> dict:
+    try:
+        return tool_wishes((clone / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def refuse_tool(reason: str, name: str, update_id: str, shown: str | None = None, words: str = "") -> Refused:
+    """The log gets the tool's name. What the person reads (`shown`) and the tool's own `words`, for the Terminal, can name folders."""
+    event(10, "check_tools", "TOOL_REFUSED", update_id, reason=reason, tool=name)
+    if words:
+        say(words)
+    return Refused(reason, shown or name)
+
+
+def check_tools(package: Path, manifest: dict, config: Config, platform: MacPlatform, update_id: str) -> None:
+    """The new version may ask for other versions of the tools. The tools judge that themselves, in a scratch folder and before anything
+    stops: pnpm fetches the pnpm of `packageManager`, which then builds, and compares `engines`; uv compares its own version, reads the locks and
+    looks for each module's Python among those it finds or can fetch. The bundle is read through an object folder of its own, so the clone stays
+    as it is."""
+    import store_copy
+    say("Checking that this Mac can build the new version. Without a network this can take a few minutes.")
+    broken = platform.broken_tools()
+    if broken:
+        fetched = [place for places in broken.values() for place in places if place in platform.unfetched]
+        if all(platform.unfetched.intersection(places) for places in broken.values()):
+            raise refuse_tool("tool_download", ", ".join(broken), update_id, ", ".join(fetched))
+        raise refuse_tool("tool_broken", ", ".join(broken), update_id, ", ".join(place for places in broken.values() for place in places))
+    with tempfile.TemporaryDirectory(prefix="kwiz-tools-") as scratch:
+        objects, release = Path(scratch) / "objects", Path(scratch) / "release"
+        objects.mkdir()
+        release.mkdir()
+        try:
+            installed = config.clone / Git(config.clone).run("rev-parse", "--git-path", "objects")
+            git = Git(config.clone, dict(os.environ, GIT_OBJECT_DIRECTORY=str(objects), GIT_ALTERNATE_OBJECT_DIRECTORIES=str(installed)))
+            git.run("bundle", "unbundle", str((package / manifest["bundle"]).absolute()))
+            names = git.run("ls-tree", "-r", "-z", "--name-only", manifest["commit"], "--", "package.json", "apps").split("\0")
+            modules = sorted(name.rsplit("/", 1)[0] for name in names if re.fullmatch(r"apps/[^/]+/uv\.lock", name))
+            for module in modules:
+                (release / module).mkdir(parents=True)
+                for name in ("pyproject.toml", "uv.lock"):
+                    (release / module / name).write_text(git.run("show", f"{manifest['commit']}:{module}/{name}") + "\n", encoding="utf-8")
+            wanted = tool_wishes(git.run("show", manifest["commit"] + ":package.json")) if "package.json" in names else {}
+            (release / "package.json").write_text(json.dumps({"name": "tools", "private": True, **wanted}), encoding="utf-8")
+        except (StepFailed, ValueError):
+            raise Refused("manifest") from None
+        except OSError:
+            raise Refused("io_error") from None
+        done, words = platform.run_tool(("pnpm", "--version"), release)
+        if not done:
+            raise refuse_tool("tool_download", str(wanted.get("packageManager") or "pnpm"), update_id, words=words)
+        nodes = platform.nodes()
+        for node in nodes:      # the last one runs the app; where another builds and does not suit, that one builds too
+            done, words = platform.suits(node, wanted)
+            if not done and node == nodes[-1]:
+                raise refuse_tool("tool_unsuitable", "Node", update_id, words=words)
+        for module in modules:
+            done, words = platform.run_tool(("uv", "export", "--frozen", "--quiet", "--project", str(release / module)), release)
+            if not done:
+                raise refuse_tool("tool_unsuitable", "uv", update_id, words=words)
+            try:
+                python = store_copy.read_toml(release / module / "pyproject.toml").get("project", {}).get("requires-python")
+            except (OSError, ValueError, AttributeError):
+                python = None
+            if isinstance(python, str) and not platform.knows_python(python):
+                raise refuse_tool("tool_unsuitable", "uv", update_id, words=f"{module} of the new version needs Python {python}, which this uv does not know.")
+    event(9, "check_tools", "TOOLS_READY", update_id, modules=len(modules))
 
 
 def release_file(config: Config) -> Path:
@@ -592,22 +820,36 @@ OPS_COMMANDS = ("snapshot", "verify_snapshot", "store_state", "snapshot_age", "r
                 "post_check", "remove_superseded", "pause", "resume", "open_files", "graph_reasons")
 
 
+def _name_commands(config: Config, ops: Path) -> None:
+    commands = {name: [sys.executable, str(ops), "--state", str(config.state), name] for name in OPS_COMMANDS}
+    atomic_write(config.state / "commands.json", json.dumps(commands, indent=2).encode())
+
+
 def write_commands(config: Config) -> None:
     """Installs `ops.py` beside the launcher and writes `commands.json`, which `MacPlatform` runs. The settings the commands
-    need (`ops.json`) are the installer's; they are kept if they are already there."""
+    need (`ops.json`) are the installer's; they are kept if they are already there. An updater that runs from its kept copy names the
+    `ops.py` of that copy, which has its own store code: a rollback changes the store code beside the launcher before it returns the store."""
     if config.plist is not None:
         (config.state / "agent.json").write_text(json.dumps({"plist": str(config.plist)}))   # ops.py reads the agent's environment from it
-    ops = config.state / "ops.py"
-    source = Path(__file__).with_name("ops.py")
-    if source.exists() and source.resolve() != ops.resolve():
-        shutil.copyfile(source, ops)
-    elif not ops.exists():
+    ops, beside = config.state / "ops.py", Path(__file__).resolve().parent
+    if not (beside / "ops.py").exists() and not ops.exists():
         return   # nothing to refresh from: the commands of the last install stay
-    helper = Path(__file__).with_name("store_copy.py")
-    if helper.exists() and helper.resolve() != (config.state / "store_copy.py").resolve():
-        shutil.copyfile(helper, config.state / "store_copy.py")   # ops.py reads an ordinary install's copies with it
-    commands = {name: [sys.executable, str(ops), "--state", str(config.state), name] for name in OPS_COMMANDS}
-    (config.state / "commands.json").write_text(json.dumps(commands, indent=2))
+    for name in ("store_copy.py", "ops.py"):   # ops.py reads an ordinary install's copies with the first, which therefore comes first
+        if (beside / name).exists() and beside != config.state.resolve():
+            atomic_write(config.state / name, (beside / name).read_bytes())
+    kept = beside.parent == (config.state / "updates").resolve() and (beside / "ops.py").exists()
+    _name_commands(config, beside / "ops.py" if kept else ops)
+
+
+def one_form(path) -> str:
+    """For comparing only: a letter such as «й» has two forms, and a path may go through a link."""
+    return unicodedata.normalize("NFC", os.path.realpath(path))
+
+
+def started_command(config: Config, arguments: list[str]) -> list[str]:
+    """What an agent with these arguments starts in the end: the command after its launcher, all of them where it calls none."""
+    calls = [number for number, part in enumerate(arguments) if one_form(part) == one_form(config.state / "launcher.py")]
+    return arguments[arguments.index("--", calls[-1]) + 1:] if calls and "--" in arguments[calls[-1]:] else arguments
 
 
 def launcher_needed(config: Config) -> bool:
@@ -619,7 +861,6 @@ def set_up_launcher(config: Config, platform: Platform) -> None:
     was written anew by hand and no longer calls the launcher gets the step again."""
     import plistlib
     flag = config.state / "launcher-installed"
-    one_form = lambda path: unicodedata.normalize("NFC", os.path.realpath(path))   # noqa: E731 - a letter such as «й» has two forms
     called = [one_form(str(part)) for part in read_plist(config.plist).get("ProgramArguments", [])]
     if flag.exists() and one_form(config.state / "launcher.py") not in called:
         flag.unlink()
@@ -651,17 +892,28 @@ def install_launcher(config: Config, platform: Platform, update_id: str, confirm
     if not confirmed and not confirm_launcher(config, platform):
         return False
     launcher = config.state / "launcher.py"
-    source = Path(__file__).with_name("launcher.py")
-    shutil.copyfile(source, launcher)
-    old = config.plist.read_bytes()
+    for name in LAUNCHER_FILES:     # both before the trial: the launcher starts with the store code beside it
+        source = Path(__file__).with_name(name)
+        if name == "launcher.py" or source.exists():     # a protected install's kept copy may have no store code: its launcher asks for none
+            atomic_write(config.state / name, source.read_bytes())
+    present = old = config.plist.read_bytes()
     kept = config.plist.with_name(config.plist.name + ".before-launcher")
-    kept.write_bytes(old)
-    original = platform.agent_arguments()
+    written = [str(part) for part in read_plist(config.plist).get("ProgramArguments", [])]
+    if started_command(config, written) == written:
+        kept.write_bytes(old)
+    elif kept.is_file():
+        # A step that was cut has put the launcher in already. The start of before is what it kept; the rest is the person's present file.
+        former, back = kept.read_text(encoding="utf-8"), present.decode()
+        for value in (r"<key>ProgramArguments</key>\s*<array>.*?</array>", r"[ \t]*<key>KeepAlive</key>\s*(?:<true/>|<false/>|<dict>.*?</dict>)\n?"):
+            found = re.search(value, former, re.S)
+            back = re.sub(value, lambda _: found[0] if found else "", back, count=1, flags=re.S)
+        old = back.encode()
+    original = started_command(config, platform.agent_arguments())
     new_arguments = [sys.executable, str(launcher), "--state", str(config.state), "--"] + original
     # Before the first start: the launcher learns from it where the code is, and so which release runs.
     (config.state / "launcher-config.json").write_text(json.dumps({"clone": str(config.clone), "plist": str(config.plist)}))
     try:
-        config.plist.write_text(edit_plist(old.decode(), new_arguments))
+        config.plist.write_text(edit_plist(present.decode(), new_arguments))
         if not platform.lint_plist(config.plist):
             raise StepFailed("plist_lint_failed")
         platform.bootout()
@@ -707,8 +959,9 @@ def stash_environment(config: Config, update_id: str) -> int:
 
 
 def _directory_id(path: Path) -> list:
+    """Kept over a restart, and macOS numbers its disks anew at each start: the disk's number is no part of it."""
     stat = path.stat()
-    return [stat.st_dev, stat.st_ino, getattr(stat, "st_birthtime", 0)]
+    return [stat.st_ino, getattr(stat, "st_birthtime", 0)]
 
 
 def _keep_state(target: Path, relative: str) -> Path:
@@ -850,7 +1103,7 @@ def restore_bound_directory(config: Config, update_id: str, relative: str) -> bo
         if old.is_dir():
             _move_entries(old, live)
             old.rmdir()
-    if _directory_id(live) != recorded:
+    if _directory_id(live) != recorded[-2:]:             # an earlier updater wrote the disk's number before these two
         raise StepFailed("bound_directory_identity_changed")
     if manifest is not None:
         _quarantine_extras(target, relative, live, manifest, update_id)
@@ -936,6 +1189,15 @@ def wait_for_clients(config: Config, platform: Platform, update_id: str, waits=N
             current.__exit__(*sys.exc_info())
 
 
+def _require_snapshot_receipt(snapshot: dict, *, restoring: bool = False) -> None:
+    """Old journals may lack the flag. Only the restore command can validate those against the persisted inventory. A copy that is short only
+    of accepted losses is not complete, and serves (`store_copy.copy_serves_update`)."""
+    if not isinstance(snapshot, dict) or snapshot.get("complete", restoring) is not True and snapshot.get("accepted_losses") is not True:
+        raise StepFailed("snapshot_incomplete")
+    if not all(isinstance(snapshot.get(key), str) and snapshot[key] for key in ("id", "digest")):
+        raise StepFailed("snapshot_unverified")
+
+
 def run_update(package: Path, config: Config, platform: Platform, update_id: str | None = None) -> str:
     """Returns the last state. A refusal raises `Refused` before any change; the other ends are states."""
     update_id = update_id or str(uuid.uuid4())
@@ -944,18 +1206,37 @@ def run_update(package: Path, config: Config, platform: Platform, update_id: str
     event(6, "run_update", "UPDATER_STARTED", update_id, package=package.name)
     try:
         try:
+            # Only the update that paused intake may reopen it. The updater lock excludes other commands.
+            if (config.state / "intake-paused").exists():
+                raise Refused("intake_paused")
             manifest = verify_package(package, config, platform, update_id)
             check_same_device(config)
             free = platform.free_bytes(config.state)
             text = plan_text(manifest, free)
+            losses = []
             if _ordinary(config):
                 _ordinary_plan(config)
+                losses = _ask_about_losses(config, platform, update_id)
+                if losses:
+                    import store_copy
+                    text += f"\nGoes on without the lost files in \"{store_copy.LOST_LIST}\", {len(losses)} in all:\n" + store_copy.losses_text(losses)
+            missing = platform.missing_tools() if config.install_commands is None else {}
+            if missing:
+                raise refuse_tool("tool_missing", ", ".join(missing), update_id, ", ".join(missing.values()))
             event(9, "run_update", "PLAN_READY", update_id, migrations=len(manifest["migrations"]),
                   schema_change=schema_changed(manifest), downloads=len(manifest["downloads"]))
             if not platform.confirm("Update plan", text):
                 raise Refused("declined")
             event(9, "run_update", "UPDATE_CONFIRMED", update_id)
+            if losses:
+                store_copy.accept_losses(config.state, sorted({loss["original"] for loss in losses}))
+                try:
+                    store_copy.write_losses(store_copy.Context(config.state, config.clone), [], losses)      # the list says it from now on
+                except OSError as error:
+                    event(9, "run_update", "LOST_LIST_KEPT", update_id, reason=store_copy.reason_of(error)[0])
             launcher_wanted = confirm_launcher(config, platform)
+            if config.install_commands is None:
+                platform.check_tools(package, manifest, update_id)
             downloads = fetch_downloads(manifest, config, platform, update_id)
         except Refused as refusal:
             event(9, "run_update", "PACKAGE_REFUSED", update_id, reason=refusal.reason)
@@ -964,6 +1245,8 @@ def run_update(package: Path, config: Config, platform: Platform, update_id: str
             journal.move(name)
         journal.save(previous_commit=git.head(), previous_release=_read_json(release_file(config)))
         graph_before = platform.graph_reasons() if _ordinary(config) else {}
+        for program in journal.path.parent.glob("*.py"):
+            flush_to_device(program)         # the command file has only copied them, and a recovery after a cut runs from them
         journal.move("quiescing")
         try:
             wait_for_clients(config, platform, update_id)
@@ -985,19 +1268,20 @@ def run_update(package: Path, config: Config, platform: Platform, update_id: str
                 return _abandon(journal, platform, refusal.reason)
         journal.move("snapshot")
         try:
+            if _missing_histories(config):
+                raise StepFailed("history_missing")
             snapshot = platform.snapshot()
+            if _ordinary(config):
+                _require_snapshot_receipt(snapshot)
             if not platform.verify_snapshot(snapshot):
                 raise StepFailed("snapshot_unverified")
         except StepFailed as failure:
-            event(10, "run_update", "SNAPSHOT_FAILED", update_id, reason=failure.reason)
-            try:
-                platform.resume_work()
-            except StepFailed as resume:
-                event(10, "run_update", "RESUME_FAILED", update_id, reason=resume.reason)
-            platform.bootstrap()
-            journal.save(outcome="snapshot_failed")
-            if journal.marker.exists():
-                journal.marker.unlink()
+            reason = "history_missing" if _missing_histories(config) else failure.reason
+            event(10, "run_update", "SNAPSHOT_FAILED", update_id, reason=reason)
+            journal.save(outcome="snapshot_failed", snapshot_reason=reason, resume_pending=True)
+            _resume_intake(journal, platform)
+            if reason != "history_missing":
+                platform.bootstrap()
             return "snapshot"
         event(9, "run_update", "SNAPSHOT_FINISHED", update_id, snapshot=snapshot["id"])
         if graph_before:
@@ -1010,7 +1294,13 @@ def run_update(package: Path, config: Config, platform: Platform, update_id: str
             git.run("fetch", str(package / manifest["bundle"]), "+refs/heads/*:refs/kwiz-update/*")
             if not git.has_commit(manifest["commit"]):
                 raise StepFailed("bundle_lacks_commit")
-            git.run("checkout", "--detach", manifest["commit"])
+            if not git.run("status", "--porcelain", "--untracked-files=no"):
+                journal.save(checkout=manifest["commit"])           # for `return_code`; without it what a person has changed there stays
+            try:
+                git.run("checkout", "--detach", manifest["commit"])
+            except StepFailed:
+                journal.save(checkout=None)             # git has refused and changed nothing
+                raise
             write_release(config, manifest["commit"], sha256_file(package / MANIFEST))
             refresh_launcher(config, update_id)
             commands = config.install_commands if config.install_commands is not None else default_install_commands(config.clone)
@@ -1027,29 +1317,38 @@ def run_update(package: Path, config: Config, platform: Platform, update_id: str
             return rollback(config, platform, journal, getattr(failure, "reason", "os_error"))
         if _ordinary(config) and (config.clone / "apps" / "updater" / "ops.py").is_file():
             atomic_write(config.state / "ops.py", (config.clone / "apps" / "updater" / "ops.py").read_bytes())   # as the commands now are
+            _name_commands(config, config.state / "ops.py")
         removed = platform.remove_superseded()
-        try:
-            platform.resume_work()
-        except StepFailed as failure:
-            event(10, "run_update", "RESUME_FAILED", update_id, reason=failure.reason)   # "Status" shows it; the update itself passed
-        journal.move("done", removed=removed)
+        # From this durable decision on, a failure may retry reopening intake but never replace the active store.
+        journal.move("done", removed=removed, resume_pending=True)
+        _resume_intake(journal, platform)
         event(8, "run_update", "INSTALL_FINISHED", update_id, commit=manifest["commit"][:12])
         return "done"
     finally:
         event(6, "run_update", "UPDATER_STOPPED", update_id, state=journal.state)
 
 
-def _abandon(journal: Journal, platform: Platform, reason: str) -> str:
+def _resume_intake(journal: Journal, platform: Platform) -> None:
+    """Keep the recovery marker until the idempotent resume succeeds, even across a cut in resume itself."""
     try:
         platform.resume_work()
-    except StepFailed as failure:
-        event(10, "abandon", "RESUME_FAILED", journal.update_id, reason=failure.reason)
-    if journal.config.reload_agent:
+        journal.save(resume_pending=False)
+        journal.marker.unlink(missing_ok=True)
+    except (StepFailed, OSError, subprocess.SubprocessError) as failure:
+        event(10, "resume", "RESUME_FAILED", journal.update_id, reason=getattr(failure, "reason", "os_error"))
+        return
+    event(9, "resume", "INTAKE_RESUMED", journal.update_id, state=journal.state)
+
+
+def _abandon(journal: Journal, platform: Platform, reason: str) -> str:
+    journal.move("abandoned", reason, resume_pending=True)
+    (journal.config.state / "status.json").unlink(missing_ok=True)       # what a launcher that waited for this recovery has said is over
+    _resume_intake(journal, platform)
+    if journal.config.reload_agent and not _missing_histories(journal.config):
         try:
             platform.bootstrap()
         except Exception:  # noqa: BLE001
             pass
-    journal.move("abandoned", reason)
     return "abandoned"
 
 
@@ -1057,6 +1356,11 @@ def return_code(config: Config, journal: Journal) -> None:
     """The earlier code with its kept environment, launcher and release; safe to run again."""
     git = Git(config.clone)
     git.clear_stale_lock(journal.update_id)
+    if journal.data.get("checkout"):
+        # A checkout that was cut leaves files of the new version beside the former index, and git would keep them as a person's changes. So the
+        # new version is put there whole, which makes all of them known to git, and then left.
+        for commit in (journal.data["checkout"], journal.data["previous_commit"]):
+            git.run("checkout", "--force", "--detach", commit)
     git.run("checkout", "--detach", journal.data["previous_commit"])
     restore_environment(config, journal.update_id)
     restore_launcher(config, journal.update_id)
@@ -1069,10 +1373,10 @@ def rollback(config: Config, platform: Platform, journal: Journal, reason: str) 
     schema identity changed or the history moved past the snapshot's head; then it is a restore into the next
     generation, and the failed generation stays untouched."""
     update_id = journal.update_id
-    waiting = _disks_missing(config)
+    waiting = _disks_missing(config, journal)
     if waiting:
         # Nothing is touched until the store's disk and the copy's disk are both there; the marker stays, so no server starts.
-        event(10, "rollback", "RECOVERY_WAITING", update_id, reason="store_missing", path=waiting[0])
+        event(10, "rollback", "RECOVERY_WAITING", update_id, reason="store_closed" if refused(waiting[0]) else "store_missing", path=unnamed(config, waiting[0]))
         journal.move("rollback_failed", "store_missing")
         if config.reload_agent:
             # The new version must not go on taking in work that the return of the copy would leave behind: the app is closed, and the
@@ -1087,18 +1391,23 @@ def rollback(config: Config, platform: Platform, journal: Journal, reason: str) 
                 platform.bootout()
             except Exception:  # noqa: BLE001 - the agent may already be stopped
                 pass
-        return_code(config, journal)
         snapshot = journal.data["snapshot"]
         source = "kept_roots"
-        started = any(step[1] == "starting" for step in journal.data.get("history", []))
-        if snapshot is not None and _ordinary(config):
-            # The new version has run on the store only if it was started: then the copy is always returned, without comparing, into new
-            # folders; else the store is untouched and stays (SPEC-329, B4).
-            if started:
-                pointer = _read_json(config.state / "generation.json") or {}
-                if journal.data.get("returned") is None or journal.data["returned"] != pointer.get("generation"):
-                    generation = platform.restore_snapshot(snapshot, True)
-                    journal.save(generation=generation, returned=generation)   # a repeated recovery does not return it twice
+        ran, pointer = False, None
+        if _ordinary(config):
+            import store_copy
+            pointer = store_copy.valid_pointer(_read_json(config.state / "generation.json"))
+            ran = store_copy.new_version_ran(journal.data, pointer and pointer["roots"])      # asked while the store is as the cut has left it
+        return_code(config, journal)
+        if _ordinary(config):
+            # The new version has run on the store: then the copy is always returned, without comparing, into new folders; else the store is
+            # untouched and stays (SPEC-329, B4).
+            if pointer is not None and store_copy.copy_returned(journal.data, pointer):
+                source = "snapshot"
+            elif ran:
+                _require_snapshot_receipt(snapshot, restoring=True)
+                generation = platform.restore_snapshot(snapshot, True)
+                journal.save(generation=generation, returned=generation)   # a repeated recovery does not return it twice
                 source = "snapshot"
         elif snapshot is not None:
             try:
@@ -1112,25 +1421,26 @@ def rollback(config: Config, platform: Platform, journal: Journal, reason: str) 
                 generation = platform.restore_snapshot(snapshot, allow)
                 journal.save(generation=generation)
                 source = "snapshot"
-        try:
-            platform.resume_work()
-        except StepFailed as resume:
-            event(10, "rollback", "RESUME_FAILED", update_id, reason=resume.reason)   # the data is back; "Status" shows it
+        if unfinished_keep(config, update_id):
+            raise StepFailed("bound_directory_incomplete")
+        for name in ("start-failures.json", "status.json"):
+            (config.state / name).unlink(missing_ok=True)       # of the version that failed, not of the one that starts now
         if config.reload_agent:
             platform.bootstrap()
-        event(9, "rollback", "ROLLBACK_FINISHED", update_id, data_source=source, commit=journal.data["previous_commit"][:12])
-        journal.move("rolled_back", reason, data_source=source)
-        return "rolled_back"
     except (StepFailed, OSError, ValueError, KeyError, subprocess.SubprocessError) as failure:
         event(10, "rollback", "ROLLBACK_FAILED", update_id, reason=getattr(failure, "reason", "os_error"))
         journal.move("rollback_failed", getattr(failure, "reason", "os_error"))
         return "rollback_failed"
+    # A write accepted on the restored generation must survive recovery too.
+    journal.move("rolled_back", reason, data_source=source, resume_pending=True)
+    _resume_intake(journal, platform)
+    event(9, "rollback", "ROLLBACK_FINISHED", update_id, data_source=source, commit=journal.data["previous_commit"][:12])
+    return "rolled_back"
 
 
 def recover(config: Config, platform: Platform) -> str:
     """Run by the launcher, or by either command file, when the marker is found; it settles the operation the marker names. A cut `store`
-    command: see `store_copy.settle`. An update: before `installing` the clone was not touched and it is abandoned; from `installing` on it
-    is rolled back. Returns the resulting state."""
+    command: see `store_copy.settle`. Abandon an early update, roll back an uncommitted installation, or finish a pending resume."""
     name = marked(config)
     if name is not None and name.startswith("restore-"):
         import store_copy
@@ -1142,26 +1452,26 @@ def recover(config: Config, platform: Platform) -> str:
             platform.bootstrap()
         return "restore_" + settled["stage"]
     journal = Journal.open(config)
-    if journal is None or not incomplete(config):
+    if journal is None or journal.update_id != name or not incomplete(config):
         return "none"
-    waiting = _disks_missing(config)
+    waiting = _disks_missing(config, journal)
     if waiting:
-        event(10, "recover", "RECOVERY_WAITING", journal.update_id, reason="store_missing", path=waiting[0])
+        event(10, "recover", "RECOVERY_WAITING", journal.update_id, reason="store_closed" if refused(waiting[0]) else "store_missing", path=unnamed(config, waiting[0]))
         return "waiting"
     event(9, "recover", "UPDATE_RECOVERY_STARTED", journal.update_id, state=journal.state)
-    if journal.state in EARLY:
-        try:
-            platform.resume_work()
-        except StepFailed as failure:
-            event(10, "recover", "RESUME_FAILED", journal.update_id, reason=failure.reason)
-        if config.reload_agent:
-            platform.bootstrap()
-        journal.move("abandoned", "interrupted_before_install")
-        return "abandoned"
-    if journal.state in ("rolling_back",) or journal.state in ("installing", "starting", "checking"):
+    if journal.state in ("done", "rolled_back", "abandoned") or journal.data.get("outcome") == "snapshot_failed":
+        if journal.data.get("resume_pending"):
+            _resume_intake(journal, platform)
+        elif "resume_pending" not in journal.data and journal.state == "rolled_back" and unfinished_keep(config, journal.update_id):
+            return rollback(config, platform, journal, "retry_restore")   # legacy journal with a half-restored directory
+        else:
+            journal.marker.unlink(missing_ok=True)
+        return journal.state
+    if journal.state in EARLY and not previous_env_dir(config, journal.update_id).exists():
+        return _abandon(journal, platform, "interrupted_before_install")
+    if journal.state in (*EARLY, "rolling_back", "installing", "starting", "checking"):
+        # An early one whose former build is put aside has a journal that is behind what was done: the installation had begun.
         return rollback(config, platform, journal, "interrupted")
-    if journal.state != "done" and unfinished_keep(config, journal.update_id):
-        return rollback(config, platform, journal, "retry_restore")   # the marker stayed because a bound directory is half restored
     if journal.state == "rollback_failed":
         return rollback(config, platform, journal, "retry")           # the marker stayed (D6): try again, now that its cause may be gone
     # A terminal state with a stale marker: only the marker is wrong.
@@ -1188,6 +1498,8 @@ def closing_update(config: Config, platform: Platform) -> dict | None:
     name = marked(config)
     journal = Journal.open(config) if name and not name.startswith("restore-") else None
     if journal is None or journal.update_id != name or journal.state in EARLY or not journal.data.get("previous_commit"):
+        return None
+    if journal.state in ("done", "rolled_back", "abandoned"):
         return None
     return {"id": journal.update_id, "commit": journal.data["previous_commit"], "code": lambda: return_code(config, journal)}
 
@@ -1275,8 +1587,13 @@ def run_store_command(args, config: Config, lock: "UpdaterLock") -> int:
                 say(plain(*store_copy.reason_of(error)))
                 return 1
             store_copy.write_ops_settings(config.clone, config.state)
-            folder = Path(_read_json(config.state / "setup.json")["commands"])
+            setup = _read_json(config.state / "setup.json")
+            setup["tools"] = tools_after_setup(config, platform, setup["tools"])
+            atomic_write(config.state / "setup.json", json.dumps(setup, sort_keys=True).encode())
+            folder = Path(setup["commands"])
             package = store_copy.write_command_folder(Path(__file__).resolve().parent, folder, config)
+            if done["made"]:
+                say("made, because it was not there: " + ", ".join(done["made"]))
             say(f"set up: install {done['install']}; folders in use: {', '.join(store_copy.outer(done['roots']))}; commands in {folder}")
             say(f"the files of a new version go into {package}")
             return 0
@@ -1305,6 +1622,9 @@ def run_store_command(args, config: Config, lock: "UpdaterLock") -> int:
                 raise store_copy.Refusal(failure.reason, None, 2, port=port)
 
         if sub == "backup":
+            if args.auto:
+                import care
+                hooks.last_look = lambda: care.in_the_way(config, ctx.roots, args.over_pages)
             return store_copy.run_backup(ctx, platform, hooks, emit, talk)[0]
         if sub == "restore":
             return store_copy.run_restore(ctx, platform, hooks, emit, copy_id, args.from_dir, args.to.absolute() if args.to else None, wait, talk, closing)[0]
@@ -1318,18 +1638,38 @@ def run_store_command(args, config: Config, lock: "UpdaterLock") -> int:
         lock.release()
 
 
+def refused(path) -> bool:
+    """The file is there, and macOS or its rights do not let this program read it. A disk that is away is another matter."""
+    try:
+        Path(path).read_bytes()
+    except PermissionError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def next_step(config: Config) -> str | None:
     """What the person can do about an update or a restore that is not settled."""
     journal = Journal.open(config)
-    if not incomplete(config) or journal is None or journal.state == "done" or marked(config).startswith("restore-"):
+    if not incomplete(config) or journal is None or journal.update_id != marked(config):
         return None
-    waiting = _disks_missing(config)
+    if journal.data.get("resume_pending"):
+        return "Intake has not finished resuming. Double-click Status to retry. (resume_pending)"
+    if journal.state == "done":
+        return None
+    waiting = _disks_missing(config, journal)
+    if waiting and refused(waiting[0]):
+        return (f"This program may not read {Path(waiting[0]).parent}, and without it the last update cannot be taken back. Allow it: System Settings, "
+                "Privacy & Security, Files and Folders, Terminal, Removable Volumes. Then double-click Status. (store_closed)")
     if waiting:
         return (f"{Path(waiting[0]).parent} is not there. Connect its disk: the app then goes on by itself, or double-click Status. If the disk "
                 "with the app's data is gone for good, `store restore <ID> --to <folder>` ends it. (store_missing)")
     if _ordinary(config) and journal.data["history"] and journal.data["history"][-1][2] == "restore_failed":
         return ("The copy made before the update could not be put back, so the app does not start. Double-click Status to try once more. If it fails "
                 "again, `store restore` lists the copies and `store restore <another ID> --to <folder>` ends it. (restore_failed)")
+    if journal.data["history"] and journal.data["history"][-1][2] == "git_missing":
+        return "The app's earlier version could not be put back yet. " + plain("git_missing")
     if unfinished_keep(config, journal.update_id):
         if _ordinary(config):
             return ("The web build folder is not restored yet, so the app does not start. Free disk space or fix the folder's permissions, then "
@@ -1344,6 +1684,10 @@ def next_step(config: Config) -> str | None:
 def status(config: Config) -> dict:
     journal = Journal.open(config)
     notices = []
+    missing = _missing_histories(config)
+    stopped = _read_json(config.state / "status.json")
+    if missing:
+        stopped = {"stopped": True, "reason": "history_missing", "path": missing[0]}
     if _ordinary(config):
         import store_copy
         notices = store_copy.notices(config.state)
@@ -1351,9 +1695,10 @@ def status(config: Config) -> dict:
         "incomplete": incomplete(config),
         "update_id": journal.update_id if journal else None,
         "state": journal.state if journal else None,
-        "reason": journal.data["history"][-1][2] if journal and journal.data["history"] else None,
-        "start_failure": _read_json(config.state / "status.json"),
-        "waiting_for": _disks_missing(config) if incomplete(config) else [],
+        "reason": (journal.data.get("snapshot_reason") or journal.data["history"][-1][2]) if journal and journal.data["history"] else None,
+        "resume_pending": bool(journal and journal.data.get("resume_pending") and marked(config) == journal.update_id),
+        "start_failure": stopped,
+        "waiting_for": _disks_missing(config, journal if journal and marked(config) == journal.update_id else None) if incomplete(config) else [],
         **({"notices": notices} if notices else {}),
         "next_step": next_step(config),
     }
@@ -1375,6 +1720,10 @@ class MacPlatform(Platform):
 
     config: Config
     commands: dict = field(default_factory=dict)
+    started: dict = field(default_factory=dict)   # what the tools said of themselves, asked once a run
+    unfetched: set = field(default_factory=set)   # those that did not start because the network did not answer
+    suited: dict = field(default_factory=dict)
+    found: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self.commands = _read_json(self.config.state / "commands.json") or {}
@@ -1382,12 +1731,22 @@ class MacPlatform(Platform):
     def _osascript(self, script: str) -> subprocess.CompletedProcess:
         return subprocess.run(["osascript", "-e", script], capture_output=True, text=True, check=False)
 
+    @staticmethod
+    def _quoted(text: str) -> str:
+        """A string of AppleScript. It has no `\\uXXXX`, so a file's name goes as it is written."""
+        return json.dumps(re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", " ", text), ensure_ascii=False)
+
     def confirm(self, title: str, text: str) -> bool:
-        script = f'display dialog {json.dumps(text)} with title {json.dumps(title)} buttons {{"Cancel", "Continue"}} default button "Continue"'
+        script = f'display dialog {self._quoted(text)} with title {self._quoted(title)} buttons {{"Cancel", "Continue"}} default button "Continue"'
+        return self._osascript(script).returncode == 0
+
+    def accept_losses(self, title: str, text: str) -> bool:
+        script = (f'display dialog {self._quoted(text)} with title {self._quoted(title)} buttons {{"Go on without them", "Stop"}} default button "Stop" '
+                  'cancel button "Stop" with icon caution')
         return self._osascript(script).returncode == 0
 
     def notify(self, title: str, text: str) -> None:
-        self._osascript(f"display notification {json.dumps(text)} with title {json.dumps(title)}")
+        self._osascript(f"display notification {self._quoted(text)} with title {self._quoted(title)}")
 
     def open_folder(self, folder: Path) -> None:
         subprocess.run(["open", str(folder)], capture_output=True, check=False)     # ~/Library is hidden in Finder
@@ -1426,6 +1785,11 @@ class MacPlatform(Platform):
     def bootstrap(self) -> bool:
         """The agent is loaded and its program started: also one that is loaded and has ended by itself (a refused start ends with 0, and
         launchd leaves it so). False, and a log line, when launchd does not take it."""
+        # This may still be the preceding release's launcher, before the update has refreshed it.
+        missing = _missing_histories(self.config)
+        if missing:
+            event(10, "bootstrap", "START_REFUSED", marked(self.config) or "-", reason="history_missing", path=missing[0])
+            return False
         end = time.monotonic() + 30
         while True:
             text = self._agent()
@@ -1507,7 +1871,7 @@ class MacPlatform(Platform):
     def snapshot(self) -> dict:
         done = self._command("snapshot")
         if done.returncode != 0:
-            event(10, "snapshot", "COPY_FAILED", "-", reason=(done.stderr.strip().splitlines() or ["unknown"])[-1])
+            event(10, "snapshot", "COPY_FAILED", "-", reason=unnamed(self.config, (done.stderr.strip().splitlines() or ["unknown"])[-1]))
             raise StepFailed("snapshot_failed")
         return json.loads(done.stdout)
 
@@ -1523,17 +1887,114 @@ class MacPlatform(Platform):
     def restore_snapshot(self, snapshot: dict, allow_stale: bool) -> int:
         done = self._command("restore", snapshot["id"], snapshot["digest"], *(["--allow-stale"] if allow_stale else []))
         if done.returncode != 0:
-            event(10, "restore_snapshot", "RETURN_FAILED", "-", reason=(done.stderr.strip().splitlines() or ["unknown"])[-1])
+            event(10, "restore_snapshot", "RETURN_FAILED", "-", reason=unnamed(self.config, (done.stderr.strip().splitlines() or ["unknown"])[-1]))
             raise StepFailed("restore_failed")
         return int(done.stdout.strip())
 
     def snapshot_age_seconds(self, snapshot: dict) -> float:
         return float(self._command("snapshot_age", snapshot["id"]).stdout.strip() or 0)
 
+    def missing_tools(self) -> dict:
+        found, own = find_tools(self.config), service_node(agent_settings(self.config))
+        missing = {name: name for name in TOOLS if name not in found}
+        if own and not is_program(own):      # another Node may build, but the app starts with this one only
+            missing["node"] = f"the app's own node, {own}"
+        return missing
+
+    def check_tools(self, package: Path, manifest: dict, update_id: str) -> None:
+        check_tools(package, manifest, self.config, self, update_id)
+
+    def starts(self, place: str, node: str | None = None) -> bool:
+        """Whether the program runs at all: asked for its version in an empty folder, where nothing asks for another one. Corepack's pnpm has to
+        be fetched before it can say one, so without a network it is not a damaged program."""
+        if place not in self.started:
+            with tempfile.TemporaryDirectory(prefix="kwiz-start-") as empty:
+                why, words = self._ask((place, "--version"), Path(empty), node, timeout=60)
+            self.started[place] = why is None
+            if why and NO_NETWORK.search(words):
+                self.unfetched.add(place)
+            if why:
+                event(9, "check_tools", "TOOL_NOT_STARTED", "-", reason=why, tool=os.path.basename(place))
+                say(f"{place} did not start.\n{words}".strip())
+        return self.started[place]
+
+    def tools(self) -> dict:
+        """The first of each that starts, else the first."""
+        if not self.found:
+            for name, places in tool_places(self.config).items():      # Node comes first, because pnpm runs by it
+                if places:
+                    self.found[name] = next((place for place in places if self.starts(place, self.found.get("node"))), places[0])
+        return self.found
+
+    def broken_tools(self) -> dict:
+        """The places of each program of which none starts. The app starts with its own Node only."""
+        places, own = tool_places(self.config), service_node(agent_settings(self.config))
+        broken = {name: places[name] for name, place in self.tools().items() if not self.starts(place)}
+        if own and "node" not in broken and not self.starts(own):
+            broken["node"] = [own]
+        return broken
+
+    def nodes(self) -> list[str]:
+        """The Node that builds and, if it is another, the one that runs the app."""
+        own = service_node(agent_settings(self.config))
+        return list(dict.fromkeys(filter(None, (self.tools().get("node"), own if own and is_program(own) else None))))
+
+    def suits(self, node: str, wanted: dict) -> tuple[bool, str]:
+        """Whether a version that asks for `wanted` takes this Node: pnpm compares `engines` with the Node it runs by."""
+        if not {"engines", "devEngines"} & set(wanted):
+            return True, ""
+        key = (node, json.dumps(wanted, sort_keys=True))
+        if key not in self.suited:
+            with tempfile.TemporaryDirectory(prefix="kwiz-tools-") as folder:
+                (Path(folder) / "package.json").write_text(json.dumps({"name": "tools", "private": True, **wanted}), encoding="utf-8")
+                self.suited[key] = self.run_tool(("pnpm", "install", "--lockfile-only", "--ignore-scripts", "--ignore-workspace", "--engine-strict",
+                                                  "--config.update-notifier=false"), Path(folder), node)   # its advice to update pnpm would hide the reason
+        return self.suited[key]
+
+    def knows_python(self, wanted: str) -> bool:
+        """Whether uv finds such a Python here or knows one to fetch; it needs no network to tell. A setting that forbids it to fetch does not
+        count, because the module's present environment may serve. An uv that cannot be asked this way is not in the way."""
+        done, words = self.run_tool(("uv", "python", "list", wanted), self.config.state, env=dict(UV_PYTHON_DOWNLOADS="automatic", UV_PYTHON_PREFERENCE="managed"))
+        return not done or bool(words)
+
+    @contextlib.contextmanager
+    def _path(self, node: str | None, pnpm: str | None):
+        """A PATH on which `node` and `pnpm`, that the build calls by name, are these. Node gets a link of its own: its folder may hold another
+        pnpm."""
+        with tempfile.TemporaryDirectory(prefix="kwiz-node-") as folder:
+            if node:
+                os.symlink(node, os.path.join(folder, "node"))
+            yield ":".join([folder, *([os.path.dirname(pnpm)] if pnpm else []), search_path(agent_settings(self.config))])
+
+    def _ask(self, command, cwd: Path, node: str | None, pnpm: str | None = None, env: dict | None = None, timeout: float | None = None):
+        """Runs a tool to its end: why it failed (None if it did not) and the end of what it said."""
+        try:
+            with self._path(node, pnpm) as path:
+                done = subprocess.run(list(command), cwd=cwd, check=False, env=dict(os.environ, **(env or {}), PATH=path), stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                                      timeout=timeout or self.config.install_timeout_seconds)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return type(error).__name__, ""
+        return f"exit_{done.returncode}" if done.returncode else None, "\n".join(done.stdout.strip().splitlines()[-12:])
+
+    def run_tool(self, command, cwd: Path, node: str | None = None, env: dict | None = None) -> tuple[bool, str]:
+        """Runs it by `node`, or by the build's: whether it did, and what it said."""
+        found = self.tools()
+        why, words = self._ask((found.get(command[0], command[0]), *command[1:]), cwd, node or found.get("node"), found.get("pnpm"), env)
+        return why is None, words
+
     def run_install(self, commands, cwd: Path, env: dict | None = None) -> None:
-        # Update.command is started from Finder: the usual install places of pnpm and uv are added to its PATH.
-        run_env = dict(os.environ, **(env or {}))
-        run_env["PATH"] = ":".join([run_env.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin")])
+        """The version in `cwd` is built by the first Node that suits it."""
+        if {command[0] for command in commands} & set(TOOLS):
+            nodes, wanted, found = self.nodes(), installed_wishes(cwd), dict(self.tools())
+            if len(nodes) > 1:
+                found["node"] = next((node for node in nodes if self.suits(node, wanted)[0]), nodes[0])
+        else:
+            found = find_tools(self.config)
+        with self._path(found.get("node"), found.get("pnpm")) as path:
+            self._install([(found.get(command[0], command[0]), *command[1:]) for command in commands], cwd, dict(os.environ, **(env or {}), PATH=path))
+
+    def _install(self, commands, cwd: Path, run_env: dict) -> None:
         for command in commands:
             try:
                 done = subprocess.run(list(command), cwd=cwd, check=False, env=run_env, timeout=self.config.install_timeout_seconds)
@@ -1560,6 +2021,20 @@ class MacPlatform(Platform):
         return int(done.stdout.strip() or 0) if done.returncode == 0 else 0
 
 
+def daily_copies(config: Config, agent: bool) -> None:
+    """At the end of a run: the files a person opens, where one is missing, and with `agent` the LaunchAgent of the daily copy when a disk is
+    chosen. Not while an operation is open: it is not known yet which version stays. Nothing here changes how the command ended."""
+    if incomplete(config) or not (config.state / "setup.json").exists():
+        return
+    try:
+        import care
+        care.refresh_visible(config)
+        if agent and care.chosen(care.read(config.state, care.OWN)):
+            care.write_agent(config)
+    except Exception as error:  # noqa: BLE001 - also a copy of the updater that an earlier version's Update made, without this module
+        event(9, "daily_copies", "VISIBLE_FAILED", "-", reason=type(error).__name__)
+
+
 def _empty(package: Path) -> bool:
     """Nothing was put into the folder for a new version yet (what Finder leaves there does not count)."""
     try:
@@ -1573,7 +2048,7 @@ def main(argv: list[str]) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(prog="updater")
-    parser.add_argument("command", choices=("update", "status", "recover", "restore", "setup", "store"))
+    parser.add_argument("command", choices=("update", "status", "recover", "restore", "setup", "store", "disk"))
     parser.add_argument("rest", nargs="*")
     parser.add_argument("--backups", type=Path)
     parser.add_argument("--folder", type=Path)
@@ -1586,10 +2061,22 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--log")
     parser.add_argument("--update-id")
     parser.add_argument("--no-reload", action="store_true")
+    parser.add_argument("--words", action="store_true")     # `status`: what «Состояние» says, in place of the record
+    parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)          # `store backup`, as care.py asks for it: nobody waits
+    parser.add_argument("--over-pages", action="store_true", help=argparse.SUPPRESS)    # and an open page does not hold it back
     args = parser.parse_args(argv)
     config = Config(clone=args.clone, state=args.state, plist=args.plist, reload_agent=not args.no_reload)
-    configure_log(args.log, stream=True)
+    configure_log(args.log, stream=args.command != "disk" and not args.words)       # a person reads these two
+    code = run_command(args, config)
+    daily_copies(config, agent=args.command in ("setup", "update"))
+    return code
+
+
+def run_command(args, config: Config) -> int:
     lock = UpdaterLock(config.state)
+    if args.command == "disk":
+        import care
+        return care.disk_window(config, say)        # by this call `care._window_there` tells an updater that has the window
     if args.command in ("setup", "store"):
         return run_store_command(args, config, lock)
 
@@ -1599,14 +2086,32 @@ def main(argv: list[str]) -> int:
             print(plain("busy"))
             return "busy"
         try:
-            write_commands(config)   # the commands of this copy; commands.json is refreshed on every run
+            if not incomplete(config):
+                return "none"            # settled by another one just now: its programs are in place
+            journal = Journal.open(config)
+            if journal is None or journal.state != "done" or journal.update_id != marked(config):
+                write_commands(config)   # the commands of this copy. After a finished update they are of the new version already, as the launcher is
+            elif _read_json(config.state / "commands.json") is None:
+                _name_commands(config, config.state / "ops.py")     # and they stay so when their list is lost
             return recover(config, MacPlatform(config))
         finally:
             lock.release()
 
-    def show_status() -> None:
+    def show_status(settled: str | None = None) -> None:
+        """`settled`: how the recovery of this run has ended."""
         now = status(config)
-        print(json.dumps(now, indent=2))
+        if args.words:
+            import care
+            for line in care.words(config):
+                say(line)
+            if settled in ("rolled_back", "abandoned"):
+                say(care.TAKEN_BACK)
+            waits = care.waits(config)
+            if waits:
+                say(waits)
+                return
+        else:
+            print(json.dumps(now, indent=2))
         stopped = now["start_failure"] if isinstance(now["start_failure"], dict) else {}
         if now["next_step"]:
             print(now["next_step"])
@@ -1614,25 +2119,31 @@ def main(argv: list[str]) -> int:
             print(plain(stopped["reason"], stopped.get("path")))
 
     if args.command == "status":
-        show_status()
+        if not args.words:
+            show_status()
         settled = None
         if incomplete(config):
             settled = recover_locked()
-            print(settled)
+            if not args.words:
+                print(settled)
         if (config.state / "setup.json").exists() and settled != "busy" and lock.acquire("recover"):
             # A command that was killed, or a power loss, can have left the app closed (SPEC-329, B1): Status opens it again.
             try:
                 platform = MacPlatform(config)
-                if platform._agent() is None or settled is not None:
+                previous = _read_json(config.state / "status.json") or {}
+                if not _missing_histories(config) and (platform._agent() is None or settled is not None or previous.get("reason") == "history_missing"):
                     loaded = platform.bootstrap()      # with something still open the launcher waits or refuses: no server runs then
-                    print(plain("app_not_started") if not loaded else "the app does not run until this is settled" if incomplete(config) or not _store_there(config)
-                          else "the app is starting")
+                    if not loaded or not args.words:
+                        print(plain("app_not_started") if not loaded else "the app does not run until this is settled" if incomplete(config) or not _store_there(config)
+                              else "the app is starting")
             except StepFailed as failure:
                 print("the app could not be looked at: " + failure.reason)
             finally:
                 lock.release()
-            if settled is not None:
+            if settled is not None and not args.words:
                 show_status()
+        if args.words:      # after what was put right just now
+            show_status(settled)
         return 0
     if args.command == "restore":
         # The last resort of an update that left the web build folder half restored: the same idempotent restore as the recovery,
@@ -1646,7 +2157,9 @@ def main(argv: list[str]) -> int:
     if args.command == "recover":
         result = recover_locked()
         print(result)
-        return 3 if result == "busy" else 0
+        if result == "busy":
+            return 3
+        return 1 if _missing_histories(config) else 0   # even an older launcher must refuse this start
     if not lock.acquire("update"):
         info = lock_info(config.state) or {}
         print(plain(f"{info.get('kind', 'update')}_running"))
@@ -1673,11 +2186,27 @@ def main(argv: list[str]) -> int:
                 say(plain("package_empty", str(args.package)))
                 platform.open_folder(args.package)
                 return 2
+            before = _read_json(config.state / "last-copy.json")
             outcome = run_update(args.package, config, platform, args.update_id)
             say(outcome)
+            if _ordinary(config) and _read_json(config.state / "last-copy.json") != before:      # an earlier copy says nothing of the file as it is now
+                import store_copy
+                for line in store_copy.last_copy_keys(config.state):
+                    say(line)
+            missing = _missing_histories(config)
+            if missing:
+                say(plain("history_missing", missing[0]))
+                return 1
+            if incomplete(config) and status(config)["resume_pending"]:
+                say(next_step(config))
+                return 1
             if outcome != "done":
                 journal = Journal.open(config)
-                say(next_step(config) or plain("snapshot_failed" if outcome == "snapshot" else journal.data["history"][-1][2], None, update_port(config)))
+                reason = journal.data.get("snapshot_reason", "snapshot_failed") if outcome == "snapshot" else journal.data["history"][-1][2]
+                say(next_step(config) or plain(reason, None, update_port(config)))
+                if reason == "snapshot_incomplete" and _ordinary(config):
+                    import store_copy
+                    say("\n".join(store_copy.last_copy_losses(config.state)))
             if _ordinary(config):
                 if outcome != "done":      # after a good one, a notice of an earlier failed one would read as this one's; Status keeps it
                     for line in status(config).get("notices", []):

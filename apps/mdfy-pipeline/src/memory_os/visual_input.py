@@ -20,6 +20,7 @@ from .converters.pdf_text import (MAX_ADDITIONS, MAX_IMAGE_EDGE, MAX_PNG_BYTES, 
 from .language import LANGUAGES
 from .model_roles import PAGE_BUDGET_SECONDS, PAGE_CALLS, ModelError, ModelRoles, page_refusal_of
 from . import vision_trace
+from .page_gate import KEYS
 from .not_run import note_cut_short
 from .visual_evidence import MAX_PAGE_ANSWER, complete_text, picture_event, read_picture, validate_visual_answer, validate_visual_shape
 from .visual_render import render_block
@@ -32,7 +33,7 @@ MAX_DECODES = 16
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # Refusals of page_reader that happen before its own request counter.
 _UNCOUNTED = {"invalid_mode", "invalid_language", "source_not_authorized", "page_not_authorized",
-              "visual_unit_not_authorized", "model_not_configured", "model_budget"}
+              "visual_unit_not_authorized", "model_not_configured", "model_budget"} | KEYS
 MEMORY_EXIT_STATUS = 77       # a child the memory watchdog ended (visual_child.py)
 
 

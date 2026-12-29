@@ -20,17 +20,17 @@ import { modifiedAt } from "@knowledge-os/lake/File"
 import { LakeStore, localHead } from "@knowledge-os/lake/LakeStore"
 import * as Queries from "@knowledge-os/lake/queries"
 import { Files, type Lake } from "@knowledge-os/lake/operations"
-import { Cause, Clock, Context, DateTime, Effect, Layer, Option, Path, Schema, Semaphore, type Scope, Stream } from "effect"
+import { Cause, Clock, Context, DateTime, Effect, Layer, Option, Path, Predicate, Schema, Semaphore, type Scope, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { createHash, randomUUID } from "node:crypto"
 import type { BigIntStats } from "node:fs"
-import { bind, cleanup, failure, Intake, reason, retry, sameEntry } from "./Intake.ts"
+import { bind, cleanup, failure, hashFile, Intake, reason, retry, room, sameEntry } from "./Intake.ts"
 import { fields as protectedFields, isSetup, reader, receiptTag } from "./UploadHistory.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 import * as fs from "node:fs/promises"
 import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
-import { updatePaused } from "./UpdatePause.ts"
+import { updatePaused, updatingMessage } from "./UpdatePause.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import * as Look from "./Look.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
@@ -80,10 +80,15 @@ export class Uploads extends Context.Service<Uploads, {
             )
             const entry = yield* attempt(() => handle.stat({ bigint: true }))
             owned = entry
+            let looked = 0
+            yield* room(root, 0)
             yield* Stream.runForEach(bytes, (part) => {
               received += part.byteLength
               hash.update(part)
-              return attempt(() => handle.writeFile(part))
+              const write = attempt(() => handle.writeFile(part))
+              if (received - looked < 8 * 1024 * 1024) return write
+              looked = received
+              return Effect.andThen(room(root, 0), write)
             })
             return entry
           }))
@@ -128,6 +133,10 @@ class Attempt extends Intake {
     return refused("The server could not confirm the upload. Retry the same request or check the file list.", 500)
   }
 }
+
+const retryHint = "If the file still shows that its original could not be found, or that it changed while it was read, press Retry now in Operations."
+
+const restoredChoice = `Choose what to do with this upload. The stored original of these bytes was lost; this upload put it back.`
 
 const refused = (message: string, status = 400) => HttpServerResponse.jsonUnsafe({ message }, { status })
 
@@ -191,7 +200,11 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     })
     const rank = (f: { sameContent: boolean; earlierMatch: boolean }) => f.sameContent ? 0 : f.earlierMatch ? 1 : 2
     const open = found.filter((f) => !f.trashed).sort((a, b) => rank(a) - rank(b))
-    return open.length ? open : found.filter((f) => f.sameContent || f.earlierMatch).sort((a, b) => rank(a) - rank(b))
+    // `holds`: some file, the trash included, holds or held these bytes, whatever the list names.
+    return {
+      holds: found.some((f) => f.sameContent || f.earlierMatch),
+      list: open.length ? open : found.filter((f) => f.sameContent || f.earlierMatch).sort((a, b) => rank(a) - rank(b))
+    }
   })
 
   // Tells the pipeline layer of the recorded version. Nothing here fails the upload.
@@ -261,6 +274,24 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
       return content
     })
     const incoming = "sha256:" + op.digest
+    // Whether the store lacks these bytes, or holds other bytes under their name, as the check of the originals counts a lost
+    // and a damaged original. Asked just before the bytes are put in again, inside the workspace's serial step, so two uploads
+    // of one file cannot both find it lost. An original that can't be read for another reason is not called lost.
+    const lost = Effect.promise(async () => {
+      const blob = blobs.pathOf(incoming)
+      if (blob === undefined) return false
+      try {
+        return (await hashFile(blob)).hash !== op.digest
+      } catch (error) {
+        return Predicate.hasProperty(error, "code") && error.code === "ENOENT"
+      }
+    })
+    // The same bytes put in the store again, so an original lost from it comes back; says whether it was lost.
+    const restore = Effect.gen(function*() {
+      const was = yield* lost
+      yield* publish
+      return was ? { originalRestored: true } : {}
+    })
     const run = setup && key ? receiptTag(setup, workspace.id, key, asked.value, received, incoming) : undefined
     const decide = Effect.gen(function*() {
       op.stage = "history"
@@ -317,20 +348,22 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
 
       if (!setup) {
         if (action && incoming !== expectedContentId) return op.conflict("changed_content", "The bytes changed. Select the file again.")
-        const looked = action ? [] : yield* repeats(incoming, (name ?? "").trim(), received)
+        const looked = action ? { holds: false, list: [] } : yield* repeats(incoming, (name ?? "").trim(), received)
         if (looked === "behind") {
           op.stage = "history"
           op.code = "history_behind"
           return refused("The server is still catching up with its history. Try again in a moment.", 503)
         }
-        const found = looked
+        const found = looked.list
         if (!action && found.length) {
           // The same bytes are put in the blob store again, so an original lost from it comes back.
-          if (found.some((f) => f.sameContent || f.earlierMatch)) yield* publish
+          const back = looked.holds ? yield* restore : {}
           op.stage = "choice"
           op.matches = found.length
-          return op.conflict("choice_required", "Choose what to do with this upload.",
-            { expectedContentId: incoming, candidates: found.slice(0, named), more: Math.max(0, found.length - named) })
+          return op.conflict("choice_required", !("originalRestored" in back) ? "Choose what to do with this upload."
+              // A retry reads the current original again, so it helps only when that one came back.
+              : found[0]?.sameContent ? `${restoredChoice} ${retryHint}` : restoredChoice,
+            { expectedContentId: incoming, candidates: found.slice(0, named), more: Math.max(0, found.length - named), ...back })
         }
         if (fileId) {
           // Only an uploaded file outside the trash takes a version; a file in a watched folder gets them from its folder.
@@ -341,8 +374,10 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
           }
           if (target.version.contentId !== baseContentId) return op.conflict("stale_base", "This file changed. Select the file again.")
           if (target.version.contentId === incoming) {
-            yield* publish
-            return op.conflict("unchanged", "The version has identical content. Select the file again.")
+            const back = yield* restore
+            return op.conflict("unchanged", "originalRestored" in back
+              ? `The version has identical content, and the lost original of the file is back. Select the file again. ${retryHint}`
+              : "The version has identical content. Select the file again.", back)
           }
         }
       }
@@ -382,7 +417,7 @@ export const UploadRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     return yield* serial.withPermit(decide)
   })
   yield* router.add("POST", "/files", Effect.suspend(() => {
-    if (updatePaused()) return Effect.succeed(refused("The app is being updated. Try again in a few minutes.", 503))
+    if (updatePaused()) return Effect.succeed(refused(updatingMessage, 503))
     const op = new Attempt()
     const storageFailure = (why: string) => {
       op.code = why

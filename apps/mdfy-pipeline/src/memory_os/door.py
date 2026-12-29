@@ -16,7 +16,7 @@ from threading import Condition, Event, Thread
 from time import monotonic
 from uuid import UUID, uuid7
 
-from . import dependencies, door_steps, failure_classes, later_reading, vision_trace
+from . import dependencies, door_steps, failure_classes, later_reading, not_run, older_methods, page_gate, vision_trace
 from .converters import docling_route, granite_route
 from .door_source import (TAKE_MEDIA_SECONDS, MediaHashLane, SourceRefusal, check_document_source,
                           check_media_source, hash_source)
@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 
 # The facts every line of a unit carries (`Door._run_step`): a route's own trace call must not name them again.
 UNIT_IDENTIFIERS = ("item_id", "sha256", "epoch", "unit")
+# A description that a limit cut short, and the limit: in a renewal it does not take the place of a whole one.
+CUT_SHORT = {"described_capped": "description_cap", "described_unreviewed": "model_budget"}
 
 
 @dataclass
@@ -131,6 +133,7 @@ class Restart:
     event: int | None = None
     step: str = "full"  # "describe" keeps the stored transcript and runs the description alone
     names: tuple[str, ...] | None = None   # SPEC-113, as `Submission.names`
+    renewal: bool = False   # it may take nothing from the file (`older_methods`); a person who chooses the file asks for an ordinary start
     enqueued_at: str = field(default_factory=timestamp, compare=False, repr=False)
 
 
@@ -190,6 +193,8 @@ class Door:
         self.media_hash_lane = MediaHashLane()
         self.pending_digests: Counter[str] = Counter()
         self.restarts: dict[str, Restart] = {}
+        # Item -> why the original kept its renewal from starting, and what the original looked like then (`older_methods.stamp`).
+        self.not_started: dict[str, tuple[str, tuple | None]] = {}
         self.ended: deque[Submission] = deque()
         self.last_refusals: dict[str, Submission] = {}
         # SPEC-031: per digest, the last submission to end (every kind, media included), for the status routes only.
@@ -216,6 +221,7 @@ class Door:
         self._recover_ids: deque[str] = deque()
         self._reading = later_reading.LaterReading(self, None)   # SPEC-327 B2: the later reading of pictures
         self._weights_row = None
+        self._keys_at = 0.0         # the monotonic time of the next look at the keys that are waited for
         self.docling_folder: Path | None = None
         self.granite_state = None   # the state this door installed at start (SPEC-115); reset only if still current
 
@@ -235,6 +241,8 @@ class Door:
         self._weights_row = next((row for row in rows if row.scope == "weights"), None)
         dependencies.prune(self.instance, list(self._dep))
         self._restore_holds()
+        # What waits for a key waits from the first moment, and says so also when nothing is queued.
+        self._apply_checks([(row, self._run_check(row, "start"), "start") for row in self._keyless()])
         _trace(8, "start", "STORE_OPENED", self.service_operation, head=self.store.head(),
                due=self.store.due_count(), schema_version=SCHEMA_VERSION,
                page_configured=bool(self.roles.page),
@@ -245,6 +253,7 @@ class Door:
             # SPEC-064: which model does which job, said once per start; never a key, a path or an address.
             model_config.log_loaded(effective, self.service_operation, "start")
             model_config.log_jobs(effective, self.service_operation, "start")
+            model_config.log_waiting(effective, self.service_operation)
             if getattr(effective, "text_only", False):
                 self.worker.start()
                 return
@@ -586,7 +595,7 @@ class Door:
 
     def again(self, ref: str, wait_seconds: int, operation: str,
               cancelled: Cancellation | None = None, *, step: str = "full",
-              names: tuple[str, ...] | None = None) -> dict:
+              names: tuple[str, ...] | None = None, renewal: bool = False) -> dict:
         if step not in ("full", "describe"):
             raise DoorError(400, "usage")
         with self.changed:
@@ -594,11 +603,18 @@ class Door:
             item = self._recorded(ref)
             item_id = item["item_id"]
             entry = self.restarts.get(item_id)
+            if renewal and entry is None and (older := self.store.older.get(item_id)) is not None \
+                    and (loses := older_methods.refusal(self, item_id, older)) is not None:
+                _trace(9, "again", "REFUSED", operation, item_id=item_id, sha256=item["sha256"], step=step, reason=loses[1])
+                raise DoorError(409, loses[1])
             if step == "describe":
                 self._check_describe_only(item, entry is not None, operation)
+            elif entry is None or entry.step != "full":
+                self._check_whole(item, operation)
+                self._reading.ask_anew()
             if entry is None:
                 self._capacity()
-                entry = Restart(item_id, item["epoch"], operation, step=step, names=names)
+                entry = Restart(item_id, item["epoch"], operation, step=step, names=names, renewal=renewal)
                 self.restarts[item_id] = entry
                 self.queue.append(entry)
                 self.changed.notify_all()
@@ -608,6 +624,7 @@ class Door:
                     entry.step = "full"  # a full request upgrades a pending describe-only restart
                 if names is not None:
                     entry.names = names   # SPEC-113: the joining request's list replaces the pending entry's
+                entry.renewal = entry.renewal and renewal
                 block = "JOINED"
             marked = {"step": entry.step} if "describe" in (step, entry.step) else {}
             _trace(9, "again", block, operation, item_id=item_id, sha256=item["sha256"],
@@ -645,6 +662,18 @@ class Door:
                    step="describe", reason=refusal[1])
             raise DoorError(*refusal)
 
+    def _check_whole(self, item: Row, operation: str) -> None:
+        """Refuse a whole start that is known beforehand to leave the note poorer: the key of the page model that read its pictures or pages
+        is not there, or its description could not be made again. The caller holds the condition; nothing is queued."""
+        if item["convert"] != "done":
+            return
+        waits = getattr(self.roles, "page_key_waits", lambda: None)()
+        refusal = (409, waits) if waits is not None and door_steps.has_page_model_text(item) else \
+            self._describe_refusal(item) if item["describe"] == "done" and item["provenance"] else None
+        if refusal is not None:
+            _trace(9, "again", "REFUSED", operation, item_id=item["item_id"], sha256=item["sha256"], step="full", reason=refusal[1])
+            raise DoorError(*refusal)
+
     def _describe_refusal(self, item: Row):
         """Why a description of this item may not run now: the route is not the Harness's, or its authorization is refused."""
         if item["kind"] == "media":
@@ -655,7 +684,7 @@ class Door:
         try:
             harness_enrich.authorize(self.roles, os.environ.get("MEMORY_OS_DSH_PROFILE"), item["sha256"], "text")
         except harness_enrich.HarnessFailure as error:
-            return (409, error.reason if error.reason in ("egress_not_allowed", "model_not_configured")
+            return (409, error.reason if error.reason in {"egress_not_allowed", "model_not_configured"} | page_gate.KEYS
                     else "egress_not_allowed")
         return None
 
@@ -667,8 +696,8 @@ class Door:
         from . import harness_enrich
         try:
             harness_enrich.authorize(self.roles, os.environ.get("MEMORY_OS_DSH_PROFILE"), digest, "transcripts")
-        except harness_enrich.HarnessFailure:
-            return (409, "speech_text_not_authorized")
+        except harness_enrich.HarnessFailure as error:
+            return (409, error.reason if error.reason in page_gate.KEYS else "speech_text_not_authorized")
         return None
 
     def _wait(self, snapshot: Callable[[], dict], seconds: int, operation: str,
@@ -751,9 +780,10 @@ class Door:
             reply = {key: item[key] for key in ("item_id", "sha256", "epoch", "source", "received_at", "kind")}
             reply["final"] = self._final(item)
             reply["note"] = json.loads(item["note"]) if item["note"] is not None else None
-            if item["note"] is None and item["previous_note"] is not None:
-                reply["previous_note"] = {"epoch": item["previous_epoch"],
-                                          "note": json.loads(item["previous_note"])}
+            if item["previous_note"] is not None:      # while there is no other note, or none with a description for a described one
+                reply["previous_note"] = {"epoch": item["previous_epoch"], "note": self.store.previous_note(item)}
+            if self._renewing(item):
+                reply["renewing"] = True
             state, stage, reason, convert, describe, review = self._stages(item)
         reply.update(state=state, stage=stage, reason=reason, review=review, blocked=[],
                      stages={"convert": convert, "describe": describe}, **self._runtime())
@@ -771,6 +801,8 @@ class Door:
             convert["pages"] = json.loads(item["convert_pages"])
         if item["convert_model"] is not None:
             convert["model"] = item["convert_model"]
+        if item["convert_method"] is not None:
+            convert["method"] = item["convert_method"]      # none beside a finished result: older, unknown (`methods`)
         if item["convert_jobs_not_run"] is not None:
             convert["jobs_not_run"] = later_reading.today(json.loads(item["convert_jobs_not_run"]), item["sha256"], self.store.reads_whole)
 
@@ -792,13 +824,24 @@ class Door:
                     review = [reason]
             if item["describe_model"] is not None:
                 describe["model"] = item["describe_model"]
+            if item["describe_method"] is not None:
+                describe.update(method=item["describe_method"], rules=item["describe_rules"])
         elif convert["state"] in {"failed", "unsupported"}:
             state = "failed"
             review = [reason]
         elif convert["state"] == "skipped":
             # No converter reads this kind: the item is final and nothing failed.
             state = "done"
+        if item["reread_failed"] is not None:      # the note stands; this step of the last whole start of the file, or of its renewal, ended so
+            word = "renewal_failed" if self.store.renewal(item) else "reread_failed"
+            (convert if item["reread_step"] == "convert" else describe)[word] = item["reread_failed"]
         return state, stage, reason, convert, describe, review
+
+    def _renewing(self, item: Row) -> bool:
+        """Whether the text of a renewal waits for its description while the described note stands beside it. To every reader that note is the
+        file's until the new one is whole."""
+        return (item["describe"] == "waiting" and item["previous_note_sha256"] not in (None, item["note_sha256"])
+                and self.store.renewal(item))
 
 
     # ---- the body-less reads of a status screen (SPEC-031) --------------------------------------------------------
@@ -881,11 +924,12 @@ class Door:
         if item["note_sha256"] is not None:
             note = {"sha256": item["note_sha256"], "bytes": item["note_bytes"] or 0}
         previous = None
-        if item["note_sha256"] is None and item["previous_note_sha256"] is not None:
+        if item["previous_note_sha256"] is not None:
             previous = {"epoch": item["previous_epoch"], "sha256": item["previous_note_sha256"]}
         unread = self._reading.word(item_id)
         return {
             **({"unread_pages": unread} if unread is not None else {}),
+            **({"renewing": True} if self._renewing(item) else {}),
             "item_id": item_id, "sha256": item["sha256"], "kind": item["kind"], "epoch": item["epoch"],
             "received_at": item["received_at"], "final": self._final(item), "state": state, "stage": stage,
             "reason": reason, "stages": {"convert": convert, "describe": describe}, "activity": activity,
@@ -1229,13 +1273,13 @@ class Door:
         """Under changed: the dependencies the worker must check before it starts anything else. Before the first start in this process
         of a step that needs one, its check has finished (rule 1); a dependency that is down is checked again at the recheck
         interval, once however many units wait (rule 4). `now` is the turn's one reading of the clock."""
-        now = monotonic() if now is None else now
+        now, keyless = monotonic() if now is None else now, self._keyless()     # a key can be refused at any time
         due = []
         for row in self._rows:
             state = self._dep[row.name]
             if not self._needed(row, describing, converting):
                 continue
-            if not state.checked or (state.down and now >= state.next):
+            if not state.checked or (now >= state.next if state.down else row in keyless):
                 due.append(row)
         return due
 
@@ -1276,7 +1320,10 @@ class Door:
                             if exclude is None or (item_id, epoch, "describe") != exclude:
                                 self._note_held(row, item_id, epoch, "describe", False, interval)
                 continue
-            self._observe(row.name, "up" if verdict.state == "up" else "failing", None if verdict.state == "up" else verdict.code)
+            if row.probed:
+                self._observe(row.name, "up" if verdict.state == "up" else "failing", None if verdict.state == "up" else verdict.code)
+            else:
+                dependencies.forget(self.instance, row.name)
             held_here = any(entry[3] == row.name for entry in self._held_deps.values())
             if verdict.state == "owner":
                 if state.down or held_here:
@@ -1289,6 +1336,42 @@ class Door:
                 self._sweep_launch()                  # Docker is back: the leftovers of the earlier process are removed now
             if row.name == dependencies.CONTAINER and not self._recovered:
                 self._recover_units()
+
+    # ---- the keys of the models ----------------------------------------------------------------------------------------------------
+
+    def _keyless(self) -> list:
+        """The rows of the register whose model waits for its key."""
+        rows = [*self._rows, *([self._reading.row] if self._reading.row is not None else [])]
+        effective = getattr(self.roles, "effective", None)
+        if not isinstance(effective, model_config.Effective):
+            return []
+        return [row for row in rows if row.provider is not None and model_config.waiting_key(effective, row.provider) is not None]
+
+    def _keys_wanted(self) -> bool:
+        effective = getattr(self.roles, "effective", None)
+        return isinstance(effective, model_config.Effective) and bool(model_config.unseen_keys(effective))
+
+    def _look_for_keys(self) -> None:
+        """Outside the lock, between two turns: at the first turn and then at the recheck interval, while a key is waited for. One that has
+        come lets its units go on at once: nobody has to press anything or start the app again."""
+        if monotonic() < self._keys_at or not self._keys_wanted():
+            return
+        effective, before = self.roles.effective, self._keyless()
+        found = model_config.look_for_keys(effective, os.environ)
+        self._keys_at = monotonic() + failure_classes.dependency_recheck()
+        for name in found:
+            source, state = effective.key_state[name]
+            _trace(9, "worker", "MODEL_KEY_CHECKED", self.service_operation, provider=name, key_source=source, outcome=state,
+                   reason=model_config.waiting_key(effective, name) or "-")
+        results = [(row, self._run_check(row, "recheck"), "recheck") for row in before if row.provider in found]
+        with self.changed:
+            self._apply_checks(results)
+
+    def waiting_keys(self, operation: str) -> dict:
+        """The keys that are waited for, where each is expected and the jobs it serves; never a value. For the owner's own page: the only
+        answer of the worker that names a place on this Mac."""
+        effective = getattr(self.roles, "effective", None)
+        return {"keys": model_config.waiting_keys(effective) if isinstance(effective, model_config.Effective) else []}
 
     def _note_held(self, row, item_id: str, epoch: int, step: str, counted: bool, interval: float, **facts) -> None:
         """One `UNITS_HELD` per unit and outage, also for a unit held before any start."""
@@ -1411,6 +1494,7 @@ class Door:
                 checks, reading = [], None
                 if self._reading.judge():
                     continue
+                self._look_for_keys()
                 with self.changed:
                     if self.stopping.is_set():
                         break
@@ -1447,6 +1531,7 @@ class Door:
                             if item is None:
                                 timed = held and not getattr(self.roles.effective, "text_only", False)
                                 waits = [value for value in (max(0.0, self._weights_retry_at - monotonic()) if timed else None,
+                                                             max(0.0, self._keys_at - monotonic()) if self._keys_wanted() else None,
                                                              self._next_wake(describing, converting, turn.steady), self._reading.wake(turn)) if value is not None]
                                 if not self._recover_ids:
                                     self.changed.wait(min(waits) if waits else None)
@@ -1495,6 +1580,12 @@ class Door:
 
     def _take(self, entry: Submission | Restart) -> None:
         self._barrier(self.hooks.pre_take)
+        gone = seen = None
+        if isinstance(entry, Restart) and entry.renewal:
+            # It starts only from the bytes that the stored note was made from. They are read whole here, once for each file it starts.
+            with self.changed:
+                item = self.store.item_light(entry.item_id)
+            seen, gone = older_methods.stamp(item["source"]), self._source_gone(item, entry.operation, "take")
         with self.changed:
             if self.stopping.is_set():
                 return
@@ -1506,8 +1597,15 @@ class Door:
                    kind="submit" if isinstance(entry, Submission) else "again")
             if isinstance(entry, Restart):
                 reused = held = None
+                self.not_started.pop(entry.item_id, None)
+                if entry.renewal and gone is not None:
+                    self.not_started[entry.item_id] = gone, seen
+                    del self.restarts[entry.item_id]
+                    _trace(9, "again", "DROPPED", entry.operation, item_id=entry.item_id, sha256=item["sha256"], step=entry.step, reason=gone)
+                    self._idle()
+                    return
                 if entry.step == "describe":
-                    reused = self.store.reopen_for_description(entry.item_id, entry.names)
+                    reused = self.store.reopen_for_description(entry.item_id, entry.names, explicit=True, renewal=entry.renewal)
                     if reused is None:
                         # No stored base to reuse: the request is dropped, never made a full restart
                         # (that would clear the note, and an earlier guide with it).
@@ -1521,7 +1619,7 @@ class Door:
                     entry.event = reused["epoch"]
                 else:
                     held = self.store.item(entry.item_id)["base_note"]
-                    entry.event = self.store.restart(entry.item_id, entry.names)
+                    entry.event = self.store.restart(entry.item_id, entry.names, renewal=entry.renewal)
                 restarted = self.store.item(entry.item_id)
                 self.last_refusals.pop(restarted["sha256"], None)
                 self.last_ended.pop(restarted["sha256"], None)
@@ -1652,15 +1750,24 @@ class Door:
         trace = Door._unit_trace(item, item["epoch"], unit, operation, step)
         media = item["kind"] == "media"
         deadline = started + (1200 if step == "convert" else door_steps.DESCRIBE_SECONDS)
+        renewal = self.store.renewal(item)
+        kept = lost = None      # the note that this conversion was started to replace, and why it may not
+        met = None              # what the last of all starts ended with
+        judged = {}
         if counted >= MAX_ATTEMPTS:
-            # Three starts of this epoch's step did not finish it: give the unit up without reading the source.
+            # Three starts of this epoch's step did not finish it: give the unit up without converting the source.
             trace(10, "UNIT_FAILED", stage=step, reason="attempts_exhausted", attempt=counted)
             result = door_steps.StepResult("failed", "attempts_exhausted")
         else:
             try:
                 self._inject(item, step)
-                with vision_trace.unit(trace), self._reading.gate(step):
+                with vision_trace.unit(trace), self._reading.gate(step), not_run.cut_short() as cut:
                     result = self._execute(item, step, unit, trace, started, deadline, media)
+                if step == "convert" and result.outcome == "done" and (kept := self.store.replaced(item)) is not None:
+                    try:
+                        lost = door_steps.page_text_lost(item, kept, self.roles, result, trace, renewal=renewal, cut=cut)
+                    except Exception as error:      # what cannot be compared replaces nothing, and the conversion has not failed
+                        lost, judged = "unexpected", {"error_class": _class(error)}
             except Exception as error:
                 # A unit fails alone: whatever a step raised ends this unit, and the worker goes on.
                 trace(10, "UNIT_FAILED", stage=step, reason="unexpected", error_class=_class(error))
@@ -1672,6 +1779,12 @@ class Door:
                 # The check says the setup is the owner's (an image that is not there): the unit ends with that code.
                 trace(10, "UNIT_FAILED", stage=step, reason="model_not_configured", check=verdict[2].code)
                 result = door_steps.StepResult("skipped", "model_not_configured", detail="sandbox_unverified", check=verdict[2].code)
+        # A whole start that ends without a note gives the one that stood back, and one that ends without a description the described one, when
+        # the source still has the bytes they were made from. A renewal does so always: it began with these bytes and takes nothing away.
+        earlier = self.store.replaced(item) if step == "convert" else self.store.described_before(item)
+        identity = result.source_identity
+        late = step == "describe" and monotonic() >= (deadline if result.deadline is None else result.deadline)
+        stands = earlier is not None and (renewal or (result.outcome != "done" or late) and self._source_gone(item, operation) is None)
         with self.changed:
             if self.stopping.is_set():
                 return
@@ -1687,7 +1800,7 @@ class Door:
             if decision == "exhausted":
                 # The last start the unit may have: it ends exhausted, the last code stays in the trace.
                 trace(10, "UNIT_FAILED", stage=step, reason="attempts_exhausted", attempt=counted + 1, last_reason=result.reason)
-                result = door_steps.StepResult("failed", "attempts_exhausted")
+                met, result = result.reason, door_steps.StepResult("failed", "attempts_exhausted")
             if media and result.outcome == "done":
                 try:
                     completed = result.media_completed_at
@@ -1724,7 +1837,27 @@ class Door:
                 except SourceError as error:
                     trace(10, "PUBLICATION_REFUSED", reason=str(error), error_class=type(error).__name__)
                     result = door_steps.StepResult("failed", str(error), route=result.route)
-            if step == "convert":
+            if renewal and earlier is not None and result.outcome == "done" and result.reason in CUT_SHORT and earlier["describe_reason"] not in CUT_SHORT:
+                # The new description was cut short, and the one that stands is whole.
+                result = door_steps.StepResult("failed", CUT_SHORT[result.reason])
+            if lost is not None and result.outcome == "done":
+                # The stored note has text of a page model that this conversion could not read again: it stays, and the pictures that nobody
+                # had read stay counted, for the reason of now.
+                trace(9, "PUBLICATION_REFUSED", reason="page_model_text_would_be_lost", last_reason=lost, **judged)
+                unread = later_reading.still_unread(json.loads(kept["convert_jobs_not_run"] or "[]"), lost, nothing_read=result.model is None)
+                result = door_steps.StepResult("done", note=kept["note"])
+                seq = self.store.keep(item, unit, kept, unread, duration, failed=lost if renewal else None)
+                docling_route.remove_attempt(item["sha256"], item["epoch"])
+            elif earlier is not None and result.outcome != "done" and (stands or self._unchanged(item, identity)):
+                # Nobody follows the starts of a renewal one by one, so its file is named with what they met.
+                seq = self.store.give_back(item, unit, result.outcome, renewal and met or result.reason, result.route if step == "convert" else None,
+                                           earlier, duration, step=step, check=getattr(result, "check", None))
+                # A description may have begun on a text that was read under an earlier epoch: that text's files go too, unless it is the text
+                # of the note that is given back.
+                for epoch in {item["epoch"], json.loads(item["provenance"] or "{}").get("base_epoch", item["epoch"])} - {self.store.used_from(item)}:
+                    docling_route.remove_attempt(item["sha256"], epoch)
+                trace(9, "NOTE_GIVEN_BACK", reason=result.reason or "-", note_sha256=earlier["note"]["sha256"], event=seq)
+            elif step == "convert":
                 # A description is due after every conversion that ends `done`: with no text role its unit ends at
                 # once `skipped / model_not_configured`, for a PDF as for text and media.
                 describe_due = result.outcome == "done"
@@ -1736,8 +1869,8 @@ class Door:
                     check=getattr(result, "check", None),
                 )
                 if result.outcome == "done":
-                    # A new note is stored: the receipts and assets of this digest's earlier epochs go (SPEC-090).
-                    docling_route.prune(item["sha256"], item["epoch"])
+                    # A new note is stored: the receipts and assets of this digest's earlier epochs go (SPEC-090), but for a kept note's.
+                    docling_route.prune(item["sha256"], self.store.used_from(self.store.item(item["item_id"])))
                 if media:
                     trace(8, "SPEECH_CHECKPOINT_CLEARED", cores=staged, event=seq)
                 if result.outcome == "done":
@@ -1753,22 +1886,47 @@ class Door:
                     seq = self.store.finish_accepted_harness_description(
                         item, unit, result.note["markdown"].encode("utf-8"), model, duration,
                         read_note=read_note, item_map=result.harness_item_map, reason=result.reason or "described",
+                        reread=result.reread,
                     )
+                    if result.reread is not None:
+                        docling_route.prune(item["sha256"], item["epoch"])
                 else:
                     seq = self.store.finish_description(
                         item, unit, result.outcome, result.reason, model, result.note, duration,
                         fragment_metadata=getattr(result, "fragment_metadata", None),
                         check=getattr(result, "check", None),
                     )
+                    if self.store.reread_requested(item):
+                        docling_route.remove_attempt(item["sha256"], item["epoch"])
+                if earlier is not None and result.outcome == "done":
+                    docling_route.prune(item["sha256"], self.store.used_from(self.store.item(item["item_id"])))
             kept = {} if step == "convert" else {"base_kept": int(self.store.keeps_base(item, result.outcome, result.reason))}
             trace(8, "RESULT_COMMITTED", step=step, event=seq, outcome=result.outcome, ms=duration,
                   note_sha256=result.note["sha256"] if result.note else "-", reason=result.reason or "-", **kept)
             self._idle()
 
+    def _source_gone(self, item: Row, operation: str, phase: str = "convert") -> str | None:
+        """None while the source has the bytes that the file's notes were made from, else why not. Outside the lock: the file is read whole."""
+        try:
+            digest, _ = self._hash(item["source"], operation, phase, expected_sha256=item["sha256"],
+                                   media_deadline=monotonic() + TAKE_MEDIA_SECONDS if item["kind"] == "media" else None)
+        except Exception:      # what cannot be read is not known to have them, and the worker goes on
+            return "source_unreadable"
+        return None if digest == item["sha256"] else "source_changed"
+
+    @staticmethod
+    def _unchanged(item: Row, identity) -> bool:
+        """The same for a conversion that read the source to its end and was refused only when it was to be published."""
+        try:
+            check_source_identity(item["source"], identity)
+        except SourceError:
+            return False
+        return True
+
     def _execute(self, item: Row, step: str, unit: str, trace, started: float, deadline: float, media: bool):
         def confirm_attempt():
             with self.changed:
-                self.store.require_unit(item, unit, "convert")
+                self.store.require_unit(item, unit, step)
 
         if step == "convert" and media:
             return door_steps.convert(
@@ -1785,6 +1943,10 @@ class Door:
         capped = self.fault is not None and self.fault.mode == "cap" and self.fault.sha256 == item["sha256"]
         with self.changed:
             names = self.store.names(item["item_id"])   # SPEC-113: read once, when the unit starts; no later write changes a pass
+        refresh = {}
+        if self.store.reread_requested(item):
+            refresh["reread"] = lambda: door_steps.reread_legacy(
+                item, self.roles, trace, deadline, unit, self.stopping.is_set, confirm_attempt)
         return door_steps.describe(item, self.roles, trace, started + door_steps.DESCRIBE_SECONDS,
-                                   self.stopping.is_set, self.instance,
+                                   self.stopping.is_set, self.instance, **refresh,
                                    **({"names": names} if names else {}), **({"fault_cap": True} if capped else {}))

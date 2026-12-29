@@ -75,9 +75,10 @@ MOD = "2026-10-23T09:00:00Z"
 
 @pytest.mark.parametrize("written, modified, document", [
     ("15 January 2027", None, "2027-01-15"),              # a date with its year resolves alone
-    ("22.10.", MOD, "2026-10-22"),                        # day and month, trailing dot, against the modification time
-    ("22.10.", None, None),                               # no reference: null
-    ("15 сентября", MOD, "2026-09-15"),
+    ("22.10.2026.", MOD, "2026-10-22"),                   # a trailing dot
+    ("22.10.", MOD, None),                                # no year is written, and the file's own date gives none
+    ("22.10.", None, None),
+    ("15 сентября", MOD, None),
     ("сентябрь 2026", MOD, None),                         # a month is not a day
     ("2026", MOD, None),
     ("Q1 2027", MOD, None),                               # prose outside the grammar
@@ -91,14 +92,10 @@ def test_the_document_date_is_set_only_when_it_resolves_to_one_day(written, modi
 
 
 def test_a_meeting_note_has_the_meeting_date_of_the_same_row():
-    refs = resolve_references("3 ноября", True, "2026-11-03T12:00:00.000Z")
+    refs = resolve_references("3 ноября 2026", True, "2026-11-03T12:00:00.000Z")
     assert refs.document_date == refs.meeting_date == "2026-11-03"
     assert refs.as_batch() == {"document_date": "2026-11-03", "meeting_date": "2026-11-03", "modified_at": "2026-11-03T12:00:00Z"}
-    assert refs.as_draft()["document_date"] == {"as_written": "3 ноября", "resolved": "2026-11-03"}
-
-
-def test_the_yearless_date_is_read_from_the_nearest_year():
-    assert resolve_references("30.12.", True, "2027-01-02T00:00:00Z").meeting_date == "2026-12-30"
+    assert refs.as_draft()["document_date"] == {"as_written": "3 ноября 2026", "resolved": "2026-11-03"}
 
 
 def test_eligible_runs_are_joined_with_nothing_between_and_digested_as_bytes():

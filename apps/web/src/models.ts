@@ -1,7 +1,8 @@
 // The read-only Models page's reading of `GET /configuration/models` and the words it says (SPEC-092): for each stage of
 // processing, the model, the provider, where it runs and which material may leave the machine under which rule. The server sends
 // only codes, counts, names and times; the words are fixed here, and a code this table doesn't know is shown as the code itself.
-// The page changes nothing and holds no secret: the server's answer carries no key, path or URL.
+// The page changes nothing and holds no secret: the server's answer carries no key and no URL. A path or a name is in it only as the
+// place where the pipeline waits for a key that is not there.
 import { Option, Schema } from "effect"
 import { api, workspace } from "./workspace.ts"
 
@@ -41,6 +42,17 @@ export function readHealth(answer: Models): Health | undefined {
   return undefined
 }
 
+const WaitingKey = Schema.Struct({
+  provider: Schema.String,
+  reason: Schema.String,
+  jobs: Codes,
+  place: Schema.Union([
+    Schema.Struct({ source: Schema.Literal("file"), path: Schema.String, name: Schema.String }),
+    Schema.Struct({ source: Schema.Literal("keychain"), service: Schema.String, account: Schema.String }),
+    Schema.Struct({ source: Schema.Literal("env"), name: Schema.String })
+  ])
+})
+
 export const ModelsAnswer = Schema.Struct({
   health: Schema.optionalKey(Schema.Unknown),
   operationId: Schema.String,
@@ -58,7 +70,8 @@ export const ModelsAnswer = Schema.Struct({
   nothingLeaves: Schema.NullOr(Schema.Boolean),
   localOnly: Schema.optionalKey(Schema.Boolean),
   stages: Schema.Array(Schema.Struct({ stage: Schema.String, jobs: Schema.Array(Job) })),
-  rules: Schema.Array(Rule)
+  rules: Schema.Array(Rule),
+  waitingKeys: Schema.optionalKey(Schema.Array(WaitingKey))
 })
 
 export type Models = typeof ModelsAnswer["Type"]
@@ -148,6 +161,7 @@ export const keyWords: Readonly<Record<string, string>> = {
   missing: "missing",
   deferred: "checked at start",
   unsafe: "unsafe",
+  waiting: "not used now",
   none: "none"
 }
 
@@ -215,6 +229,63 @@ export const headLines = (answer: Models, format?: (iso: string) => string): Rea
   if (answer.localOnly === true) lines.push(cloudForbidden)
   if (answer.nothingLeaves === true) lines.push(nothingLeaves)
   return lines
+}
+
+const placeWords = (place: (typeof WaitingKey.Type)["place"]): string => {
+  switch (place.source) {
+    case "file": return `the file ${place.path}, under the name ${place.name}`
+    case "keychain": return `the Keychain entry ${place.service}, account ${place.account}`
+    case "env": return `the variable ${place.name}`
+  }
+}
+
+// Said wherever such a key stops something, in these words (`operationsWords.ts`, `graphRunWords.ts`, the server's `EnrichAgain.ts`): the
+// pipeline does not tell which of the conditions fails.
+const unusableKeyFile = "The key's file is not used: it must be an ordinary file, not a link, that belongs to you and that only you can read (chmod 600)."
+
+/** How the jobs go on once the key is there. A graph run starts at a press or at its own interval, and a file that has its description by
+ * then is not read again by itself. `edited`: the models file is another one since the start, and the pipeline takes no key before the
+ * next. The graph and search look for theirs at each run, by the file as it is then. */
+const goOn = (jobs: ReadonlyArray<string>, edited: boolean): string => {
+  const others = jobs.filter((job) => !job.startsWith("extract_graph"))
+  const changed = edited && others.some((job) => !["embed", "rerank", "answer"].includes(job))
+  const restart = "After that start the app again, because the models file changed after it started."
+  if (others.length === 0) return "Start the graph again after that."
+  return (changed ? `${restart} They then go on by themselves` : "They go on by themselves within a minute after that") +
+    (others.length < jobs.length ? ", but not the graph: start it again yourself." : ".") +
+    (jobs.includes("read_pages") ? " Files already described keep their unread pictures until Retry now." : "")
+}
+
+// A file that ended with the refused key, or was read in part before the refusal, is not started again by itself in every case.
+const triedFiles = (jobs: ReadonlyArray<string>): string =>
+  jobs.every((job) => job.startsWith("extract_graph")) ? "" : " Files already tried with a refused key may wait for Retry now."
+
+const waitingLine = (key: typeof WaitingKey.Type, changed: boolean): string => {
+  const place = placeWords(key.place)
+  const [start, end] = ((): readonly [string, string] => {
+    switch (key.reason) {
+      case "models_file_changed":
+        return ["not used, because the models file changed after the app started.", "Start the app again: they then go by the file as it is now."]
+      case "key_unreadable":
+        return [`${place}, is there, but the app may not read it.`, "Unlock the Keychain or let /usr/bin/security read the entry, then start the app again."]
+      case "key_refused":
+        return [`the provider did not accept it. It is in ${place}.`, (key.place.source === "file"
+          ? `Put the right key there. ${goOn(key.jobs, changed)}`
+          : "Put the right key there, then start the app again.") + triedFiles(key.jobs) +
+          (key.place.source === "file" && !changed ? " If this key is right by now, start the app again." : "")]
+      default:
+        return [key.reason === "key_file_unsafe" ? `it is in ${place}. ${unusableKeyFile}` : `not there. It is expected in ${place}.`,
+          key.place.source === "env" ? "Set it for the app, then start the app again." : goOn(key.jobs, changed)]
+    }
+  })()
+  return `Key of ${key.provider}: ${start} Jobs that wait: ${key.jobs.join(", ")}. ${end}`
+}
+
+/** For each key that is waited for: where it is expected, the jobs that wait and how they go on. Nothing when no key is missing. */
+export const waitingLines = (answer: Models): ReadonlyArray<string> => {
+  const keys = answer.waitingKeys ?? []
+  if (keys.length === 0) return []
+  return ["Some jobs wait for a key. Everything that needs no key goes on: notes, new files and search by words.", ...keys.map((key) => waitingLine(key, answer.file.changedSinceCheck === true))]
 }
 
 /** The sentence a state other than `read` says, or undefined for `read`. */

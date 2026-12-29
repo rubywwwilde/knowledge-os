@@ -1,10 +1,12 @@
 // The directory is trusted when the store opens. A read can compare that
 // identity but never establish a replacement or repair a damaged original.
+// A disk that was away and is back is no replacement (Intake.ts, `sameFolder`).
 import { contentHash } from "@knowledge-os/lake/File"
 import { Effect } from "effect"
 import { createHash } from "node:crypto"
 import { constants } from "node:fs"
 import * as fs from "node:fs/promises"
+import { sameFolder } from "./Intake.ts"
 import * as Look from "./Look.ts"
 import type { OriginalRead } from "./OriginalRead.ts"
 import { attempt, Unreadable } from "./Unreadable.ts"
@@ -15,7 +17,7 @@ const unavailable = (code: string) => new Unreadable({ code, reason: "The origin
 const directory = (root: string) => attempt(async () => {
   const path = await fs.realpath(root)
   const entry = await fs.stat(root, { bigint: true })
-  return entry.isDirectory() && entry.ino > 0n ? { path, device: entry.dev, inode: entry.ino } : undefined
+  return entry.isDirectory() && entry.ino > 0n ? { path, entry } : undefined
 })
 
 // Wait for just one outstanding read on cancellation. The next iteration
@@ -44,7 +46,7 @@ export const makeReader = Effect.fnUntraced(function*(root: string, pathOf: (id:
     const current = yield* directory(root).pipe(
       Effect.mapError((error) => unavailable(error.code === "ENOENT" ? "STORAGE_MISSING" : systemCode(error.code)))
     )
-    if (!current || current.path !== expected.path || current.device !== expected.device || current.inode !== expected.inode) {
+    if (!current || current.path !== expected.path || !sameFolder(current.entry, expected.entry)) {
       return yield* unavailable("STORAGE_MISMATCH")
     }
   })

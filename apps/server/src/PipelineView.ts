@@ -52,7 +52,11 @@ const StageView = Schema.Struct({
   state: Schema.Literals(["waiting", "done", "failed", "unsupported", "skipped"]),
   reason: Schema.optionalKey(Schema.String),
   model: Schema.optionalKey(Schema.String),
-  at: Schema.optionalKey(Schema.String)
+  at: Schema.optionalKey(Schema.String),
+  // The reason this step of the last whole start of the file failed for, while the note it was to replace stands.
+  rereadFailed: Schema.optionalKey(Schema.String),
+  // The same of its last renewal.
+  renewalFailed: Schema.optionalKey(Schema.String)
 })
 
 // The conversion stage carries the page counts of a PDF when the service sends them.
@@ -114,7 +118,11 @@ export const StatesAnswer = Schema.Struct({ availability: Availability, versions
 export type StatesAnswer = typeof StatesAnswer.Type
 
 export const NoteRead = Schema.Union([
-  Schema.Struct({ found: Schema.Literal(false) }),
+  // No note now. `previous`: the file is read again, and this is the note it had, which comes back if the new reading fails.
+  Schema.Struct({
+    found: Schema.Literal(false),
+    previous: Schema.optionalKey(Schema.Struct({ epoch: Schema.Int, sha256: Schema.String, markdown: Schema.String }))
+  }),
   Schema.Struct({
     found: Schema.Literal(true),
     epoch: Schema.Int,
@@ -294,6 +302,7 @@ export class PipelineView extends Context.Service<PipelineView, {
   readonly changes: (after: number, limit?: number) => Effect.Effect<typeof Feed.Type, PipelineReadError | InvalidRequest>
   readonly searchChanges?: (after: number, limit: number) => Effect.Effect<typeof SearchFeed.Type, PipelineReadError | InvalidRequest>
   readonly searchPublisher?: Effect.Effect<string | null, PipelineReadError>
-  readonly reprocess: (contentId: string, step: "full" | "describe") => Effect.Effect<ReprocessAccepted, ReprocessRefused | InvalidRequest>
+  /** `renewal`: the start is the renewal's and not a person's choice of this file, so it may take nothing from the note (Renewal.ts). */
+  readonly reprocess: (contentId: string, step: "full" | "describe", renewal?: boolean) => Effect.Effect<ReprocessAccepted, ReprocessRefused | InvalidRequest>
   readonly recover: (fileId: string) => Effect.Effect<{ readonly handOff: HandOff }, InvalidRequest>
 }>()("knowledge-os/server/PipelineView") {}

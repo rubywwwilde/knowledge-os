@@ -18,6 +18,7 @@ export const defaultWorkspaceId = "default"
 export const defaultWorkspaceName = "Knowledge OS"
 
 export interface Workspace {
+  readonly replica?: string | undefined
   readonly checkInput?: WatchPolicy | undefined
   // `default`, or the ID of another workspace: `[a-z0-9-]`, as Workspaces.ts checks.
   readonly id: string

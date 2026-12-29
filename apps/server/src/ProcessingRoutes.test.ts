@@ -554,6 +554,17 @@ describe("GET /notes/<content ID>", () => {
       assert.deepStrictEqual([base.json.processing.state, base.json.processing.running], ["enriching", undefined])
     })))
 
+  it.live("serves the note from before while the file is read again", () =>
+    live(Effect.gen(function*() {
+      const pipeline = fake()
+      pipeline.note = () => Effect.succeed({ found: false, previous: { epoch: 2, sha256: "c".repeat(64), markdown: noteText } })
+      const { call } = yield* served(pipeline)
+      const answer = yield* call(`/notes/${idOf("a")}`)
+      assert.deepStrictEqual([answer.status, answer.json], [200,
+        { contentId: idOf("a"), epoch: 2, final: false, sha256: "c".repeat(64), markdown: noteText, previous: true }])
+      assert.deepStrictEqual(answer.lines.map((line) => [line.block, line.epoch, line.state]), [["NOTE_SERVED", 2, "converting"]])
+    })))
+
   it.live("answers 404 for a content whose every holding file is in the trash, without reading the note, and serves it again after the restore (SPEC-094 AC-4)", () =>
     live(Effect.gen(function*() {
       const pipeline = fake()

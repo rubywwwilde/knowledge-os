@@ -47,12 +47,8 @@ const start = (into: HTMLElement) => {
   render(() => <App />, into)
 }
 
-// An address under `/w` that names no possible workspace opens nothing. The default workspace opens
-// at once, as it always has. Another is opened only when the server
-// lists it: a mistyped or foreign ID, or a list that can't be read, opens no Lake, so no store is
-// made for it in this browser.
+// The registry pins the installation before any workspace opens a local copy.
 if (workspace.malformed) showPlain(root, "There is no such workspace.", "/", "Go to the Knowledge OS")
-else if (workspace.isDefault) start(root)
 else {
   void workspaceList().then((list) => {
     const verdict = verdictOn(list, workspace.id)

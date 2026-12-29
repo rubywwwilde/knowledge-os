@@ -91,7 +91,7 @@ export interface ViewDeps {
   readonly workspace?: string
   readonly drops: () => ReadonlyArray<{ readonly key: string; readonly reason: "dispatch_failed" | "lookup_failed" | "overflow" }>
   /** An `again` through the queue: answers when the service acknowledged or refused it. */
-  readonly reprocess: (contentId: string, step: "full" | "describe") => Promise<Acknowledgement>
+  readonly reprocess: (contentId: string, step: "full" | "describe", renewal?: boolean) => Promise<Acknowledgement>
   /** Offers one version as reconciliation does: lookup, then submit or observe. */
   readonly reoffer: (registration: Registration) => Promise<unknown>
   /** What the host keeps of the files uploaded in the app (UploadNames.ts): the name the rule is asked about, and the record's state. */
@@ -256,7 +256,9 @@ export function makePipelineViewService(deps: ViewDeps) {
     state: value.state,
     ...(value.reason === undefined ? {} : { reason: value.reason }),
     ...(value.model === undefined ? {} : { model: value.model }),
-    ...(value.at === undefined ? {} : { at: value.at })
+    ...(value.at === undefined ? {} : { at: value.at }),
+    ...(value.reread_failed === undefined ? {} : { rereadFailed: value.reread_failed }),
+    ...(value.renewal_failed === undefined ? {} : { renewalFailed: value.renewal_failed })
   })
   const convertStage = (value: Snapshot["stages"]["convert"]) => {
     const jobsNotRun = jobsNotRunOf(value.jobs_not_run)
@@ -294,10 +296,21 @@ export function makePipelineViewService(deps: ViewDeps) {
     ...(row.unread_pages === undefined ? {} : { unreadPages: row.unread_pages })
   })
 
+  /** While the new text of a renewal waits for its description, the described note from before is the file's note: to the page, to search and
+   * to agents the file is still being read. */
+  const asItStands = (row: ItemRow): ItemRow => {
+    if (row.renewing !== true) return row
+    const { publication_seq: _seq, fragment_metadata_sha256: _fragments, unread_pages: _unread, ...rest } = row
+    return {
+      ...rest, state: "waiting", stage: "convert", reason: "intake_unfinished", running: row.running === null ? null : "convert", note: null,
+      stages: { convert: { state: "waiting", reason: "intake_unfinished" }, describe: { state: "skipped", reason: "not_converted" } }
+    }
+  }
+
   /** One row of a service answer, decoded on its own: `undefined` for a row that does not fit the contract. */
   const decodeRow = (raw: unknown): ItemRow | undefined => {
     try {
-      return Schema.decodeUnknownSync(ItemRowSchema)(raw)
+      return asItStands(Schema.decodeUnknownSync(ItemRowSchema)(raw))
     } catch {
       return undefined
     }
@@ -459,7 +472,11 @@ export function makePipelineViewService(deps: ViewDeps) {
       })
     }
     const snapshot = result.snapshot
-    if (snapshot === undefined || snapshot.note === null) return { found: false } as NoteRead
+    if (snapshot === undefined || snapshot.note === null || snapshot.renewing === true) {
+      const before = snapshot?.renewing === true || snapshot?.stages.convert.state === "waiting" ? snapshot.previous_note : undefined
+      if (before === undefined || createHash("sha256").update(before.note.markdown).digest("hex") !== before.note.sha256) return { found: false } as NoteRead
+      return { found: false, previous: { epoch: before.epoch, sha256: before.note.sha256, markdown: before.note.markdown } } as NoteRead
+    }
     const { markdown, sha256 } = snapshot.note
     if (snapshot.sha256 !== digest || createHash("sha256").update(markdown).digest("hex") !== sha256) {
       return yield* new NoteUnavailable({ reason: "note_digest_mismatch", retryable: false })
@@ -598,12 +615,12 @@ export function makePipelineViewService(deps: ViewDeps) {
 
   const health = Effect.sync((): Health => ({ availability: deps.availability(), ...deps.health() }))
 
-  const reprocess: PipelineView["Service"]["reprocess"] = Effect.fn("PipelineView.reprocess")(function*(contentId, step) {
+  const reprocess: PipelineView["Service"]["reprocess"] = Effect.fn("PipelineView.reprocess")(function*(contentId, step, renewal) {
     if (!isContentId(contentId)) return yield* new InvalidRequest({ reason: "invalid_content_id" })
     if (deps.availability().state !== "ready") {
       return yield* new ReprocessRefused({ reason: "pipeline_unavailable", retryable: true })
     }
-    const answer = yield* Effect.promise(() => deps.reprocess(contentId, step))
+    const answer = yield* Effect.promise(() => deps.reprocess(contentId, step, renewal))
     if (!answer.ok) return yield* new ReprocessRefused({ reason: answer.reason, retryable: answer.retryable })
     return { contentId, step, baseline: answer.baseline, epoch: answer.epoch ?? null } as ReprocessAccepted
   })

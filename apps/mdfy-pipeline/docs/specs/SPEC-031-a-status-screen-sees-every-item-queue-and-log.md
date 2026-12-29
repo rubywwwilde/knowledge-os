@@ -37,7 +37,8 @@ Row = {
   attempts: { convert: int, describe: int },  # counted attempts of the current epoch (SPEC-021 D)
   lost: int,                                  # units of this item whose process died: started, not finished, not released, not running now
   note: { sha256, bytes } | null,
-  previous_note: { epoch, sha256 } | null,    # SPEC-021 E, without its body
+  previous_note: { epoch, sha256 } | null,    # SPEC-021 E, without its body; also beside a new text while the earlier
+                                              # note holds a description and the new text has none yet
   refusal: { reason, hint? } | null           # the digest's last take-in refusal, when no later take-in received it (below)
 }
 ```

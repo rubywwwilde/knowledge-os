@@ -262,6 +262,11 @@ def feed(service, after=0):
     return service.changes(after, 1000, None, "feed")["items"]
 
 
+def asked(service):
+    """The starts a person asked for: the conversion here always fails (`media_not_configured`), and the note's return is not one of them."""
+    return [e.get("step") for e in feed(service) if e["change"] == "started_again" and not e.get("given_back")]
+
+
 def names(events):
     return [(event["change"], event.get("step")) for event in events]
 
@@ -395,7 +400,7 @@ def test_a_describe_request_joins_a_pending_full_restart(tmp_path, model):
         assert joined["again"]["step"] == "full" and len(service.queue) == 1
         hold.released.set()
         settle(service, digest)
-        assert [e.get("step") for e in feed(service) if e["change"] == "started_again"] == [None]
+        assert asked(service) == [None]
 
 
 def test_a_full_request_upgrades_a_pending_describe_only_restart(tmp_path, model):
@@ -409,7 +414,7 @@ def test_a_full_request_upgrades_a_pending_describe_only_restart(tmp_path, model
         assert upgraded["again"]["step"] == "full" and len(service.queue) == 1
         hold.released.set()
         settle(service, digest)
-        assert [e.get("step") for e in feed(service) if e["change"] == "started_again"] == [None]
+        assert asked(service) == [None]
 
 
 def test_a_refusal_logs_its_reason_and_queues_nothing(tmp_path, model, caplog):

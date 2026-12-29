@@ -10,6 +10,7 @@ from pypdfium2 import raw
 MAX_OBJECTS = 10_000
 MAX_FORM_DEPTH = 16
 MAX_CLIP_SEGMENTS = 20_000
+MAX_PATH_SEGMENTS = 200_000
 Box = tuple[float, float, float, float]
 Matrix = tuple[float, float, float, float, float, float]
 _IDENTITY: Matrix = (1, 0, 0, 1, 0, 0)
@@ -114,6 +115,36 @@ def visible_paint(obj, *, fill: bool, stroke: bool) -> bool:
     return False
 
 
+def _is_drawn(path, matrix: Matrix, remaining: int) -> tuple[bool, int]:
+    """Whether a path has, as seen on the page, a curve, a slanted line or a contour of more than four sides: a signature, a stamp,
+    handwriting or the outline of a letter. The grounds and borders of cells are rectangles and level or upright lines."""
+    fill, stroke = c_int(), c_int()
+    count = raw.FPDFPath_CountSegments(path)
+    remaining -= count
+    if count < 0 or remaining < 0 or not raw.FPDFPath_GetDrawMode(path, fill, stroke):
+        raise InspectionLimit("path_segments")
+    matrix = _compose(matrix, _matrix(path))
+    x, y, contours = c_float(), c_float(), []
+    for index in range(count):
+        segment = raw.FPDFPath_GetPathSegment(path, index)
+        if not segment or not raw.FPDFPathSegment_GetPoint(segment, x, y):
+            raise InspectionLimit("path_segments")
+        kind = raw.FPDFPathSegment_GetType(segment)
+        if kind == raw.FPDF_SEGMENT_BEZIERTO:
+            return True, remaining
+        if kind == raw.FPDF_SEGMENT_MOVETO or not contours:
+            contours.append([])
+        contours[-1].append(_transform(((x.value, y.value),), matrix)[:2])
+        if raw.FPDFPathSegment_GetClose(segment) and contours[-1][0] != contours[-1][-1]:
+            contours[-1].append(contours[-1][0])
+    for points in contours:
+        if fill.value and points[0] != points[-1]:
+            points.append(points[0])
+        if len(points) > 5 or any(min(abs(a - c), abs(b - d)) > .5 for (a, b), (c, d) in zip(points, points[1:])):
+            return True, remaining
+    return False, remaining
+
+
 @dataclass
 class PageObjects:
     crop: Box
@@ -125,19 +156,21 @@ class PageObjects:
     sparse_visual: bool = False
     # Every visible painted object that is not text or an image, clipped, of any size.
     shapes: list[Box] = field(default_factory=list)
+    # Of these, only when asked for: what is more than 3 pt both wide and high and is no rectangle and no level or upright line.
+    drawn: list[Box] = field(default_factory=list)
 
 
-def page_objects(page) -> PageObjects:
+def page_objects(page, *, drawn: bool = False) -> PageObjects:
     crop = page.get_bbox()
     if not all(isfinite(value) for value in crop) or area(crop) <= 0:
         raise InspectionLimit("invalid_crop")
     result = PageObjects(crop, {}, [], [], [])
     page_area = area(crop)
     order = 0
-    remaining_clip = MAX_CLIP_SEGMENTS
+    remaining_clip, remaining_path = MAX_CLIP_SEGMENTS, MAX_PATH_SEGMENTS
 
     def visit(parent, matrix: Matrix, clip: Box, rectangular: bool, depth: int) -> None:
-        nonlocal order, remaining_clip
+        nonlocal order, remaining_clip, remaining_path
         counter, get = ((raw.FPDFFormObj_CountObjects, raw.FPDFFormObj_GetObject)
                         if depth else (raw.FPDFPage_CountObjects, raw.FPDFPage_GetObject))
         count = counter(parent)
@@ -169,6 +202,7 @@ def page_objects(page) -> PageObjects:
             left, bottom, right, top = bounds
             width, height = right - left, top - bottom
             share = area(bounds) / page_area
+            curved = drawn and min(width, height) > 3 and not (rectangular and simple)      # painted through the outline of something
             if kind == raw.FPDF_PAGEOBJ_IMAGE:
                 result.images.append((order, bounds))
                 result.evidence = True
@@ -183,6 +217,8 @@ def page_objects(page) -> PageObjects:
                     continue
                 result.evidence = True
                 result.shapes.append(bounds)
+                if drawn and not curved and min(width, height) > 3:
+                    curved, remaining_path = _is_drawn(obj, matrix, remaining_path)
                 if height > 3 and width < 10 * height and min(width, height) >= 12:
                     result.sparse_visual = True
                     if share >= .001:
@@ -190,6 +226,8 @@ def page_objects(page) -> PageObjects:
             else:
                 result.evidence = True
                 result.shapes.append(bounds)
+            if curved and kind != raw.FPDF_PAGEOBJ_IMAGE:
+                result.drawn.append(bounds)
 
     visit(page, _IDENTITY, crop, True, 0)
     return result

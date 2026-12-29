@@ -1,6 +1,7 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process"
 import { constants as osConstants } from "node:os"
 import { randomBytes, randomUUID } from "node:crypto"
+import { existsSync } from "node:fs"
 import { mkdir, realpath, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
@@ -319,7 +320,9 @@ const providerReasons = new Set([
   "model_refused", "model_not_configured", "model_budget", "source_not_authorized", "page_not_authorized",
   "visual_unit_not_authorized", "model_request_invalid", "model_timeout", "model_answer_truncated",
   "egress_not_allowed", "model_abstained", "native_text_repeated", "model_output_limit", "invalid_page_answer",
-  "model_answer_invalid", "model_unreachable", "model_unavailable", "model_response_limit", "receipt_missing", "receipt_invalid"
+  "model_answer_invalid", "model_unreachable", "model_unavailable", "model_response_limit", "receipt_missing", "receipt_invalid",
+  // A page reading that ended without a request, because of the key.
+  "key_missing", "key_file_unsafe", "model_key_refused"
 ])
 const providerFields: Readonly<Record<string, RegExp>> = {
   request_id: providerId,
@@ -844,18 +847,59 @@ export function failureCounter(bound: StopBound) {
 }
 
 /**
- * The supervisor of a pipeline the host was told not to run (`PIPELINE_DISABLED`): it starts nothing, spawns nothing
- * and waits for nothing. Its phase is `down` with the reason `disabled` for as long as the host runs, and it says so
- * in the log once.
+ * The supervisor of a pipeline the host was told not to run (`PIPELINE_DISABLED`): it starts no service, syncs no environment and never
+ * starts anything again. Its phase is `down` with the reason `disabled` for as long as the host runs, and it says so in the log once.
+ *
+ * The workspace's store, when there is one, is still brought to this release's schema, once: the check after an update reads the shape of
+ * every store, and no service will open this one. The installed interpreter does it; a failure is logged, and the host goes on.
  */
-export function disabledPipelineProcess(workspace?: string): PipelineProcess {
-  traceFor(workspace)("PipelineProcess", "PIPELINE_DISABLED", { operation_id: randomUUID(), reason: "disabled" })
+export function disabledPipelineProcess(workspace?: string, store?: {
+  readonly dataDir: string
+  readonly env?: NodeJS.ProcessEnv | undefined
+  readonly launch?: Pick<Launch, "cwd" | "migrate" | "migrateLimitMs">
+}): PipelineProcess {
+  const operationId = randomUUID()
+  const log = traceFor(workspace)
+  const trace = (block: string, fields: TraceFields = {}, importance = 8) =>
+    log("PipelineProcess", block, { operation_id: operationId, ...fields }, importance)
+  trace("PIPELINE_DISABLED", { reason: "disabled" })
   let phase: Phase = { state: "down", reason: "disabled" }
   const serverStartedAt = new Date().toISOString()
+  const stop = new AbortController()
+
+  const migrate = (instance: string, launch: Pick<Launch, "cwd" | "migrate" | "migrateLimitMs">) => new Promise<void>((resolve) => {
+    const started = performance.now()
+    const [command, ...args] = launch.migrate(instance)
+    const { env, names } = stepEnvironment("migrate", store?.env ?? process.env)
+    trace("STEP_ENVIRONMENT", { step: "migrate", names: `[${names.join(",")}]` })
+    const limit = AbortSignal.timeout(launch.migrateLimitMs)
+    // One process and no launcher around it. SQLite undoes a migration that was cut, so it needs no grace either.
+    const child = spawn(command, args, {
+      cwd: launch.cwd, env, stdio: ["ignore", "ignore", "pipe"], signal: AbortSignal.any([stop.signal, limit]), killSignal: "SIGKILL"
+    })
+    child.stderr.on("data", pipelineStderr(randomBytes(32).toString("hex"), log, new Set(), { operationId }))
+    trace("MIGRATE_STARTED", { launcher_pid: child.pid })
+    child.once("error", () => undefined)   // `close` follows it, for an interpreter that is not there too
+    child.once("close", (code, signal) => {
+      if (code === 0) trace("MIGRATED", { launcher_pid: child.pid, elapsed_ms: Math.round(performance.now() - started) })
+      else {
+        const reason = stop.signal.aborted ? "stopped" : limit.aborted ? "migration_timeout" : code === 3 ? "instance_in_use" : "migration_failed"
+        trace("MIGRATE_EXIT", { launcher_pid: child.pid, exit_code: code, signal, reason }, 10)
+      }
+      resolve()
+    })
+  })
+  const instance = store === undefined ? undefined : join(store.dataDir, pipelineChild.directory)
+  const migrated = instance !== undefined && existsSync(join(instance, "door.sqlite3")) ? migrate(instance, store?.launch ?? localLaunch()) : undefined
+
   return {
     phase: () => phase,
     health: () => ({ serverStartedAt, workerStartedAt: null, starts: 0, events: [] }),
-    close: async () => { phase = { state: "stopping" } }
+    close: async () => {
+      phase = { state: "stopping" }
+      stop.abort()
+      await migrated
+    }
   }
 }
 
@@ -1231,9 +1275,11 @@ export function startPipelineProcess(options: StartLaunch & {
           row: checked.extractGraph, models: checked.models, page: checked.page, at: new Date()
         })
         envNames = checked.envNames
-        // A key the file refers to by name must be in this server's environment before `serve` is spawned (names only).
+        // A variable that the models file names for a key and that is not set stops only the jobs of its provider: the worker says so
+        // (`MODEL_KEY_WAITING`) and goes on. Without a file the settings of the one model are variables themselves, the key's among them,
+        // and an incomplete set refuses the start here (names only).
         const hostEnvironment = options.env ?? process.env
-        const missing = checked.envNames.find((name) => (hostEnvironment[name] ?? "") === "")
+        const missing = checked.page.origin === "file" ? undefined : checked.envNames.find((name) => (hostEnvironment[name] ?? "") === "")
         if (missing !== undefined) {
           reason = "invalid_model_config"
           options.checkFailed?.("invalid_model_config", new Date(), [{ reason: "key_missing", provider: null }])

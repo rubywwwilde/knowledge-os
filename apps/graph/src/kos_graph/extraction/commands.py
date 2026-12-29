@@ -10,7 +10,7 @@ import signal
 from pathlib import Path
 
 from kos_graph import log, registry as registry_mod, retype as retype_mod
-from kos_graph.errors import GraphError, InputRefused, LakeError, UsageError
+from kos_graph.errors import GraphError, InputRefused, LakeError, LakeNoteUnavailable, LakeRefused, UsageError
 from kos_graph.extraction import EXTRACTOR_VERSION, STAGED_EXTRACTOR_VERSION, extractor_version, draft as draft_mod, model as model_mod, persist, prompt as prompt_mod
 from kos_graph.extraction import endpoint as endpoint_mod, material as material_mod, reference as reference_mod, run as run_mod, source as source_mod
 from kos_graph.extraction.index import ObjectIndex
@@ -318,7 +318,7 @@ def _process(run) -> int:
     revisit = a.all and not a.again and not a.content_id
     if revisit:
         selected = source_mod.snapshot(client, [o["id"] for o in files if not o.get("trashed")], lambda: _check_stop(params))
-        plan = [_read_item(client, params, Planned(cid, file_id=file)) for cid, file in selected.items()]
+        plan = [_read_item(client, params, Planned(cid, file_id=file, gone=gone)) for cid, (gone, file) in selected.items()]
         items = _ready_plan(client, plan, params)
     else:
         plan = items = _plan(client, a, params, registry)
@@ -451,9 +451,10 @@ def _probe(run) -> int:
 
 
 class Planned:
-    def __init__(self, content_id, skip=None, fetched=None, file_id=None, modified=None, file_name=None):
+    def __init__(self, content_id, skip=None, fetched=None, file_id=None, modified=None, file_name=None, gone=False):
         self.content_id, self.skip, self.fetched, self.file_id, self.modified = content_id, skip, fetched, file_id, modified
         self.file_name = file_name          # the file's name as the app shows it: the content object's name (SPEC-069 amendment 35)
+        self.gone = gone                    # no file of the content was in a watched folder when it was chosen
         self.sort = reference_mod.day_order(None, None, content_id)
         self.late = False        # SPEC-324, Amendment 1, C2: a scheduled run takes a note whose last scheduled run ended `model_unavailable` last
 
@@ -473,6 +474,8 @@ def _plan(client, a, params, registry) -> list:
         item = Planned(cid, fetched=fetched)
         if not fetched.found:
             item.skip = "no_note"
+        elif entry["state"] == source_mod.NOT_WATCHED:
+            item.skip = source_mod.NOT_WATCHED
         elif not fetched.final:
             item.skip = "not_final"
         elif fetched.state != "ready":
@@ -494,10 +497,11 @@ def _plan(client, a, params, registry) -> list:
     return plan
 
 
-# What a skipped note says of the work that waits: a note with no text (`no_note`) and a note a scheduled run gave up on
-# (`attempts_exhausted`, a group of its own with its own button) wait for nothing a later run does; a note still being written or
-# enriched (`not_final`, `not_enriched`) and a note whose version changed under the run (`version_changed`) are taken by the next run.
-NOT_WAITING = frozenset({"no_note", "attempts_exhausted"})
+# What a skipped note says of the work that waits: a note with no text (`no_note`), a note of a file that is not in a watched folder
+# (`not_watched`) and a note a scheduled run gave up on (`attempts_exhausted`, a group of its own with its own button) wait for nothing a
+# later run does; a note still being written or enriched (`not_final`, `not_enriched`) and a note whose version changed under the run
+# (`version_changed`) are taken by the next run.
+NOT_WAITING = frozenset({"no_note", source_mod.NOT_WATCHED, "attempts_exhausted"})
 
 
 def _to_take(plan, store, again, taken=frozenset(), params=None) -> int:
@@ -508,6 +512,7 @@ def _to_take(plan, store, again, taken=frozenset(), params=None) -> int:
       run's settings, read once here. A run asked to extract again leaves nothing out;
     - a note a scheduled run would skip as `attempts_exhausted` (a manual run takes it, so it counts it);
     - a note with `no_note`: it waits for the conversion, not for the graph;
+    - a note of a file that is not in a watched folder (`not_watched`): no run takes it until the file is back;
     - a recording no consent rule lets through: every run skips it as `transcripts_not_allowed` (`run_mod.transcript_is_blocked`, built on
       the functions `process_note` uses).
 
@@ -560,7 +565,11 @@ def _read_item(client, params, item, *, revisit=False):
     stop = lambda: _check_stop(params)
     previous = item.fetched
     try:
-        fresh = source_mod.fetch_note(client, item.content_id, planning=True, stop=stop)
+        try:
+            fresh = source_mod.fetch_note(client, item.content_id, planning=True, stop=stop)
+        except (LakeNoteUnavailable, LakeRefused):      # an answer about this one note: it proves neither absence nor a new version
+            item.skip = "identity_unavailable"
+            return item
         if fresh.reason == "version_changed" or (revisit and (not fresh.found or fresh.epoch != previous.epoch)):
             item.fetched = previous or fresh
             item.skip = "version_changed"
@@ -568,6 +577,8 @@ def _read_item(client, params, item, *, revisit=False):
         item.fetched = fresh
         if not fresh.found:
             item.skip = "no_note"
+        elif item.gone:
+            item.skip = source_mod.NOT_WATCHED
         elif not fresh.final:
             item.skip = "not_final"
             if not revisit:
@@ -593,7 +604,7 @@ def _read_item(client, params, item, *, revisit=False):
         _trace_item(item, "NOTE_IDENTITY", "revisit" if revisit else "plan", "identity_unavailable")
         raise
     finally:
-        if item.skip == "version_changed":
+        if item.skip in ("version_changed", "identity_unavailable"):
             _trace_item(item, "NOTE_IDENTITY", "revisit" if revisit else "plan", item.skip)
 
 
@@ -628,20 +639,26 @@ def _ready_plan(client, plan, params):
 
 
 def _one(run, params, item, today, enter_batches, again):
-    def current(stage, note_run=None):
+    def standing(stage, note_run=None):
         try:
-            valid = source_mod.current(run.client, item.fetched, item.file_id, lambda: _check_stop(params))
+            reason = source_mod.standing(run.client, item.fetched, item.file_id, lambda: _check_stop(params))
         except LakeError:
             _trace_item(item, "NOTE_IDENTITY", stage, "identity_unavailable", note_run)
             raise
-        _trace_item(item, "NOTE_IDENTITY", stage, "current" if valid else "version_changed", note_run)
-        return valid
+        _trace_item(item, "NOTE_IDENTITY", stage, reason or "current", note_run)
+        return reason
+
+    def current(stage, note_run):
+        return standing(stage, note_run) is None
 
     if not item.skip and item.fetched is not None and run_mod.scheduled_exhausted(params, item.content_id, item.fetched.note_content_id):
         item.skip = "attempts_exhausted"       # SPEC-324, Amendment 1, C2
     checked = run.args.all and not again and not run.args.content_id
-    if checked and not item.skip and not current("extract"):
-        item.skip = "version_changed"
+    if checked and not item.skip:
+        try:
+            item.skip = standing("extract")
+        except LakeNoteUnavailable:
+            item.skip = "identity_unavailable"
     if item.skip:
         f = item.fetched
         return run_mod.record_skip(params, content_id=item.content_id, reason=item.skip, file=item.file_id,
@@ -649,7 +666,8 @@ def _one(run, params, item, today, enter_batches, again):
     f = item.fetched
     outcome = run_mod.process_note(params, content_id=item.content_id, note=f.data, epoch=f.epoch if f.epoch is not None else 0, file=item.file_id,
                                    file_name=item.file_name, modified_at=item.modified, again=again, expected_note_content_id=f.note_content_id,
-                                   pages=f.pages, state=f.state, final=f.final, current=current if checked else None)
+                                   pages=f.pages, state=f.state, final=f.final, current=current if checked else None,
+                                   get_object=run.client.get_object)
     if outcome.result != "handoff":
         return outcome
     try:

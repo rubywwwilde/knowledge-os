@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .normalize import apart
 from .registry_view import RESERVED_OBJECT_TYPES
 
 MAX_ELIGIBLE_CHARS = 48_000
@@ -63,6 +65,11 @@ class EligibleText:
     text: str
     segments: list
     sha256: str
+    for_names: str | None = None      # the runs with what parts them in the note: a name is looked for here. `text` and its digest have nothing between them
+
+    def __post_init__(self):
+        if self.for_names is None:
+            self.for_names = self.text
 
     @property
     def chars(self) -> int:
@@ -136,15 +143,26 @@ def _eligible(source: bytes, read: dict) -> EligibleText:
     if runs is None:
         start = read.get("eligible_start", len(source))
         runs = [(start, len(source))] if start < len(source) else []
-    segments, chunks, offset = [], [], 0
+    segments, chunks, parted, offset, end = [], [], [], 0, None
     for lo, hi in runs:
         chunk = source[lo:hi]
+        if end is not None:
+            parted.append(_between(source[end:lo].decode("utf-8", "replace")))
+        end = hi
         text = chunk.decode("utf-8")
         segments.append(Segment(offset, lo, text))
         chunks.append(chunk)
+        parted.append(text)
         offset += len(text)
     joined = b"".join(chunks)          # the runs' bytes, in order, with nothing between them
-    return EligibleText(joined.decode("utf-8"), segments, hashlib.sha256(joined).hexdigest())
+    return EligibleText(joined.decode("utf-8"), segments, hashlib.sha256(joined).hexdigest(), "".join(parted))
+
+
+def _between(gap: str) -> str:
+    """What parts two eligible runs, for the reading of names: the gap's signs and spaces without its words, which are not eligible (a table of a
+    web page has ` | ` there). A gap of marks alone parts nothing: they may stand inside a word."""
+    gap = apart(gap)
+    return re.sub(r"\w+", " ", gap) if re.search(r"[^\W_]|[\s|]", gap) else ""
 
 
 def _passage(entry: dict, field_name: str, read: dict) -> Passage | None:

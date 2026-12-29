@@ -7,9 +7,11 @@
 //   the pipeline's 1 MiB bound, to say whether the file has changed since that start. It writes nothing.
 // - Only the owner's devices reach it (`LocalOnly.layer`), as with `/processing`.
 // - Every answer says `Cache-Control: no-store` and carries `X-Operation-Id`.
-// - No answer holds a key or any part of it, a key's variable name or file path, a provider's base URL, a weights path, a request
-//   field other than `provider.order`, the check's `errors` or any text of a note: `ModelConfigCheck.decodePage` keeps only the
-//   fields listed in the specification, each checked against its form.
+// - No answer holds a key or any part of it, a provider's base URL, a weights path, a request field other than `provider.order`, the
+//   check's `errors` or any text of a note: `ModelConfigCheck.decodePage` keeps only the fields listed in the specification, each
+//   checked against its form.
+// - Where a key is expected (its file and name, its Keychain entry or its variable) is said only while the worker waits for it, and only
+//   to this route: the owner has to know where to put it. An agent's answer names no place.
 import { healthReader } from "./WorkspaceHealth.ts"
 import { Effect, Layer, Option } from "effect"
 import { HttpRouter, HttpServerResponse } from "effect/http"
@@ -19,9 +21,10 @@ import { lstat, open, realpath } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import * as DataDir from "./DataDir.ts"
 import * as LocalOnly from "./LocalOnly.ts"
-import type { ConfigRefusal, CheckedJob, CheckedRule, ModelsCheck } from "./ModelConfigCheck.ts"
+import type { ConfigRefusal, CheckedJob, CheckedKey, CheckedRule, ModelsCheck } from "./ModelConfigCheck.ts"
 import { ModelsPageCheck, type ModelsPageState } from "./Pipeline.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
+import { keyNow, waitingKeysNow, type WaitingKey } from "./PipelineKeys.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 
 /** The most of the models file read to hash it: the pipeline's own bound. */
@@ -40,7 +43,9 @@ export const stageTable: ReadonlyArray<{ readonly stage: StageCode; readonly job
   { stage: "answer", jobs: ["answer"], always: false }
 ]
 
-export interface ModelsJob extends CheckedJob {
+export interface ModelsJob extends Omit<CheckedJob, "key"> {
+  /** `waiting`: the worker's word, not the check's (`keyNow`). */
+  readonly key: { readonly source: CheckedKey["source"]; readonly state: CheckedKey["state"] | "waiting" } | null
   readonly inUse: boolean
 }
 
@@ -63,6 +68,8 @@ export interface ModelsAnswer {
   readonly localOnly?: boolean
   readonly stages: ReadonlyArray<{ readonly stage: StageCode; readonly jobs: ReadonlyArray<ModelsJob> }>
   readonly rules: ReadonlyArray<CheckedRule>
+  /** The keys the worker waits for now, on the page alone; absent when it waits for none. */
+  readonly waitingKeys?: ReadonlyArray<WaitingKey>
 }
 
 /** Whether the running code uses the job now, by the pipeline's own routes (SPEC-092, "Which jobs a stage uses now"). */
@@ -153,6 +160,14 @@ export function answerOf(
   }
 }
 
+/** The answer with each job's key as the worker sees it now and, for the owner's page, the places of those it waits for. */
+export const withKeys = (answer: ModelsAnswer, waiting: ReadonlyArray<WaitingKey> | undefined, places: boolean): ModelsAnswer => ({
+  ...answer,
+  stages: answer.stages.map((stage) => ({ ...stage, jobs: stage.jobs.map((job) =>
+    job.key === null ? job : { ...job, key: { ...job.key, state: keyNow(job.job, job.key.state, waiting) } }) })),
+  ...(places && waiting !== undefined && waiting.length > 0 ? { waitingKeys: waiting } : {})
+})
+
 export const makeModelsReader = Effect.gen(function*() {
   const check = Option.getOrUndefined(yield* Effect.serviceOption(ModelsPageCheck))
   const health = yield* healthReader
@@ -165,7 +180,9 @@ export const makeModelsReader = Effect.gen(function*() {
   return Effect.fnUntraced(function*(channel: "http" | "mcp") {
     const operationId = randomUUID()
     const state: ModelsPageState = check ? yield* check.latest : { kind: "not_checked" }
-    const answer = yield* Effect.promise(() => answerOf(operationId, state, () => digestOf(configPath, worker !== undefined)))
+    const checked = yield* Effect.promise(() => answerOf(operationId, state, () => digestOf(configPath, worker !== undefined)))
+    const waiting = state.kind === "read" ? yield* waitingKeysNow(check?.waitingKeys, operationId) : undefined
+    const answer = withKeys(checked, waiting, channel === "http")
     return { ...answer, health: yield* health(channel, check, state, answer) }
   })
 })

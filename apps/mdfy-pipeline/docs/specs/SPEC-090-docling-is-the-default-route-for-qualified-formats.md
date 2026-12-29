@@ -359,6 +359,21 @@ provenance and description. The host's restart only submits versions the service
 version of a file, or `POST /v1/notes/{sha256}/again`, converts on the current route. This spec
 defines no bulk conversion.
 
+A finished conversion keeps the number of its reading method (`convert_method`, `methods.READING`, one
+per kind). A person raises it when old results should be made again; NULL is older, unknown. A whole
+start that ends without a note, or without a description where the earlier note had one, gives the
+earlier note back with everything beside it, under a describe-only epoch marked `given_back`, if the
+source still has the same bytes; `reread_failed` keeps the reason and `reread_step` the step.
+
+### A hyphen at the end of a line
+
+Docling joins the lines of a paragraph and drops the hyphen at the end of a line, as in a divided word.
+Where a digit stands right before that hyphen or begins the next line, or Roman numerals stand on both
+sides of it, or a space stands before it, no word is divided and the sign stays: `12-` / `14` is `12-14`,
+`A-` / `14` is `A-14`. Notes made before keep the joined number until their file is read again.
+
+Limits: cells of tables, and a number broken between two blocks, columns or pages, are not covered.
+
 ## Acceptance criteria
 
 The live pass runs on one Knowledge OS stand with the integrated pipeline, started from the

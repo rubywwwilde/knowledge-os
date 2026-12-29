@@ -1,6 +1,6 @@
 // Files: a file in the folder the server watches shows in the app, and its page shows the file
 // itself where the browser can, and downloads its bytes (docs/model.md, "File").
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "./fixtures.ts"
@@ -27,6 +27,8 @@ const aLabel = new RegExp(`^(${
     "Ready",
     "Not enriched",
     "Partly read",
+    "Reread failed",
+    "New description failed",
     "Key refused",
     "Not read",
     "Not supported",
@@ -93,11 +95,11 @@ test("#file's table shows each file's folder, path, size, media type and modific
   await open("/")
   await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   await expect(fileRow("big.txt")).toBeVisible(afterAPass)
-  await expect(page.getByRole("columnheader")).toHaveText(["Name", "Processing", "Folder", "Path", "Size", "Media type", "Modified", ""])
+  await expect(page.getByRole("columnheader")).toHaveText(["Name", "Processing", "Folder", "Path", "Same content", "Size", "Media type", "Modified", ""])
   // The name cell holds the name's field, whose value isn't its text; the Processing cell holds
   // whatever state the pipeline has reached, which no test here waits for; the last cell ends the row.
-  await expect(fileRow("plan.md").getByRole("cell")).toHaveText(["", aLabel, "folder", "notes/plan.md", "7 bytes", "text/markdown", /\d/, ""])
-  await expect(fileRow("big.txt").getByRole("cell")).toHaveText(["", aLabel, "folder", "big.txt", "2 kB", "text/plain", /\d/, ""])
+  await expect(fileRow("plan.md").getByRole("cell")).toHaveText(["", aLabel, "folder", "notes/plan.md", "", "7 bytes", "text/markdown", /\d/, ""])
+  await expect(fileRow("big.txt").getByRole("cell")).toHaveText(["", aLabel, "folder", "big.txt", "", "2 kB", "text/plain", /\d/, ""])
   await expect(fileRow("big.txt").getByRole("link", { name: "Open folder", exact: true })).toBeVisible()
 
   // As text, "2 kB" would come before "7 bytes".
@@ -141,6 +143,102 @@ test("a file's page shows a picture, shows an HTML file as its source without ru
   await expect(body).toContainText("This kind of file isn't shown here.")
 })
 
+test("files with the same content name each other on their pages and in the table, and follow a change, a move and the trash", async ({ lake, open, page, ports }) => {
+  test.setTimeout(400_000)
+  // A change in a folder shows after a pass, or a minute later when the system's notice of it was lost.
+  const afterAChange = { timeout: 90_000 }
+  const pdf = Buffer.from("%PDF-1.4\n% an invented contract\n")
+  const watched = await fetch(`http://127.0.0.1:${ports.server}/folders`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: lake.archive })
+  })
+  expect(watched.ok).toBe(true)
+
+  await open("/")
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "Upload file" }).click()
+  ])
+  await chooser.setFiles({ name: "contract.pdf", mimeType: "application/pdf", buffer: pdf })
+  await expect(page.getByRole("link", { name: "Open contract.pdf", exact: true })).toBeVisible()
+  await writeFile(join(lake.archive, "archived.pdf"), pdf)
+  await writeFile(join(lake.folder, "noted.pdf"), pdf)
+  // As many files with another content, whose names fall between the first ones.
+  const second = ["b second.md", "d second.md", "z second.md"]
+  for (const name of second) await writeFile(join(lake.folder, name), "# The second content")
+  await writeFile(join(lake.folder, "alone.md"), "# Alone")
+  await writeFile(join(lake.folder, "empty 1.md"), "")
+  await writeFile(join(lake.folder, "empty 2.md"), "")
+
+  // The table counts the other files that are here; an empty file has none.
+  const cell = (name: string) =>
+    page.getByRole("row").filter({ has: page.getByRole("link", { name: `Open ${name}`, exact: true }) }).getByRole("cell").nth(4)
+  for (const name of ["contract.pdf", "archived.pdf", "noted.pdf", ...second]) await expect(cell(name)).toHaveText("2 other files", afterAChange)
+  for (const name of ["alone.md", "empty 1.md", "empty 2.md"]) await expect(cell(name)).toHaveText("", afterAChange)
+  // Sorted, the files of each content stand together at the top, whichever way.
+  for (const way of ["Sort ascending", "Sort descending"]) {
+    await page.getByRole("button", { name: "Same content, column menu" }).click()
+    await page.getByRole("menuitem", { name: way }).click()
+    const names = page.getByRole("row").getByRole("link", { name: /^Open (?!folder$|Archive$)/ })
+    await expect.poll(async () =>
+      (await names.evaluateAll((links) => links.map((link) => link.getAttribute("aria-label") ?? ""))).slice(0, 6)
+        .map((name) => name.endsWith("second.md") ? "2" : name.endsWith(".pdf") ? "1" : "-").join("")
+    ).toMatch(/^(111222|222111)$/)
+  }
+
+  // Each page names the other two, with a link and the folder; the upload has none.
+  const others = fileRows(page).getByRole("listitem")
+  await openObject(page, "contract.pdf")
+  await expect(others).toHaveCount(2)
+  await expect(others.filter({ hasText: "archived.pdf" })).toHaveText("archived.pdf · Archive · archived.pdf")
+  await expect(others.filter({ hasText: "noted.pdf" })).toHaveText("noted.pdf · folder · noted.pdf")
+  await others.getByRole("link", { name: "archived.pdf" }).click()
+  await expect(others.filter({ hasText: "contract.pdf" })).toHaveText("contract.pdf")
+  await expect(others).toHaveCount(2)
+
+  // Changed in its folder: the page says nothing of the others any more, and with the bytes back it does again.
+  await writeFile(join(lake.archive, "archived.pdf"), "other bytes")
+  await expect(others).toHaveCount(0, afterAChange)
+  await writeFile(join(lake.archive, "archived.pdf"), pdf)
+  await expect(others).toHaveCount(2, afterAChange)
+
+  // Moved to the other folder: one file here and one gone, which the page names and the table doesn't count.
+  await others.getByRole("link", { name: "contract.pdf" }).click()
+  await rename(join(lake.archive, "archived.pdf"), join(lake.folder, "moved.pdf"))
+  await expect(others).toHaveCount(3, afterAChange)
+  await expect(others.filter({ hasText: "archived.pdf" })).toHaveText("archived.pdf · Archive · archived.pdf · Gone from its folder", afterAChange)
+  await expect(others.last()).toContainText("archived.pdf")
+
+  // In the trash, a file has no page to open.
+  const { objects } = await lake.mcp.call("list_objects", { typeId: "system:file" })
+  const noted = (objects as Array<{ id: string; name: string }>).find((object) => object.name === "noted.pdf")!
+  await lake.mcp.call("trash", { id: noted.id })
+  await expect(others.last()).toHaveText("noted.pdf · folder · noted.pdf · In the trash")
+  await expect(others.last().getByRole("link")).toHaveCount(0)
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
+  await expect(cell("contract.pdf")).toHaveText("1 other file")
+  await expect(cell("moved.pdf")).toHaveText("1 other file")
+  await expect(cell("archived.pdf")).toHaveText("2 other files")
+  await lake.mcp.call("restore", { id: noted.id })
+  await expect(cell("contract.pdf")).toHaveText("2 other files")
+})
+
+test("a page names five of a file's 300 copies and counts the rest", async ({ lake, open, page }) => {
+  test.setTimeout(240_000)
+  await mkdir(join(lake.folder, "copies"))
+  await Promise.all(Array.from({ length: 300 }, (_, i) => writeFile(join(lake.folder, "copies", `copy ${String(i).padStart(3, "0")}.md`), "# The same")))
+  await open("/")
+  await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
+  const first = page.getByRole("row").nth(1)
+  await expect(first.getByRole("cell").nth(4)).toHaveText("299 other files", { timeout: 120_000 })
+  await first.getByRole("link", { name: /^Open copy/ }).click()
+  const others = fileRows(page).getByRole("listitem")
+  await expect(others).toHaveCount(6)
+  await expect(others.last()).toHaveText("and 294 more")
+})
+
 test("a long file name shows whole in #file's table while the page has room for it", async ({ lake, open, page }) => {
   // Wider than the name column's own width, narrower than the page. All of `#file`'s columns are
   // wider than this window together, so the test hides all but Size: the page then has room, and
@@ -152,7 +250,7 @@ test("a long file name shows whole in #file's table while the page has room for 
   await sidebar(page).getByRole("link", { name: "File", exact: true }).click()
   const tile = page.getByRole("link", { name: `Open ${name}`, exact: true })
   await expect(tile).toBeVisible(afterAPass)
-  for (const column of ["Folder", "Path", "Media type", "Modified", "Processing"]) {
+  for (const column of ["Folder", "Path", "Same content", "Media type", "Modified", "Processing"]) {
     await page.getByRole("button", { name: `${column}, column menu` }).click()
     await page.getByRole("menuitem", { name: "Hide" }).click()
   }

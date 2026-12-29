@@ -102,17 +102,17 @@ def test_schema_9_becomes_10_with_items_already_stored_and_an_empty_table(tmp_pa
         assert store.names(before[0]["item_id"]) == (A,)
     with closing(sqlite3.connect(instance / "door.sqlite3")) as db:
         db.row_factory = sqlite3.Row
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 10 == SCHEMA_VERSION
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 11 == SCHEMA_VERSION
         assert [{k: v for k, v in r.items() if k not in ("receipt", "stage_at")} for r in map(dict, db.execute(
             "SELECT * FROM items ORDER BY receipt"))] == [{k: v for k, v in r.items() if k not in ("receipt", "stage_at")}
                                                           for r in before]
         assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == events + 1     # the one submission just made
     started, = [m for m in caplog.messages if "[MIGRATION_STARTED]" in m and "operation=migration-test" in m]
     finished, = [m for m in caplog.messages if "[MIGRATION_FINISHED]" in m and "operation=migration-test" in m]
-    assert "from_version=9" in started and "to_version=10" in finished and "items=2" in finished
+    assert "from_version=9" in started and "to_version=11" in finished and "items=2" in finished
 
 
-def test_migrate_brings_a_schema_9_instance_to_10_and_serve_refuses_a_newer_store(tmp_path, harness, caplog):
+def test_migrate_brings_a_schema_9_instance_to_11_and_serve_refuses_a_newer_store(tmp_path, harness, caplog):
     from memory_os import cli
 
     instance, _, _, _ = seed_text(tmp_path, harness)
@@ -121,9 +121,9 @@ def test_migrate_brings_a_schema_9_instance_to_10_and_serve_refuses_a_newer_stor
         db.execute("PRAGMA user_version = 9")
     assert cli.main(["migrate", "--instance", str(instance)]) == 0
     with closing(sqlite3.connect(instance / "door.sqlite3")) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 11
         assert db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'item_names'").fetchone()[0] == 1
-        db.execute("PRAGMA user_version = 11")
+        db.execute("PRAGMA user_version = 12")
     with pytest.raises(ValueError, match="unsupported schema version"):
         DoorStore(instance)
 

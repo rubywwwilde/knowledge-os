@@ -18,7 +18,7 @@ shutil.rmtree(work, ignore_errors=True)
 work.mkdir()
 # The store's folder is made with «й» in two characters, as Finder does, and named everywhere with one, as a person types it.
 state, src, clone, backups = work / "state", work / "Мой store", work / "clone", work / "backups"
-for folder in (state, unicodedata.normalize("NFD", str(src)), backups):
+for folder in (state, unicodedata.normalize("NFD", str(src)), backups, work / "home"):
     Path(folder).mkdir()
 stubs = work / "bin"
 stubs.mkdir()
@@ -26,6 +26,9 @@ stubs.mkdir()
 (stubs / "osascript").chmod(0o755)
 PATH = f"{stubs}:{PATH}"
 URL = f"http://127.0.0.1:{PORT}"
+# The launcher and the updater leave files for the person in the home folder: here a folder of the run. uv keeps the places it has in the real one.
+HOME = {"HOME": str(work / "home"), "UV_CACHE_DIR": os.environ.get("UV_CACHE_DIR") or os.path.expanduser("~/.cache/uv"),
+        "UV_PYTHON_INSTALL_DIR": os.environ.get("UV_PYTHON_INSTALL_DIR") or os.path.expanduser("~/.local/share/uv/python")}
 WHO = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e.invalid", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e.invalid")
 
 
@@ -75,7 +78,7 @@ import build_package, store_copy, updater  # noqa: E402
 from updater import Config, MacPlatform  # noqa: E402
 kept = state / "updates" / "kept"
 kept.mkdir(parents=True)
-for name in ("updater.py", "launcher.py", "ops.py", "store_copy.py", "Update.command", "Status.command", "store"):
+for name in ("updater.py", "launcher.py", "ops.py", "store_copy.py", "care.py", "Update.command", "Status.command", "store"):
     shutil.copy(WT / "apps" / "updater" / name, kept / name)
 updater.__file__ = str(kept / "updater.py")
 launcher_before = (kept / "launcher.py").read_bytes() + b"# the launcher of an earlier setup\n"
@@ -87,7 +90,7 @@ for folder in (*roots.values(), src / "input", src / "tmp"):
     folder.mkdir(parents=True, mode=0o700)
 env = {"PORT": PORT, "DATA_DIR": str(roots["data"]), "BLOB_DIR": str(roots["blob"]), "GRAPH_DATA_DIR": str(roots["graph"]), "TMPDIR": str(src / "tmp"),
        "PIPELINE_DISABLED": "false", "SEARCH_DISABLED": "true", "KWIZ_UPDATER_LOG": str(work / "launcher.log"),
-       "WEB_DIR": str(dist), "PATH": PATH, "KWIZ_STORE_LOOK_S": "0.5"}
+       "WEB_DIR": str(dist), "PATH": PATH, "KWIZ_STORE_LOOK_S": "0.5", **HOME}
 plist = work / "agent.plist"
 plist.write_bytes(plistlib.dumps({
     "Label": f"com.example.kwiz-ordinary-{case.replace('_', '-')}", "WorkingDirectory": str(clone),
@@ -209,7 +212,7 @@ try:
     build_package.build(clone, target, base, package, schemas_before=before["schemas"], schemas_after=before["schemas"])
     git("branch", "-q", "-D", "next")
     (state / "updates" / "ordinary1").mkdir(parents=True, exist_ok=True)
-    for name in ("updater.py", "launcher.py", "ops.py", "store_copy.py"):       # the kept copy a recovery runs from
+    for name in ("updater.py", "launcher.py", "ops.py", "store_copy.py", "care.py"):       # the kept copy a recovery runs from
         shutil.copy(kept / name, state / "updates" / "ordinary1" / name)
     launch()
     ready()
@@ -237,7 +240,7 @@ try:
                       old_folders_kept=Path(earlier_roots["data"]).is_dir(), marker=marker.exists(), launcher_old=(state / "launcher.py").read_bytes() == launcher_before,
                       commands_old=commands() == commands_before)
         back = subprocess.run([sys.executable, str(kept / "updater.py"), "store", "back", "--clone", str(clone), "--state", str(state), "--plist", str(plist)],
-                              capture_output=True, text=True, env=dict(os.environ, KWIZ_UPDATER_LOG=str(work / "cli.log")))
+                              capture_output=True, text=True, env=dict(os.environ, **HOME, KWIZ_UPDATER_LOG=str(work / "cli.log")))
         result["back_refused"] = "no_former_store_after_failed_update" in back.stdout
     else:
         stop()

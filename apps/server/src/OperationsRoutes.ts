@@ -1,5 +1,6 @@
 // The web app's door to operations (SPEC-324, B1): `GET /operations/status`, `GET /operations/diagnostics` (one JSON download),
-// `POST /operations/retry` with `{stage, reason}` ("Retry now") and `POST /operations/resume` with `{service}` ("Resume service").
+// `POST /operations/retry` with `{stage, reason}` ("Retry now", and "Renew these files" for what an older method made), `POST /operations/resume`
+// with `{service}` ("Resume service") and `POST /operations/renewal/stop` with `{}` ("Stop after this file").
 // Under `LocalOnly.layer` like every other route. A POST needs `application/json` and a body of at most 1 KiB with exactly its
 // fields; the person pressing the button is the confirmation. The answers hold codes, counts, times and identifiers only.
 import { Effect, Layer, Schema, Stream } from "effect"
@@ -14,6 +15,7 @@ const Retry = Schema.Struct({
   reason: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/u))
 })
 const Resume = Schema.Struct({ service: Schema.Literals(["pipeline", "search", "graph"]) })
+const Nothing = Schema.Record(Schema.String, Schema.Never)
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))
 
 export const OperationsRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
@@ -71,6 +73,16 @@ export const OperationsRoutes = HttpRouter.use(Effect.fnUntraced(function*(route
       if (input._tag === "None") return reply(operationId, { reason: "invalid_input", operationId }, 400)
       const done = yield* operations.resume(input.value.service, operationId, "http", "pressed")
       return reply(operationId, done, 202)
+    }).pipe(Effect.catchTag("OperationsRefused", refusal(operationId)))
+  }))
+  yield* router.add("POST", "/operations/renewal/stop", Effect.suspend(() => {
+    const operationId = randomUUID()
+    return Effect.gen(function*() {
+      const read = yield* body
+      if (read.status !== 200) return reply(operationId, { reason: "invalid_input", operationId }, read.status)
+      const input = yield* Schema.decodeUnknownEffect(Nothing)(read.json).pipe(Effect.option)
+      if (input._tag === "None") return reply(operationId, { reason: "invalid_input", operationId }, 400)
+      return reply(operationId, yield* operations.stopRenewal(operationId), 202)
     }).pipe(Effect.catchTag("OperationsRefused", refusal(operationId)))
   }))
 })).pipe(Layer.provide(LocalOnly.layer))

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from harness_support import SESSION, fake_generate, good_worker_rows, make_plan
-from memory_os import door, harness_enrich, harness_passes, harness_worker
+from memory_os import door, door_steps, harness_enrich, harness_passes, harness_worker
 from test_harness_amendment12 import observe
 from test_harness_spec095 import BASE, KEYS, good
 
@@ -107,12 +107,14 @@ def capture(monkeypatch, rows, broker_rows=()):
             note = harness_passes.run(make_plan(BASE), raw, raw, KEYS, trace, time.monotonic() + 400,
                                       None, lambda: None, harness_enrich.Keeper(None, trace), 0, False)
             verdict.append(note)
+            return door_steps.StepResult("done")
         finally:
             stopping.set()
 
     service = SimpleNamespace(stopping=stopping, hooks=door.DoorHooks(), changed=threading.Condition(),
                               _barrier=lambda *a: None, _inject=lambda *a: None, _execute=execute,
-                              _reading=SimpleNamespace(gate=lambda step: contextlib.nullcontext()))
+                              _reading=SimpleNamespace(gate=lambda step: contextlib.nullcontext()),
+                              store=SimpleNamespace(described_before=lambda item: None, renewal=lambda item: False))
     item = dict(item_id="c" * 32, sha256="d" * 64, epoch=1, kind="text")
     door.logger.addHandler(handler)
     try:

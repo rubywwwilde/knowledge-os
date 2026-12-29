@@ -4,6 +4,16 @@ import type { ClaimEvidence } from "./ClaimEvidence.ts"
 
 const words = (s: string) => s.replaceAll("_", " ")
 
+// The other writings of a fact's date, as the note writes them. Only the mark `date_conflict` says that they disagree (SPEC-326 A1).
+const alternativesWords = (fact: Written["answer"]["graph"]["facts"][number]) => {
+  const written = (fact.alternatives ?? []).flatMap((a) => {
+    const { asWritten, value } = typeof a === "object" && a ? a as { asWritten?: unknown; value?: unknown } : { asWritten: a, value: a }
+    const text = asWritten ?? value
+    return text === undefined || text === null || typeof text === "object" ? [] : [String(text)]
+  })
+  return written.length ? `${fact.marks?.includes("date_conflict") ? "Date conflict" : "Also written"} · ${written.join(" / ")}` : ""
+}
+
 function Span(props: { data: typeof ClaimEvidence.Type }) {
   const e = () => props.data
   return (
@@ -12,7 +22,7 @@ function Span(props: { data: typeof ClaimEvidence.Type }) {
       <p class="kos-hint">
         {[e().kind, e().basis, e().modality && `Modality · ${words(e().modality!)}`, e().negated && "negated",
           ...(e().marks ?? []).map((m) => `Mark · ${words(m)}`),
-          !e().dates?.length && e().asWritten && `As written · ${e().asWritten}`,
+          (!e().dates?.length || e().marks?.includes("date_unresolved")) && e().asWritten && `As written · ${e().asWritten}`,
           e().yearQualifier && `Year not written · ${e().yearQualifier!.written} (${words(e().yearQualifier!.basis)})`,
           e().candidates?.length && `May be the same as · ${e().candidates!.join(" / ")}`, e().speaker && `Speaker · ${e().speaker}`,
           e().actor && `Actor · ${e().actor}`, `Note version ${e().epoch}`, e().unit,
@@ -41,9 +51,7 @@ export function AnswerEvidence(props: { graph: Written["answer"]["graph"] }) {
               <li>
                 <strong>[{fact.passage}] {fact.evidenceStatus ? proofWords(fact.evidenceStatus) : fact.current ? "Current" : "Superseded"} · {words(fact.relation ?? "claim")}</strong>{" "}
                 <Show when={fact.evidence}>{(data) => <Span data={data()} />}</Show>
-                <Show when={fact.alternatives?.length}>
-                  <p class="kos-hint">Date conflict · {fact.alternatives!.map((a) => String(typeof a === "object" && a ? (a as { written?: string }).written ?? JSON.stringify(a) : a)).join(" / ")}</p>
-                </Show>
+                <Show when={alternativesWords(fact)}>{(text) => <p class="kos-hint">{text()}</p>}</Show>
                 <For each={(props.graph.review ?? []).filter((r) => r.reason === "date_conflict" && r.passage === fact.passage)}>{(r) => (
                   <p class="kos-hint">Date conflict · {r.alternatives.join(" / ")}</p>
                 )}</For>

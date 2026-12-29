@@ -13,6 +13,7 @@
 // the second, so what a restart or a crash dropped from memory is found again.
 import { contentHash } from "@knowledge-os/lake/File"
 import { buckets, type WorkerHealth } from "./PipelineHealth.ts"
+import type { WaitingKey } from "./PipelineKeys.ts"
 import { randomUUID } from "node:crypto"
 import { channel } from "node:diagnostics_channel"
 import type { NamesOfContent } from "./FileNames.ts"
@@ -20,7 +21,7 @@ import { errorClassOf, makePipelineClient, type ClientResult, type PipelineClien
 import type { FormatHint } from "./FolderWatch.ts"
 import { type pipelineTrace, traceFor, type TraceFields } from "./PipelineProcess.ts"
 import { runningWorkspaceId } from "./Workspace.ts"
-import type { Feed, ItemsReply, LogReply, LookupReply, PublisherStatus, QueueReply, SearchFeed, Snapshot } from "./PipelineResult.ts"
+import type { Feed, ItemsReply, LogReply, LookupReply, OlderReply, PublisherStatus, QueueReply, SearchFeed, Snapshot } from "./PipelineResult.ts"
 
 /** How many versions the intake keeps. Past it a version is not kept and a reconciliation follows the next drain. */
 export const intakeLimit = 100_000
@@ -75,6 +76,7 @@ type Request =
   | {
     readonly kind: "again"
     readonly step?: "full" | "describe"
+    readonly renewal?: boolean
     /** Told when the service acknowledged the restart, or refused it (`reprocess` waits for exactly that). */
     readonly acknowledge?: (answer: Acknowledgement) => void
   }
@@ -88,6 +90,8 @@ export interface PipelineClientLike {
   readonly recover: (path: string, ctx: PipelineClientContext, baseline?: number, textCandidate?: boolean,
     mediaCandidate?: boolean, format?: FormatHint) => Promise<Prepared>
   readonly health?: (ctx: PipelineClientContext) => Promise<WorkerHealth>
+  readonly waitingKeys?: (ctx: PipelineClientContext) => Promise<ReadonlyArray<WaitingKey>>
+  readonly olderFiles?: (ctx: PipelineClientContext, whenIdle: boolean) => Promise<OlderReply>
   readonly lookup: (ctx: PipelineClientContext, retryRefusedIntake?: boolean, includeFragmentMetadata?: boolean) => Promise<Snapshot | undefined>
   readonly observeFrom: (ctx: PipelineClientContext, snapshot: Snapshot) => Promise<Prepared>
   // The body-less reads of a status screen (SPEC-031), one request each.
@@ -272,6 +276,11 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
   // Counts the workers this queue has seen ready; a submission started under an earlier one is stale.
   let generation = 0
   let generationEnded = new AbortController()
+  // One short question to the worker about itself, not about a digest: it ends with the caller, with this worker or after 1.5 seconds.
+  const ofTheWorker = (operationId: string, signal: AbortSignal): PipelineClientContext => ({
+    digest: "0".repeat(64), operationId, signal: AbortSignal.any([signal, generationEnded.signal]),
+    deadline: Date.now() + 1500, markBaseline: () => {}
+  })
   let overflowed = false
   let lastError: { at: string; reason: string } | null = null
   function rememberFailure(reason: string) {
@@ -426,6 +435,7 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       },
       markBaseline: (baseline: number) => { job.baseline = baseline },
       ...(deps.namesOf === undefined ? {} : { names: () => deps.namesOf!(`sha256:${job.digest}`) }),
+      ...(primary.request.kind === "again" && primary.request.renewal === true ? { renewal: true } : {}),
       acknowledged: (info) => {
         const asked = primary.request
         if (asked.kind === "again") asked.acknowledge?.({ ok: true, baseline: info.baseline, epoch: info.epoch })
@@ -861,10 +871,10 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
      * An `again` for a status screen: answers when the service has acknowledged the restart (its baseline, and its
      * epoch once restarted) or refused it. The outcome is observed and reported by the queue as for any `again`.
      */
-    async reprocess(contentId: string, step: "full" | "describe"): Promise<Acknowledgement> {
+    async reprocess(contentId: string, step: "full" | "describe", renewal = false): Promise<Acknowledgement> {
       let acknowledge!: (answer: Acknowledgement) => void
       const acknowledged = new Promise<Acknowledgement>((resolve) => { acknowledge = resolve })
-      const request: Request = { kind: "again", step, acknowledge }
+      const request: Request = { kind: "again", step, renewal, acknowledge }
       const outcome = admit(contentId, request, "explicit")
       // SPEC-114: a describe-only restart this call put into the queue is an ask the view can show as waiting. It is kept by the
       // service's own facts (see `askedAgain`), not by the host's watch: a watch that ends in a retryable way (a passed limit,
@@ -941,12 +951,9 @@ export function makePipelineQueue(pathOf: (contentId: string) => string | undefi
       }
       return groups.read()
     },
-    workerHealth(operationId: string, signal: AbortSignal) {
-      return lookupClient?.health?.({
-        digest: "0".repeat(64), operationId, signal: AbortSignal.any([signal, generationEnded.signal]),
-        deadline: Date.now() + 1500, markBaseline: () => {}
-      })
-    },
+    workerHealth: (operationId: string, signal: AbortSignal) => lookupClient?.health?.(ofTheWorker(operationId, signal)),
+    waitingKeys: (operationId: string, signal: AbortSignal) => lookupClient?.waitingKeys?.(ofTheWorker(operationId, signal)),
+    olderFiles: (operationId: string, signal: AbortSignal, whenIdle: boolean) => lookupClient?.olderFiles?.(ofTheWorker(operationId, signal), whenIdle),
     holdings(): Array<{ readonly digest: string; readonly phase: "intake" | "retry_wait" | "submitting"; readonly reason?: string }> {
       // In the order they will be sent: what is in flight, then the intake in its order, then the retry waits.
       const found: Array<{ readonly digest: string; readonly phase: "intake" | "retry_wait" | "submitting"; readonly reason?: string }> = []

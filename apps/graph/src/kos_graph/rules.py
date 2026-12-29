@@ -143,10 +143,11 @@ class Single:
     contradicted: set
 
 
-def single_group(asr: list[A], today: dt.date) -> Single:
+def single_group(asr: list[A], today: dt.date, contra: set | None = None) -> Single:
+    """`contra`, the keys of the contradicted ones, when the caller knows them already: then no pairs are told."""
     value, w, ended = value_at(asr, today)
-    pairs = contradiction_pairs(asr)
-    contra = {a.key for pair in pairs for a in pair}
+    pairs = contradiction_pairs(asr) if contra is None else []
+    contra = {a.key for pair in pairs for a in pair} if contra is None else contra
     sup = {a.key for a in support(asr, today, w)}
     statuses = {}
     for a in asr:
@@ -168,6 +169,29 @@ def multi_holds(asr: list[A], today: dt.date) -> bool:
 def multi_statuses(asr: list[A], today: dt.date) -> dict:
     holds = multi_holds(asr, today)
     return {a.key: ("current" if (not known(a, today) or holds) else "superseded") for a in asr}
+
+
+def many_statuses(asr: list[A], today: dt.date) -> dict:
+    """The statuses of a whole group whose class is not single-valued: each value for itself."""
+    by_value: dict = {}
+    for a in asr:
+        by_value.setdefault(a.value, []).append(a)
+    return {key: status for group in by_value.values() for key, status in multi_statuses(group, today).items()}
+
+
+def single_shows(s: Single, value: tuple) -> bool | None:
+    """What the projection of a single-valued group makes of one value: True, it stands; False, it does not; None, the place is left as it is
+    found, because no fact has begun or the winner is contradicted."""
+    if s.winner is None:
+        return None if s.statuses else False
+    return None if s.winner.key in s.contradicted else s.value == value
+
+
+def multi_shows(asr: list[A], today: dt.date) -> bool | None:
+    """The same for the facts of one value of a class that is not single-valued."""
+    if not asr:
+        return False
+    return None if winner(asr, today) is None else multi_holds(asr, today)
 
 
 def not_current_reason(a: A, s: Single, today: dt.date) -> str:

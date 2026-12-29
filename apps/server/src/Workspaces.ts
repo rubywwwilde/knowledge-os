@@ -25,6 +25,7 @@ import { HttpMiddleware, HttpRouter, HttpServer, HttpServerRequest, HttpServerRe
 import { randomInt, randomUUID } from "node:crypto"
 import * as fs from "node:fs/promises"
 import { BlobStore, blobDir } from "./BlobStore.ts"
+import { acceptsBrowserWrite, browserReplica, fromBrowser, protectedReplica } from "./BrowserReplica.ts"
 import { ContentRoutes } from "./Content.ts"
 import * as DataDir from "./DataDir.ts"
 import { EnrichAgain } from "./EnrichAgain.ts"
@@ -47,9 +48,11 @@ import { ReadbackLive } from "./KwizReadback.ts"
 import { SearchRoutes } from "./SearchRoutes.ts"
 import * as Search from "./Search.ts"
 import * as ServerLake from "./ServerLake.ts"
+import { StorageRoutes, StorageWatch } from "./StorageWatch.ts"
 import { SyncHistory } from "./SyncHistory.ts"
 import { SyncRoutes } from "./SyncServer.ts"
 import { attempt } from "./Unreadable.ts"
+import { updatePaused, updatingMessage } from "./UpdatePause.ts"
 import { UploadRoutes, Uploads } from "./Upload.ts"
 import { WatchedFiles } from "./WatchedFiles.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
@@ -101,6 +104,9 @@ const EnrichAgainLive = EnrichAgain.layer.pipe(Layer.provide(PipelineLive), Laye
 // The graph module's inbox of proposed types, asked through its own MCP server for one session at a time (GraphInbox.ts). It reads the run's status and starts the apply through the same `GraphLive`.
 const GraphInboxLive = GraphInbox.layer.pipe(Layer.provide(GraphLive), Layer.provide(NodeServices.layer))
 
+// What keeps this workspace's stores from being written, and the way on after it (StorageWatch.ts). It asks the same pipeline to go on.
+const StorageLive = StorageWatch.layer().pipe(Layer.provide(PipelineLive), Layer.provide(NodeServices.layer))
+
 // One workspace's app: MCP, sync, the bytes of files for download (Content.ts), the server's folders for the web app
 // (FolderRoutes.ts), a file uploaded there (Upload.ts), where the pipeline stands with a file and the note it made
 // (ProcessingRoutes.ts), the read-only Models page's answer (ModelsRoutes.ts), the button that runs the graph
@@ -110,7 +116,7 @@ const GraphInboxLive = GraphInbox.layer.pipe(Layer.provide(GraphLive), Layer.pro
 // `layerHttpServices`, never from a layer that would listen again. The services stay in what the stack gives, so a
 // request of the workspace runs with them.
 export const app = Layer.mergeAll(
-  McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, EnrichAgainRoutes, ModelsRoutes, OperationsRoutes, SearchRoutes, GraphRunRoutes,
+  McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, EnrichAgainRoutes, ModelsRoutes, OperationsRoutes, StorageRoutes, SearchRoutes, GraphRunRoutes,
   GraphInboxRoutes, WebApp.layerConfig
 ).pipe(
   Layer.provideMerge(NodeHttpServer.layerHttpServices),
@@ -120,6 +126,7 @@ export const app = Layer.mergeAll(
   Layer.provideMerge(ReadbackLive),
   Layer.provideMerge(SearchLive),
   Layer.provideMerge(GraphLive),
+  Layer.provideMerge(StorageLive),
   Layer.provideMerge(Layer.mergeAll(BlobsLive, UploadsLive)),
   Layer.provideMerge(LakeLive)
 )
@@ -252,6 +259,7 @@ const RegistryFile = Schema.Struct({ version: Schema.Literal(1), workspaces: Sch
 // Why the server refuses to start with its workspaces as they are. The log line and the message name it.
 export type InvalidReason =
   | "profile_required"
+  | "installation_invalid"
   | "registry_unreadable"
   | "registry_not_json"
   | "registry_version"
@@ -382,7 +390,7 @@ export interface Workspaces {
 }
 
 // Why a creation was refused; nothing is written for one.
-type Refusal = { readonly status: 400 | 409; readonly reason: string; readonly message: string }
+type Refusal = { readonly status: 400 | 409 | 503; readonly reason: string; readonly message: string }
 
 const notFound = (segmentLength: number) => {
   pipelineTrace("Workspaces", "WORKSPACE_NOT_FOUND", { workspace: "-", segment_length: segmentLength }, 6)
@@ -505,6 +513,14 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>, checkInput?: WatchPo
       return entries
     })
     let entries: ReadonlyArray<Entry> = yield* startChecks.pipe(Effect.catch(refuse))
+    const state = yield* Config.String("KWIZ_UPDATER_STATE").pipe(Config.withDefault(""))
+    const replica = yield* attempt(async () => checkInput ? protectedReplica(checkInput.setupId) : browserReplica(root, state)).pipe(
+      Effect.mapError(() => invalid("installation_invalid", "-", "Cannot verify the installation for browser sync.")),
+      Effect.catch(refuse)
+    )
+    pipelineTrace("Workspaces", "BROWSER_REPLICA", {
+      operation_id: startupId, replica: replica?.slice(0, 12) ?? "unmanaged"
+    }, 7)
     yield* DataDir.ensured
 
     // What the stack needs from the server, kept for the workspaces created later.
@@ -514,7 +530,7 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>, checkInput?: WatchPo
     // stream), not with the server.
     const serverServices = Context.omit(Scope.Scope)(yield* Effect.context<RequestNeeds<R>>()) as Context.Context<RequestNeeds<R>>
     const build = (workspace: Workspace, operationId: string) =>
-      buildWorkspace(stack, workspace, serverScope, operationId).pipe(Effect.provideContext(needs))
+      buildWorkspace(stack, { ...workspace, replica }, serverScope, operationId).pipe(Effect.provideContext(needs))
     const all = [undefined, ...entries].map((entry) => ({ ...workspaceOf(path, root, entry, serverEnv, defaultStores), checkInput }))
     // All at once: each workspace's children start with the server, and none waits for another's.
     const started = yield* Effect.forEach(all, (workspace) =>
@@ -663,12 +679,15 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>, checkInput?: WatchPo
           const headers = checkInput?.setupId ? {
             "cache-control": "no-store", "x-kwiz-upload": "1", "x-kwiz-setup": checkInput.setupId
           } : { "cache-control": "no-store" }
-          return HttpServerResponse.jsonUnsafe({ workspaces: (yield* list).map(listed) }, { headers })
+          return HttpServerResponse.jsonUnsafe({ workspaces: (yield* list).map(listed) }, {
+            headers: { ...headers, "x-kwiz-replica": replica ?? "unmanaged" }
+          })
         }
         if (request.method !== "POST") {
           return HttpServerResponse.jsonUnsafe({ message: "Only GET and POST are taken here." }, { status: 405, headers: { allow: "GET, POST" } })
         }
         if (checkInput) return HttpServerResponse.jsonUnsafe({ message: "This profile supports one workspace." }, { status: 403 })
+        if (updatePaused()) return refused({ status: 503, reason: "update_in_progress", message: updatingMessage })
         // Made only when the body is refused: `refused` writes its log line.
         const malformed = () => refused({ status: 400, reason: "body_invalid", message: "Send JSON with a name and, if you like, an id." })
         if (!(request.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return malformed()
@@ -682,6 +701,19 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>, checkInput?: WatchPo
       // Before any lookup: a refused caller learns nothing of which workspaces exist.
       if (!LocalOnly.isAllowedRequest(request.headers, extraHost)) return LocalOnly.forbidden
       const url = request.url
+      // MCP accepts native agents only. Keep the Origin refusal even when
+      // a page sends the current replica ID. Native requests with an explicit
+      // replica still have to match, just like other HTTP writes.
+      if (/^\/(?:w\/[a-z0-9-]+\/)?mcp(?:\?|$)/.test(url) && fromBrowser(request.headers)) return LocalOnly.forbidden
+      if (request.method === "POST" && !acceptsBrowserWrite(replica, request.headers)) {
+        const operationId = randomUUID()
+        pipelineTrace("Workspaces", "BROWSER_WRITE_REFUSED", {
+          operation_id: operationId, reason: "installation_changed"
+        }, 9)
+        return HttpServerResponse.jsonUnsafe({
+          operationId, message: "The installation changed. Copy any unsaved edits and reload the page."
+        }, { status: 409 })
+      }
       if (url === "/workspaces" || url.startsWith("/workspaces?")) return yield* registryRoutes(request)
       // The registry's own place and `/w` alone are no page of the default's.
       if (url.startsWith("/workspaces/")) return HttpServerResponse.jsonUnsafe({ message: "Nothing is here." }, { status: 404 })

@@ -183,8 +183,10 @@ nor counted as left:
    item whose `match` is K-0000) from a Task item whose `match` is `new` is dropped when its own quote and its Task's quote both lie in
    turns of an assistant. A quote in the owner's turn, in another person's turn or outside turns keeps the link.
 3. **No doer**, reason `task_without_doer`. A Task item (type task or under it) whose `match` is `new` and from which no `assigned_to`
-   link is left is dropped, and with it every link that has it as `from` or `to`, every value about it and every date about those or
-   about it, each with the same reason. An `assigned_to` link counts as left when its `to` can be a doer: the owner, or an object
+   link is left is kept with its links, values and dates and marked `doer_not_named`; only its `assigned_to` links to what cannot be a
+   doer are dropped, with the dates about those links. A Task whose own quote lies in an assistant's turn is dropped with every link,
+   value and date about it, each with the same reason. A kept Task that no stored fact is about stays in the draft only, with the same
+   reason. An `assigned_to` link counts as left when its `to` can be a doer: the owner, or an object
    (an item of the answer or a known object named by a label) whose type is person or organization or under one of them, or whose
    type is not a type of the registry (a proposed type, which may be a team; a proposed subtype is judged by the root it is
    proposed under, so one under product, work or content is not a doer). Its later range verdict does not matter: a Task whose
@@ -333,14 +335,16 @@ him. The cases are the files of
 `apps/graph/scenarios/graph-quality/` and `apps/graph/scenarios/task-doers/`, with their `expected.json`; the graph-quality cases run on
 two stands (`order` and `order_stand_2` of its `expected.json`).
 
-### AC-1 · A new Task without an assigned_to link is never written, and the review is told why
+### AC-1 · A new Task without an assigned_to link is kept and marked, and the review is told why
 
 - **Verified by:** the module's tests with injected answers (checking runs, both routes), and the bundle of one Harness checking run.
-- **Passes when:** a new Task with no `assigned_to` is dropped with its links, values and dates (`dropped: task_without_doer`) and no claim
-  names it; a Task matched to a known task with no `assigned_to` is kept; a Task whose only `assigned_to` goes to an organisation is
+- **Passes when:** a new Task with no `assigned_to` is kept with its links, values and dates and marked `doer_not_named`; one from an
+  assistant's turn is dropped with its links, values and dates (`dropped: task_without_doer`) and no claim names it; a kept Task that no
+  stored fact is about stays in the draft only; a Task matched to a known task with no `assigned_to` is kept; a Task whose only `assigned_to` goes to an organisation is
   kept (staged: that link `out_of_range`, no claim); on the Harness route the next pass's `REMARKS.json` holds a `task_without_doer`
-  row for it and for each dependent, its `PREVIOUS.json` holds none of them, and the published answer carries them as dropped.
-- **Trace:** `TASKS_CHECKED task_without_doer=1 dependents_dropped=N` once per note run; `HARNESS_ITEM_REMARK reason=task_without_doer`.
+  row for the kept Task, and for a dropped one and each dependent, its `PREVIOUS.json` holds none of the dropped, and the published
+  answer carries those as dropped.
+- **Trace:** `TASKS_CHECKED doer_not_named=1`, or `task_without_doer=1 dependents_dropped=N` for a dropped Task, once per note run; `HARNESS_ITEM_REMARK reason=task_without_doer`.
 
 ### AC-2 · An assigned_to that does not name its doer is dropped, a chat's speaker grounds, and the owner's are judged by turns
 

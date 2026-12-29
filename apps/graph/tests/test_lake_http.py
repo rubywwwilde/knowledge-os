@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from kos_graph import lake
-from kos_graph.errors import LakeProtocolError, LakeRefused, LakeUnreachable
+from kos_graph.errors import LakeError, LakeProtocolError, LakeRefused, LakeUnreachable
 from kos_graph.lake import LakeClient
 
 SEEN = []
@@ -41,6 +41,13 @@ class Handler(BaseHTTPRequestHandler):
                 result = {"content": [{"type": "text", "text": "No object x"}], "isError": True}
             elif name == "rpc":
                 self.reply({"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32602, "message": "bad"}})
+                return
+            elif name == "fault":
+                result = {"content": [{"type": "text", "text": lake.SERVER_FAULT_TEXT}], "isError": True}
+            elif name == "dropped":
+                return
+            elif name == "http_500":
+                self.send_error(500)
                 return
             elif name == "slow":
                 time.sleep(1.0)
@@ -120,3 +127,18 @@ def test_unreachable_and_deadline(server, monkeypatch):
     with pytest.raises(LakeUnreachable) as e:
         c.transport.call("slow", {})
     assert e.value.reason == "deadline"
+
+
+def test_only_a_refusal_and_a_connection_never_made_prove_that_nothing_was_written(server, monkeypatch):
+    Handler.mode = "json"
+    monkeypatch.setattr(lake, "DEADLINE", 0.2)
+    c = LakeClient(server, "r")
+    c.transport.initialize()
+    proven = {}
+    for tool in ("boom", "fault", "rpc", "http_500", "dropped", "slow"):
+        with pytest.raises(LakeError) as e:
+            c.transport.call(tool, {})
+        proven[tool] = lake.changed_nothing(e.value)
+    with pytest.raises(LakeUnreachable) as e:
+        LakeClient("http://127.0.0.1:9/mcp", "r").transport.call("boom", {})
+    assert lake.changed_nothing(e.value) and [tool for tool, sure in proven.items() if sure] == ["boom"]

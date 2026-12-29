@@ -25,6 +25,7 @@ import {
 import { trace } from "@opentelemetry/api"
 import { Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope } from "effect"
 import { key, zero } from "./Hlc.ts"
+import { ChangeRefused } from "./Errors.ts"
 import { type Durability, Lake } from "./Lake.ts"
 import type { Argument, Query } from "./queries/query.ts"
 import { makeRead } from "./Read.ts"
@@ -87,6 +88,24 @@ export const historyPosition = Effect.gen(function*() {
   })
 })
 
+// The caller has fenced pushes. Also exclude local operations, including a write
+// already on this device that has not reached the shared history yet.
+export const atHistoryPosition = Effect.fnUntraced(function*<A, E, R>(
+  storeId: string, expected: number, change: Effect.Effect<A, E, R>
+) {
+  const lake = yield* Lake
+  const session = yield* Effect.serviceOption(Store)
+  const position = yield* historyPosition
+  return yield* lake.exclusive(Effect.gen(function*() {
+    if (Option.isNone(session) || session.value.storeId !== storeId ||
+      (yield* position.pipe(Effect.catchDefect(() => Effect.void))) !== expected) {
+      return yield* new ChangeRefused({ id: storeId, message: "The local Lake is not at the expected history head." })
+    }
+    // This one operation already owns the non-reentrant write permit.
+    return yield* change.pipe(Effect.provideService(Lake, { ...lake, exclusive: (effect) => effect }))
+  }))
+})
+
 export class LakeStore extends Context.Service<LakeStore, {
   readonly clientId: string
   // This session's ID: a browser tab's, kept across reloads (apps/web/src/lake/session.ts).
@@ -118,6 +137,11 @@ export class LakeStore extends Context.Service<LakeStore, {
   readonly stopped: Effect.Effect<Stopped>
   // Whether the store has stopped or begun to, without waiting: `stopped` then completes soon.
   readonly isStopped: () => boolean
+  // How many changes made in this session this device has not saved yet, as far as the session was told. Once the store
+  // stopped they never are: they are lost with the session.
+  readonly unsaved: () => number
+  // The same changes, the oldest first: a value for each that stays the same for as long as it is not saved.
+  readonly unsavedChanges: () => ReadonlySet<unknown>
   // The length of the WebAssembly heap this session's SQLite runs in, in bytes, or undefined where
   // the store doesn't expose it. The heap is capped at 2 GiB and never shrinks; the server logs it
   // with a store error (SPEC-100).
@@ -200,8 +224,7 @@ export interface Options {
   // or leaves that to the server and receives them by sync, as the web app does: a browser
   // always opens the app from its server, whose copy of the Lake creates them first
   // (apps/server/src/ServerLake.ts). Creating them in a browser that hasn't synced yet raced its
-  // first pull, and in LiveStore 0.5 a push the leader refused during that race could stay
-  // unsent until another device changed something.
+  // first pull: its own would be renumbered with every page of the pull, and sent after the server's.
   readonly builtIns?: "create" | "receive" | undefined
   // The Lake's schema with the app's client documents (Schema.ts, `makeLakeSchema`); the Lake's
   // own by default.
@@ -299,6 +322,14 @@ const opened = (adapter: Adapter, options: Options) =>
         return last.result
       }, { label: query.name, deps: [query.key, ...args] })
     }
+    const unsavedChanges = (): ReadonlySet<unknown> => {
+      const { pending } = Effect.runSync(store[StoreInternalsSymbol].syncProcessor.syncState)
+      // The events of one operation are one change, and a client document's event is none.
+      return new Set(
+        pending.filter(({ name }) => schema.eventsDefsMap.get(name)?.options.clientOnly !== true)
+          .map((event) => (event.args as { readonly operation?: string }).operation ?? event)
+      )
+    }
     const lakeStore = LakeStore.of({
       clientId: store.clientId,
       sessionId: store.sessionId,
@@ -323,8 +354,15 @@ const opened = (adapter: Adapter, options: Options) =>
         }
         if (events.length > 0) store.commit(...(events as Array<never>))
       },
-      stopped: Deferred.await(shutdown).pipe(Effect.match({ onFailure: (cause) => cause, onSuccess: (cause) => cause })),
+      // A session that fails at a pulled event, such as one this version of the app can't read, stops its store with a
+      // defect: it is a reason like the others, or the page would stop syncing without a word.
+      stopped: Deferred.await(shutdown).pipe(
+        Effect.match({ onFailure: (cause) => cause, onSuccess: (cause) => cause }),
+        Effect.catchDefect((defect) => Effect.succeed(defect as Stopped))
+      ),
       isStopped,
+      unsaved: () => unsavedChanges().size,
+      unsavedChanges,
       sqliteHeapBytes: () => {
         // LiveStore's internals: wa-sqlite's Emscripten module, through the database's file system.
         const db: unknown = (store[StoreInternalsSymbol].sqliteDbWrapper as unknown as { readonly db?: unknown }).db

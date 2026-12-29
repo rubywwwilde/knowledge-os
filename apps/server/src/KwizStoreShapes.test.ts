@@ -45,10 +45,10 @@ const owners: Record<keyof typeof published.stores, (dir: string, file: string) 
 }
 
 // By the backup's own function and names, never a second copy of them here.
-const shapes = (file: string): { named: string; found: string } =>
+const shapes = (file: string): { named: string; earlier: string | null; found: string } =>
   JSON.parse(run(
     "import importlib.util as u, json, sqlite3, sys; s = u.spec_from_file_location('backup', sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m); "
-      + "print(json.dumps({'named': m.SCHEMAS[sys.argv[3]], 'found': m.shape(sqlite3.connect(sys.argv[2]))}))",
+      + "print(json.dumps({'named': m.SCHEMAS[sys.argv[3]], 'earlier': m.EARLIER.get(sys.argv[3]), 'found': m.shape(sqlite3.connect(sys.argv[2]))}))",
     here("KwizBackup.py"), file, file.split("/").at(-1)!
   ))
 
@@ -85,11 +85,11 @@ describe.skipIf(!fs.existsSync(python))("The shapes the backup names", () => {
         for (const statement of statements) db.exec(statement)
         db.exec(`PRAGMA user_version = ${version}`)
         db.close()
-        // The fixture is the published store. Where the name moves on, a copy made before the update and a store that the new build has
-        // not opened yet (its service is switched off) still have this shape: the backup and the check after an update must take both.
+        // The fixture is the published store. Where the name moves on, a copy made before the update still has this shape, and the backup
+        // takes both. The check after an update takes the new one alone: the server's start brings a store in place to it.
         const before = shapes(file)
         assert.strictEqual(before.found, shape)
-        assert.strictEqual(before.found, before.named)
+        assert.strictEqual(before.found, before.earlier ?? before.named)
         await open(dir, file)
         const after = shapes(file)
         assert.strictEqual(after.found, after.named)

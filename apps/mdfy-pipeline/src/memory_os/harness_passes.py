@@ -13,6 +13,7 @@ import resource
 import sys
 import unicodedata
 from bisect import bisect_right
+from functools import cache
 from time import monotonic
 
 from . import harness_enrich, harness_sections, harness_validation, harness_worker, recording_lines
@@ -392,6 +393,19 @@ def review_prompt(view, omit, sections=True, language=None, format2=None, names=
     text = _fill(REVIEW, view, tuple(omit), sections, language, format2, names)
     # A recording's quote is also found across neighbouring lines: the remark says so in both places where it names the cause.
     return text if sections else text.replace("no quote of it occurs in the file", "no quote of it occurs in the file, or only across a long silence between two lines")
+
+
+@cache
+def rules_sha256(media):
+    """The digest of all that the prompts of a description can say, for a recording or for any other kind: the class contract, the task,
+    the fields and the shape, in both note formats, with and without what a file adds (its names, credits and language), and with the
+    figures of a text on each side of every size step (`points_limit`, `mentions_limit`)."""
+    view = b"-"
+    sizes = (1, 2_000, 2_001, 8_000, 8_001, 30_000, 30_001)
+    said = [prompt(view, omit, not media, language, format2, names)
+            for prompt in (draft_prompt, review_prompt) for omit in ((), ("title", "date")) for language in (None, "English")
+            for format2 in (None, *(Format2(view * size) for size in sizes)) for names in (False, True)]
+    return sha256("\0".join(said).encode()).hexdigest()
 
 
 # --- part 5: the host's check ------------------------------------------------------------------------------------------------------

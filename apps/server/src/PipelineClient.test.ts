@@ -884,6 +884,18 @@ describe("PipelineClient names, SPEC-113", () => {
     }
   })
 
+  it("says of each request of a renewal that it is one, also of the one sent again", async () => {
+    const {client, ctx, fetch} = setup()
+    fetch.mockResolvedValueOnce(response(ok))
+    fetch.mockResolvedValueOnce(response({...ok, final: false, again: {from: 0, outcome: "queued"}}))
+    await client.again({...ctx, renewal: true}, "full")
+    expect(sent(fetch, 1)).toEqual({wait_seconds: 0, renewal: true})
+    fetch.mockResolvedValueOnce(response(ok))      // the first one was lost: the item is final at the baseline
+    fetch.mockResolvedValueOnce(response({...ok, final: false, again: {from: 0, outcome: "queued"}}))
+    await client.recover(source, {...ctx, renewal: true}, 0)
+    expect(sent(fetch, 3)).toEqual({wait_seconds: 0, renewal: true})
+  })
+
   it("sends without the key and logs the error class once when computing the names throws", async () => {
     const boom = () => { throw new RangeError("secret/folder/name.csv") }
     const {client, ctx, fetch, trace} = setup()

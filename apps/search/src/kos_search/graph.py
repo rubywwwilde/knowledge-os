@@ -1192,11 +1192,23 @@ class _Run:
         taken: dict[str, dict] = {}
         terminal: dict[str, str] = {}
         visited = set(order)
+        days: dict[tuple, bool] = {}            # whether every day the note gives for it is current: a day it moved away from may be the one meant
+        for a in loaded.assertions:
+            if a["value_kind"] == "date":
+                key = (a["subject"], a["relation"], a["content_id"])
+                days[key] = days.get(key, True) and a["status"] == "current" and not (a.get("evidence") or {}).get("moved_to")
+
+        def holds_now(a: dict) -> bool:
+            """Whether the fact is current. A writing that names no day, of unknown validity, beside the current day of its own note (`by Friday,
+            4 December`) is: the store ranks it below the day, but nothing ended or replaced it."""
+            beside = (self.unresolved_date(a) and not a["valid_from"] and not a["valid_to"]
+                      and days.get((a["subject"], a["relation"], a["content_id"]), False))
+            return (a["status"] == "current" or beside) and not (a.get("evidence") or {}).get("moved_to")
 
         def take(a: dict, shown) -> dict:
             touching = tuple(lake for lake in order if lake in (a["subject"], a["value"] if a["kind"] == "link" else None))
             fact = {"a": a, "shown": shown, "seeds": touching, "rank": len(taken),
-                    "current": a["status"] == "current" and not (a.get("evidence") or {}).get("moved_to")}
+                    "current": holds_now(a)}
             taken[a["key"]] = fact
             return fact
 
@@ -1224,12 +1236,19 @@ class _Run:
 
     # -- dates that disagree (SPEC-326 B5) -----------------------------------------------------------------------------------------
 
+    @staticmethod
+    def unresolved_date(a: dict) -> bool:
+        """SPEC-326 A1: whether the value itself is a date that names no single day: a text marked `date_unresolved` whose words are the value.
+        A role or a state of which a date was left out carries the mark too, but its value is no date."""
+        ev = a.get("evidence") or {}
+        return a["value_kind"] == "text" and "date_unresolved" in ev.get("marks", ()) and ev.get("asWritten") == a["value"]
+
     def date_conflicts(self) -> dict[str, list[dict]]:
         """For each date value of a subject and relation that differs from another of the same subject and relation, the list of
         every value with its note: `{value, asWritten, contentId}`. A value is replaced, and takes no part, only when its evidence
         holds `moved_to`; the status column is not read for it. Evidence-less (older) values take part by their value.
 
-        SPEC-326 A1: a due date that names no single day (a `text` value marked `date_unresolved`) takes part by components only. It
+        SPEC-326 A1: a due date that names no single day (`unresolved_date`) takes part by components only. It
         conflicts with another value when the reading it stores holds a year, a month or a day that the other value's own (its resolved
         day, or its stored reading) does not. With no reading, or when every component it holds agrees, it is no conflict: the fact lists
         the group's values as `alternatives` under its mark (`self.unresolved_alternatives`) and picks none."""
@@ -1238,7 +1257,7 @@ class _Run:
         for a in self.loaded.assertions:
             if a["kind"] != "value" or a["subject"] not in self.loaded.objects:
                 continue
-            if a["value_kind"] != "date" and not ("date_unresolved" in (a.get("evidence") or {}).get("marks", ()) and a["value_kind"] == "text"):
+            if a["value_kind"] != "date" and not self.unresolved_date(a):
                 continue
             if (a.get("evidence") or {}).get("moved_to") or not self.conflict_visible(a):
                 continue

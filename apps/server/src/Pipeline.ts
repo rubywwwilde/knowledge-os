@@ -1,25 +1,29 @@
 import * as Queries from "@knowledge-os/lake/queries"
 import { LakeStore } from "@knowledge-os/lake/LakeStore"
-import { Cause, Config, Context, Effect, FiberSet, Layer } from "effect"
+import { Cause, Config, Context, Effect, FiberSet, Layer, Option, Result } from "effect"
 import { randomUUID } from "node:crypto"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { channel } from "node:diagnostics_channel"
 import { BlobStore } from "./BlobStore.ts"
 import { makeNamesOf } from "./FileNames.ts"
+import { holdersByContent } from "./FileTrash.ts"
 import * as DataDir from "./DataDir.ts"
 import { classOfCause, PassCounters, PipelineHandoff, PipelineReoffer, registrationFor, type PassCountersState } from "./FolderWatch.ts"
 import { reader as uploadHistory } from "./UploadHistory.ts"
 import { protectedUploadNames, makeUploadHandoff, makeUploadNames, fileName as uploadNamesFile, UploadedAs, UploadHandoff, uploadRegistrations } from "./UploadNames.ts"
 import type { ConfigRefusal, ExtractGraphJob, ModelsCheck } from "./ModelConfigCheck.ts"
-import { retrySettingsFrom } from "./FailureClasses.ts"
+import { classOf, retrySettingsFrom } from "./FailureClasses.ts"
 import { recordDiagnostic, releaseCommit } from "./OperationsDiagnostics.ts"
 import { registerService } from "./ServiceControl.ts"
 import { instanceDigest, sweepScratch } from "./ScratchSweep.ts"
 import { disabledPipelineProcess, pipelineTrace, startPipelineProcess } from "./PipelineProcess.ts"
+import { type AskWaitingKeys, keyNow, waitingKeysNow } from "./PipelineKeys.ts"
 import { makePipelineQueue, type Registration } from "./PipelineQueue.ts"
-import { PipelineView, type Availability } from "./PipelineView.ts"
+import { PipelineView, type Availability, type ServiceRow } from "./PipelineView.ts"
 import { makePipelineViewService } from "./PipelineViewLive.ts"
+import { makeRenewal, Renewal, RenewalRefused } from "./Renewal.ts"
+import { updatePaused } from "./UpdatePause.ts"
 import { WatchedFolders } from "./WatchedFolders.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 
@@ -52,9 +56,29 @@ export class ModelsPageCheck extends Context.Service<ModelsPageCheck, {
   readonly hostError?: ReturnType<typeof makePipelineQueue>["hostError"]
   readonly hostHealth?: ReturnType<typeof makePipelineQueue>["hostHealth"]
   readonly workerHealth?: ReturnType<typeof makePipelineQueue>["workerHealth"]
+  readonly waitingKeys?: AskWaitingKeys
 }>()("knowledge-os/server/ModelsPageCheck") {}
 
 const serverStart = randomUUID()
+
+/**
+ * After a time in which the store's disk was away, full or closed to the app (StorageWatch.ts), `since` milliseconds since 1970: what the
+ * queue let go of is offered again, and what ended for good in that time is started once more. False when the service could not be asked:
+ * the caller asks again.
+ */
+export class AfterOutage extends Context.Service<AfterOutage, (since: number) => Effect.Effect<boolean>>()("knowledge-os/server/AfterOutage") {}
+
+// What a worker says of an original that leaves before it is opened or while it is read. An original never changes: it is stored by its content.
+const originalLeft: ReadonlySet<string> = new Set(["source_missing", "source_unreadable", "source_changed"])
+const endedMeanwhile = (stage: { readonly state: string; readonly at?: string | undefined }, since: number) =>
+  stage.state === "failed" && stage.at !== undefined && Date.parse(stage.at) >= since
+/** Which step of a version to start again. A conversion reads the original, so whatever ended it in that time gets another start. A
+ * description is a model's work: only one that ended for the original's sake, or for a cause that passes. */
+export const stepAfterOutage = (row: Pick<ServiceRow, "convert" | "describe">, since: number): "full" | "describe" | undefined =>
+  endedMeanwhile(row.convert, since) ? "full"
+    : endedMeanwhile(row.describe, since) && (originalLeft.has(row.describe.reason ?? "") ||
+      classOf(row.describe.reason ?? "") === "reversible") ? "describe"
+    : undefined
 
 // One construction gives both services, so they share one queue and one supervisor (SPEC-030).
 export const layer = Layer.effectContext(Effect.gen(function*() {
@@ -191,7 +215,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
 
   // A disabled pipeline never reaches `ready`, so the queue holds what the watch gives it and sends nothing: the
   // view then answers `held` for it, which is true, as it does while the pipeline is down.
-  const child = disabled ? disabledPipelineProcess(workspace) : startPipelineProcess({
+  const child = disabled ? disabledPipelineProcess(workspace, { dataDir, env }) : startPipelineProcess({
     dataDir,
     blobDir: blobs.directory,
     conversion: checkInput?.worker,
@@ -256,7 +280,7 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
     health: () => child.health(),
     holdings: () => queue.holdings(),
     drops: () => queue.drops(),
-    reprocess: (contentId, step) => queue.reprocess(contentId, step),
+    reprocess: (contentId, step, renewal) => queue.reprocess(contentId, step, renewal),
     // Not a full reconciliation: it must not say that every candidate has been passed by.
     reoffer: (registration) => queue.reconcile([registration], new AbortController().signal, { complete: false }),
     queue,
@@ -307,10 +331,65 @@ export const layer = Layer.effectContext(Effect.gen(function*() {
         folder_id: folderId, error_class: classOfCause(cause), workspace
       }, 6))
     ))
+  const afterOutage = Effect.fnUntraced(function*(since: number) {
+    if (availability().state !== "ready") return false
+    yield* reconcileEffect
+    const again: Array<readonly [string, "full" | "describe"]> = []
+    for (let after = 0, more = true; more;) {
+      const page = yield* view.service.items({ after, limit: 100 }).pipe(Effect.option)
+      if (Option.isNone(page)) return false
+      for (const row of page.value.rows) {
+        const step = stepAfterOutage(row, since)
+        if (step !== undefined) again.push([row.contentId, step])
+      }
+      after = page.value.next
+      more = page.value.more
+    }
+    let started = 0
+    let whole = true
+    for (const [contentId, step] of again) {
+      const answer = yield* Effect.result(view.service.reprocess(contentId, step))
+      if (Result.isSuccess(answer)) started += 1
+      else if (answer.failure._tag === "PipelineView/ReprocessRefused" && answer.failure.retryable) whole = false
+    }
+    pipelineTrace("Pipeline", "WORK_RESUMED", { workspace, reason: "storage_returned", units: started, refused: again.length - started }, 9)
+    return whole
+  })
+  // A key that was not there at the pipeline's start may have come since: then the worker is asked, so that the button is offered
+  // again without a restart. Nothing is asked while every key was found.
+  const graphCheckNow = Effect.gen(function*() {
+    const { row, models } = graphCheck
+    const unfound = (state: string | undefined) => state === "missing" || state === "unsafe"
+    if (row === undefined || !unfound(row.key) && !unfound(row.harness?.key)) return graphCheck
+    const waiting = yield* waitingKeysNow(queue.waitingKeys, randomUUID())
+    return { models, row: {
+      ...row, key: keyNow("extract_graph", row.key, waiting),
+      harness: row.harness && { ...row.harness, key: keyNow("extract_graph_harness", row.harness.key, waiting) }
+    } }
+  })
+  const renewal = yield* makeRenewal({
+    older: (whenIdle) => Effect.tryPromise({
+      try: async (signal) => await queue.olderFiles(randomUUID(), signal, whenIdle),
+      catch: () => new RenewalRefused({ reason: "not_available" })
+    }).pipe(Effect.flatMap((reply) => reply === undefined ? Effect.fail(new RenewalRefused({ reason: "not_available" })) : Effect.succeed(reply))),
+    here: (contentId) => holdersByContent(store).get(contentId)?.open.some((file) => !file.gone) ?? false,
+    ready: () => availability().state === "ready",
+    held: () => queue.holdings().length > 0,
+    paused: updatePaused,
+    reprocess: (contentId, step) => view.service.reprocess(contentId, step, true),
+    notDescribed: (contentId) => view.service.note(contentId).pipe(
+      Effect.map((note) => note.found && note.describe.state === "failed" ? note.describe.reason ?? "unexpected" : undefined),
+      Effect.catch(() => Effect.succeed(undefined))
+    ),
+    // Beside the worker's own small files, where a protected workspace may hold it. The worker makes the folder before it is ready.
+    marker: join(dataDir, "mdfy-pipeline", "renewal.json"),
+    trace: (block, facts, importance = 9) => pipelineTrace("Renewal", block, { workspace, ...facts }, importance)
+  })
   return Context.make(PipelineHandoff, handoff).pipe(
-    Context.add(PipelineReoffer, reofferFolder),
+    Context.add(Renewal, Renewal.of(renewal)),
+    Context.add(PipelineReoffer, reofferFolder), Context.add(AfterOutage, afterOutage),
     Context.add(UploadHandoff, uploadHandoff), Context.add(UploadedAs, names.nameFor), Context.add(PassCounters, counters), Context.add(PipelineView, PipelineView.of(view.service)),
-    Context.add(GraphJobCheck, GraphJobCheck.of({ latest: Effect.sync(() => graphCheck) })),
-    Context.add(ModelsPageCheck, ModelsPageCheck.of({ latest: Effect.sync(() => modelsPage), hostHealth: queue.hostHealth, hostError: queue.hostError, workerHealth: queue.workerHealth }))
+    Context.add(GraphJobCheck, GraphJobCheck.of({ latest: graphCheckNow })),
+    Context.add(ModelsPageCheck, ModelsPageCheck.of({ latest: Effect.sync(() => modelsPage), hostHealth: queue.hostHealth, hostError: queue.hostError, workerHealth: queue.workerHealth, waitingKeys: queue.waitingKeys }))
   )
 }))

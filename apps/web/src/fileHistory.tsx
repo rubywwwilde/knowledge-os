@@ -1,3 +1,4 @@
+import { browserFetch } from "./replica.ts"
 import { Schema } from "effect"
 import { Download, History, RefreshCw } from "lucide-solid"
 import { createResource, createSignal, For, type JSX, onCleanup, Show } from "solid-js"
@@ -40,7 +41,7 @@ function Panel(props: { readonly id: string }): JSX.Element {
     setBusy(true)
     setMessage("Checking the original and processing stages…")
     try {
-      const response = await fetch(api("/files/versions"), {
+      const response = await browserFetch(api("/files/versions"), {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ fileId: props.id, version }), cache: "no-store", signal: mine.signal
       })

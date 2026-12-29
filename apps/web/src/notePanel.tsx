@@ -114,6 +114,7 @@ function NoteOf(props: {
               type="button"
               class="kos-control kos-note-enrich-again"
               title={processing().title}
+              aria-describedby="kos-enrich-again-help"
               disabled={(asked(), again.busy())}
               onClick={() => void again.click()}
             >
@@ -122,6 +123,9 @@ function NoteOf(props: {
           )}
         </Show>
       </div>
+      <Show when={offered()}>
+        {(offer) => <p id="kos-enrich-again-help" class="kos-file-note">{offer().title}</p>}
+      </Show>
       <Show when={descriptionStatus(view())}>
         {(text) => <p class="kos-file-note kos-description-status">{text()}</p>}
       </Show>

@@ -9,14 +9,18 @@ from extraction_support import StubReader, answer, link, make_note, obj, value
 from test_extraction_run import CID1, CID2, env, hand_off, run_note  # noqa: F401
 
 
-def extract(env, text, *, actor="Nora", quote=None, written=None, cid=CID1, file="F", epoch=1, modified="2030-04-01T01:02:03Z"):
+def extract(env, text, *, actor="Nora", quote=None, written=None, cid=CID1, file="F", epoch=1, modified="2030-04-01T01:02:03Z", header=None,
+            also=()):
     reader = StubReader()
-    source = make_note(reader, f"{file}.{epoch}", text, people=[actor])
+    source = make_note(reader, f"{file}.{epoch}", text, people=[actor], date=header)
     words = quote or text
     items = [obj("a", "person", actor, words), obj("t", "task", "Submit report", words),
              link("l", "assigned_to", "t", "a", words, doer_text=actor)]
     if written:
         items.append(value("v", "t", "due_date", written, words))
+    for n, other in enumerate(also):        # further due dates, one that was moved with what the model says of it
+        other, said = other if isinstance(other, tuple) else (other, {})
+        items.append({**value(f"v{n}", "t", "due_date", other, words), **said})
     params, outcome = run_note(env, reader, source, cid, epoch, [answer(*items)], file=file, modified=modified)
     assert outcome.result == "handoff"
     hand_off(env, params, outcome)
@@ -41,7 +45,7 @@ def test_same_name_is_local_to_a_source_and_does_not_assign_another_files_task(e
 def test_actor_speaker_and_literal_date(env, year):
     written = "15 May" + year
     words = f"Nora will submit report by {written}."
-    data, raw, note = extract(env, "Встреча\n\nEvan: " + words, quote=words, written=written)
+    data, raw, note = extract(env, "Встреча\n\nEvan: " + words, quote=words, written=written, header="1 April 2030")
     claims = {f["relation"]: f for f in data["facts"]}
     due = claims["due_date"]
     assert claims["assigned_to"]["evidence"]["actor"] == "Nora"
@@ -55,7 +59,7 @@ def test_actor_speaker_and_literal_date(env, year):
         assert ev["speaker"] is None and ev["byteSpace"] == "body"      # SPEC-326: the speaker is the model's field, not read by code
     date = due["evidence"]["dates"][0]
     assert date["written"] == written and date["inferred"] is (not year)
-    assert date["reference"] == "2030-04-01" and date["rule"] == "modified_time_weak"
+    assert date["reference"] == "2030-04-01" and date["rule"] == "document_date"
     assert date["resolved"] == ("2029-05-15" if year else "2030-05-15")
 
 
@@ -64,8 +68,8 @@ def test_actor_speaker_and_literal_date(env, year):
 
 
 def test_corrected_date_keeps_literal_history_and_same_year_inference_changes_only_its_reference(env):
-    first, _, _ = extract(env, "Nora will submit report by 15 May.", written="15 May")
-    second, _, _ = extract(env, "Nora will submit report by 18 May.", written="18 May", epoch=2, modified="2032-03-01T00:00:00Z")
+    first, _, _ = extract(env, "Nora will submit report by 15 May.", written="15 May", header="1 April 2030")
+    second, _, _ = extract(env, "Nora will submit report by 18 May.", written="18 May", epoch=2, header="1 March 2032")
     days = [next(f["evidence"]["dates"][0] for f in data["facts"] if f["relation"] == "due_date")
             for data in (first, second)]
     assert [(d["written"], d["resolved"], d["uncertain"]) for d in days] == [

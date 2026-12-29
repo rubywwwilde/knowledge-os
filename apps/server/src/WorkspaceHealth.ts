@@ -21,7 +21,7 @@ const safeReasons = new Set([
   "overlapping_storage", "model_config_check_failed", "invalid_model_config", "spawn_failed", "invalid_readiness",
   "status_failed", "startup_timeout", "worker_binding", "environment_sync_failed", "migration_failed",
   "pipeline_disabled", "pipeline_not_ready", "module_missing", "graph_data_dir_not_absolute", "model_not_configured",
-  "graph_not_set_up", "off", "key_by_variable", "key_missing", "egress_none", "harness_not_configured",
+  "graph_not_set_up", "off", "key_by_variable", "key_missing", "key_file_unsafe", "egress_none", "harness_not_configured",
   "harness_key_by_variable", "harness_key_missing", "harness_egress_none", "harness_profile_refused",
   "spend_cap_invalid", "quota_exhausted", "time_limit", "host_shutdown", "repeating_failure"
 ])

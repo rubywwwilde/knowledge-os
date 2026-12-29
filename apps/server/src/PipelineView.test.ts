@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NodeCrypto, NodeServices } from "@effect/platform-node"
@@ -143,7 +143,8 @@ const build = (rules?: HandOffRules, limits: { tracked?: number; verdicts?: numb
       activity: snapshot.item_id === null ? "queued" : running !== null ? "running" : snapshot.final ? "idle" : "waiting",
       running, position: null, attempts: { convert: 0, describe: 0 }, lost: 0,
       note: snapshot.note === null ? null : { sha256: snapshot.note.sha256, bytes: Buffer.byteLength(snapshot.note.markdown) },
-      previous_note: null, refusal: takeInRefusals.get(digest) ?? null
+      previous_note: snapshot.previous_note === undefined ? null : { epoch: snapshot.previous_note.epoch, sha256: snapshot.previous_note.note.sha256 },
+      ...(snapshot.renewing === undefined ? {} : { renewing: snapshot.renewing }), refusal: takeInRefusals.get(digest) ?? null
     }
   }
   const lookupMany = async (digests: ReadonlyArray<string>) => {
@@ -1333,6 +1334,42 @@ describe("the layer with PIPELINE_DISABLED=true", () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it("still has the workspace's store brought to this release's schema", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pipeline-layer-"))
+    try {
+      mkdirSync(join(dir, "data", "mdfy-pipeline"), { recursive: true })
+      writeFileSync(join(dir, "data", "mdfy-pipeline", "door.sqlite3"), "")
+      const layers = Layer.mergeAll(BlobStore.layer(join(dir, "blobs")), WatchedFolders.layer(join(dir, "folders.json"))).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))
+      )
+      const config = ConfigProvider.layer(ConfigProvider.fromUnknown({ PIPELINE_DISABLED: "true", DATA_DIR: join(dir, "data") }))
+      await Effect.runPromise(inMemory(PipelineView.pipe(
+        Effect.provide(Pipeline.layer.pipe(Layer.provide(Layer.mergeAll(layers, config)))), Effect.scoped)))
+      expect(blocks("MIGRATE_STARTED")).toHaveLength(1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("a file whose last whole start failed and whose note stands", () => {
+  it("keeps the reason beside the done conversion, and takes the marks of the methods without showing them", async () => {
+    const h = current
+    const base = finalSnapshot(hex(1))
+    h.blob(1, "text"); h.file({ id: "f1", contentId: contentOf(1), path: "f1.txt" })
+    h.script.set(hex(1), finalSnapshot(hex(1), { stages: {
+      convert: { ...base.stages.convert, method: 1, reread_failed: "docling_timeout" }, describe: { ...base.stages.describe, method: 1, rules: "a".repeat(64), reread_failed: "model_timeout" }
+    } }))
+    const version = (await h.states(["f1", 1])).versions[0]!
+    expect(version.failure).toBeUndefined()
+    const { convert, describe } = version.service as unknown as { convert: Record<string, unknown>; describe: Record<string, unknown> }
+    expect([convert.state, convert.rereadFailed, describe.rereadFailed]).toEqual(["done", "docling_timeout", "model_timeout"])
+    expect(["method" in convert, "method" in describe, "rules" in describe]).toEqual([false, false, false])
+    h.script.set(hex(1), finalSnapshot(hex(1), { stages: { ...base.stages, convert: { ...base.stages.convert, renewal_failed: "model_answer_invalid" } } }))
+    const kept = (await h.states(["f1", 1])).versions[0]!.service as unknown as { convert: Record<string, unknown> }
+    expect([kept.convert.renewalFailed, kept.convert.rereadFailed]).toEqual(["model_answer_invalid", undefined])
+  })
 })
 
 describe("SPEC-111 AC-1 the view keeps jobs_not_run and never refuses a row for it", () => {
@@ -1387,6 +1424,38 @@ describe("SPEC-111 AC-1 the view keeps jobs_not_run and never refuses a row for 
       const snapshot = withJobs(hex(1), value)
       expect(() => Schema.decodeUnknownSync(SnapshotSchema)(snapshot)).not.toThrow()
     }
+  })
+
+  it("gives the note from before while the file is read again, and none once that reading has failed", async () => {
+    const h = current
+    const before = "# Before\n"
+    const sha256 = createHash("sha256").update(before).digest("hex")
+    const again = (convert: object) => ({ ...withJobs(hex(1), undefined), note: null, final: false, stages: { convert, describe: { state: "skipped" } },
+      previous_note: { epoch: 1, note: { markdown: before, sha256, header: {} } } }) as any
+    h.script.set(hex(1), again({ state: "waiting" }))
+    expect(await settle(h.view.service.note(contentOf(1)))).toMatchObject({ _tag: "Right", right: { found: false, previous: { epoch: 1, sha256, markdown: before } } })
+    h.script.set(hex(1), again({ state: "failed", reason: "model_error" }))
+    expect(await settle(h.view.service.note(contentOf(1)))).toEqual({ _tag: "Right", right: { found: false } })
+  })
+
+  it("shows a file whose new text waits for its description in a renewal as one that is still being read, with the note from before", async () => {
+    const h = current
+    const before = "# Before, described\n"
+    const sha256 = createHash("sha256").update(before).digest("hex")
+    const base = withJobs(hex(1), [entry]) as any
+    const renewed = (renewing: boolean) => ({ ...base, final: false, state: "waiting", reason: "not_described", publication_seq: 7,
+      stages: { convert: { ...base.stages.convert, state: "done", model: "m-page" }, describe: { state: "waiting", reason: "not_described" } },
+      previous_note: { epoch: 1, note: { markdown: before, sha256, header: {} } }, ...(renewing ? { renewing: true } : {}) })
+    h.blob(1, "text"); h.file({ id: "f1", contentId: contentOf(1), path: "f1.txt" })
+    h.script.set(hex(1), renewed(true))
+    expect(await settle(h.view.service.note(contentOf(1)))).toMatchObject({ _tag: "Right", right: { found: false, previous: { epoch: 1, sha256, markdown: before } } })
+    const service = (await h.states(["f1", 1])).versions[0]!.service as any
+    expect([service.convert, service.describe, service.note, service.previousNote, service.final]).toEqual([
+      { state: "waiting", reason: "intake_unfinished" }, { state: "skipped", reason: "not_converted" }, null, { epoch: 1, sha256 }, false])
+    // A start that a person chose for the file shows the new text at once, as before.
+    h.script.set(hex(1), renewed(false))
+    expect(await settle(h.view.service.note(contentOf(1)))).toMatchObject({ _tag: "Right", right: { found: true } })
+    expect(((await h.states(["f1", 1])).versions[0]!.service as any).convert.state).toBe("done")
   })
 
   it("reads the note whatever jobs_not_run holds", async () => {

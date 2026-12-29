@@ -1,6 +1,7 @@
 // `#file`'s table shows what the Lake keeps itself about each file, after the name: its folder,
-// path, size, media type and modification time (docs/model.md, "File"). They look as property
-// columns do, sort and hide as they do, but they aren't properties: their cells can't be edited.
+// path, size, media type and modification time, and how many other files have the same content
+// (docs/model.md, "File"). They look as property columns do, sort and hide as they do, but they
+// aren't properties: their cells can't be edited.
 // A stopgap until those facts become a file's properties (MAR-204); then this file goes, with the
 // lines of src/pages.tsx that name it and `export` on `FolderValue` in src/fileRows.tsx.
 //
@@ -17,7 +18,7 @@
 // sorting a table of tens of thousands of files is one query rather than one per file.
 import * as Queries from "@knowledge-os/lake/queries"
 import type { FileFacts, LakeObject } from "@knowledge-os/lake/queries"
-import { Clock, Folder, FolderTree, HardDrive, Shapes, Workflow } from "lucide-solid"
+import { Clock, Files, Folder, FolderTree, HardDrive, Shapes, Workflow } from "lucide-solid"
 import { type JSX, Show } from "solid-js"
 import type { ColumnSpec } from "./dataTable.tsx"
 import { FolderValue } from "./fileRows.tsx"
@@ -25,6 +26,7 @@ import { exactSize, modifiedTime, roundSize } from "./files.ts"
 import { live } from "./lake/live.ts"
 import { nameOf, objectById } from "./objects.ts"
 import { ProcessingCell } from "./processingColumn.tsx"
+import { SameContentCell, sameContentOrder } from "./sameContent.tsx"
 
 const factsOf = (objectId: string): FileFacts | undefined => live(Queries.file, objectId)
 
@@ -90,6 +92,8 @@ const columns: ReadonlyArray<FileColumn> = [
   }, (facts) => <Show when={folderOf(facts)}>{(folder) => <FolderValue folder={folder()} />}</Show>),
   column("path", "Path", FolderTree, 240, () => (facts) => facts.path ?? undefined, (facts) =>
     <Show when={facts.path}>{(path) => text(path())}</Show>),
+  // Sorted, the files that are here with one content stand together. The cell reads the counts itself, since another file's change moves them.
+  column("sameContent", "Same content", Files, 170, sameContentOrder, (facts) => <SameContentCell facts={facts} />),
   column("size", "Size", HardDrive, 100, () => (facts) => facts.version?.size, (facts) =>
     <Show when={facts.version}>{(version) => text(roundSize(version().size), exactSize(version().size))}</Show>),
   column("mediaType", "Media type", Shapes, 150, () => (facts) => facts.version === null ? undefined : facts.mediaType, (facts) =>

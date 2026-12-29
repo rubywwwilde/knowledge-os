@@ -9,6 +9,7 @@ mkdir -p "$KWIZ_STATE/updates/$id"
 cp "$here/updater.py" "$KWIZ_STATE/updates/$id/updater.py"
 cp "$here/ops.py" "$KWIZ_STATE/updates/$id/ops.py"
 [ -f "$here/store_copy.py" ] && cp "$here/store_copy.py" "$KWIZ_STATE/updates/$id/store_copy.py"
+[ -f "$here/care.py" ] && cp "$here/care.py" "$KWIZ_STATE/updates/$id/care.py"
 "$python" "$KWIZ_STATE/updates/$id/updater.py" restore --clone "$KWIZ_CLONE" --state "$KWIZ_STATE" --plist "$KWIZ_PLIST"
 code=$?
 echo
