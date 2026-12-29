@@ -7,13 +7,15 @@ type Backup = Health["backup"]
 
 const dayMs = 86_400_000
 const moment = (iso: string) => new Date(iso).toLocaleString([], { dateStyle: "long", timeStyle: "short" })
-const again = "It is tried again by itself."
-const byWindow = "in «Копия на диск»."
+const again = ({ press }: Told) => `It is tried again by itself${press}.`
+/** Where the person chooses the disk and makes a copy now: the page (SPEC-359). The window «Копия на диск» is still there, but the words send here. */
+export const copyPlace = "Models, Storage and backup"
+const byWindow = `in ${copyPlace}.`
 const lookThere = "Open «Состояние»."
 
 /** What a sentence can tell: since when the cause holds, if that is known (for `schedule_silent`, when the schedule last ran), the code of a
- * copy that failed, and what becomes of the next copy when nothing holds it any more. */
-interface Told { readonly since: string | undefined; readonly reason: string | undefined; readonly next: string }
+ * copy that failed, what becomes of the next copy when nothing holds it any more, and the press that needs no waiting, where its button is. */
+interface Told { readonly since: string | undefined; readonly reason: string | undefined; readonly next: string; readonly press: string }
 type Words = Readonly<Record<string, (told: Told) => string>>
 const wordsOf = (words: Words, code: string | null | undefined) => typeof code === "string" && Object.hasOwn(words, code) ? words[code] : undefined
 
@@ -25,24 +27,28 @@ const anyFailure = ({ reason }: Told) => `the last attempt failed${reason === un
 const failedWords: Words = {
   update_incomplete: () => "an update or restore of Knowledge OS hasn't ended, and no copy is made until it has. Open «Состояние» to see what it waits for.",
   busy: ({ next }) => `an update, a restore or another copy was at work when it was time for this one. When it has ended, ${next}`,
-  disk_not_chosen: () => "no disk is chosen for the copies. Connect an external disk and open «Копия на диск».",
+  disk_not_chosen: () => `no disk is chosen for the copies. Connect an external disk and choose it in ${copyPlace}.`,
   not_set_up: () => "this installation isn't set up for copies and updates. Run setup, as the installation guide says.",
   pointer_unreadable: () => "the record of where the library is can't be read, and without it Knowledge OS won't start again. " +
     'The command "store restore" with the number of the last copy brings it back.',
   backup_folder_missing: () => `the folder with the copies isn't on the backup disk. Put it back, or choose the disk again ${byWindow}`,
   backup_folder_unsuitable: () => `the folder on the backup disk isn't suitable for the copies of this library. Choose another disk ${byWindow}`,
-  io_error: () => "at the last attempt a file or a disk couldn't be read or written. Check that the backup disk is connected: then it is tried again by itself.",
-  store_in_use: () => `at the last attempt the library's data was still open in a program. ${again}`,
-  port_in_use: () => `at the last attempt another program was using the address of Knowledge OS. ${again}`,
-  interrupted: () => `the last attempt was interrupted. ${again}`,
-  launch_label_unknown: () => "the file macOS starts Knowledge OS with can't be read. Give the code launch_label_unknown to whoever helps you."
+  io_error: ({ press }) => `at the last attempt a file or a disk couldn't be read or written. Check that the backup disk is connected: then it is tried again by itself${press}.`,
+  store_in_use: (told) => `at the last attempt the library's data was still open in a program. ${again(told)}`,
+  port_in_use: (told) => `at the last attempt another program was using the address of Knowledge OS. ${again(told)}`,
+  interrupted: (told) => `the last attempt was interrupted. ${again(told)}`,
+  launch_label_unknown: () => "the file macOS starts Knowledge OS with can't be read. Give the code launch_label_unknown to whoever helps you.",
+  // What the program refuses a press with (SPEC-359): the page's own request, before any copy.
+  disk_not_found: () => "that disk isn't connected any more. Connect it and look for the disks again, or choose another one.",
+  disk_not_encrypted: () => "that disk is not encrypted, and the copies of the library on it could be read by anyone who has the disk. Choose it again and confirm, or choose another disk.",
+  app_failed: () => "macOS did not let Knowledge OS set up the program that makes the copies. Give the code app_failed to whoever helps you."
 }
 
 /** Each cause in its own sentence. */
 const causeWords: Words = {
   disk_away: ({ reason, next }) => reason === "disk_not_mounted"
     ? `the backup disk is connected but not open. Enter its password if macOS asks for it, or unplug the disk and connect it again. Then ${next}`
-    : `the backup disk isn't connected. Connect it, and ${next} If you have erased or replaced it, choose the disk again ${byWindow}`,
+    : `the backup disk wasn't connected when it was last looked for. Connect it, and ${next} If you have erased or replaced it, choose the disk again ${byWindow}`,
   disk_refused: () => "macOS doesn't let Knowledge OS use the backup disk. Allow it in System Settings → Privacy & Security → Files & Folders → " +
     "Knowledge OS → Removable Volumes. macOS asks for this Mac's password there.",
   disk_silent: () => "the backup disk doesn't answer. macOS may be waiting for your answer on the screen of this Mac. If there is no question, " +
@@ -62,6 +68,31 @@ const causeWords: Words = {
   cause_unknown: () => `the reason isn't known. ${lookThere}`
 }
 
+/** What keeps the next copy from being made, by the health's one reading, or undefined when nothing does or its code has no words here. */
+const causeSentence = (backup: Pick<Backup, "cause" | "causeReason" | "causeSince" | "nextWaits">, format: (iso: string) => string, press = "") =>
+  wordsOf(causeWords, backup.cause)?.({ since: backup.causeSince ? format(backup.causeSince) : undefined, reason: backup.causeReason, press,
+    // The schedule looks every hour, and closes the app again only hours after a copy that failed.
+    next: `the next copy is made by itself, usually within ${backup.nextWaits === true ? "a day" : "an hour"}${press}.` })
+
+/** Why a press was refused, by the program's code, for the page that pressed. */
+export const refusalSentence = (code: string): string =>
+  (wordsOf(failedWords, code) ?? anyFailure)({ since: undefined, reason: code, next: "the next copy is made by itself.", press: "" })
+
+const switchedOn = "Knowledge OS is switched on in System Settings → General → Login Items, then press again."
+
+/** The same cause beside the button on the Models page (SPEC-359). While that page is open the schedule waits for it to be closed, so each
+ * "by itself" also names the press. `interrupted`: the last look was killed, of which the health learns only with the next one. A look is cut
+ * also when the person switches the agent off, and then no other one comes; a press loads it again. */
+export const causeByButton = (backup: Backup, interrupted: boolean, format: (iso: string) => string = moment): string | undefined => {
+  const press = "; “Make a copy now” makes one at once"
+  return interrupted ? `${causeSentence({ cause: "copy_failed", causeReason: "interrupted" }, format, press)} If no copy comes, check that ${switchedOn}`
+    : causeSentence(backup, format, press)
+}
+
+/** A request that no look has taken for this long: the agent that takes it does not run. */
+export const notTakenAfterMs = 2 * 60_000
+export const notTakenSentence = `Nothing has taken the request for two minutes. Check that ${switchedOn}`
+
 const age = (ms: number) => {
   const days = Math.floor(ms / dayMs)
   return days < 1 ? "less than a day" : days === 1 ? "1 day" : `${days} days`
@@ -69,10 +100,7 @@ const age = (ms: number) => {
 
 /** How old the last copy is and the cause, as one text; `format` says a time in words. */
 export const copySentence = (backup: Backup, format: (iso: string) => string = moment): string => {
-  const since = backup.causeSince ? format(backup.causeSince) : undefined
-  // The schedule looks every hour, and closes the app again only hours after a copy that failed.
-  const next = `the next copy is made by itself, usually within ${backup.nextWaits === true ? "a day" : "an hour"}.`
-  const cause = wordsOf(causeWords, backup.cause)?.({ since, reason: backup.causeReason, next })
+  const cause = causeSentence(backup, format)
   const free = backup.cause === null ? " The next one is made by itself." : ""
   const known = backup.ageMs !== null ? `The last copy of this library is ${age(backup.ageMs)} old`
     : backup.reason === "no_copy" ? "This library has no copy yet" : undefined

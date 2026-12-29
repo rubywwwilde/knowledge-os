@@ -4,6 +4,7 @@ import { Menu, X } from "lucide-solid"
 import { Portal } from "solid-js/web"
 import { HealthPanel, OperationsPanel } from "./workspaceHealth.tsx"
 import { createSignal, For, type JSX, Match, onCleanup, onMount, Show, Switch } from "solid-js"
+import { askEvery } from "./copyAge.ts"
 import {
   fetchModels,
   headLines,
@@ -17,6 +18,15 @@ import {
   waitingLines,
   wordsOf
 } from "./models.ts"
+
+/** While a part of Knowledge OS is starting, as in the first seconds after a copy, an answer lacks what that part knows and is soon untrue. An open
+ * page then keeps what it shows and asks again this soon, and takes such an answer only when the start lasts: a big library may need minutes. */
+const askWhileStarting = 5000
+const keepWhileStarting = 30_000
+const isStarting = (answer: Models) => {
+  const services = readHealth(answer)?.services
+  return services !== undefined && Object.values(services).some((service) => service.state === "starting")
+}
 
 type Shown =
   | { readonly kind: "waiting" }
@@ -58,23 +68,46 @@ function ModelsNavigation() {
 export function ModelsPage(): JSX.Element {
   const [shown, setShown] = createSignal<Shown>({ kind: "waiting" })
   let running: AbortController | undefined
-  const load = async () => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let left = false
+  let startingSince: number | undefined
+  /** One reading at a time: a later one ends the one before it, so an older answer never takes the place of a newer. Undefined for the ended one. */
+  const read = async () => {
+    if (left) return undefined
     running?.abort()
+    clearTimeout(timer)
     const mine = new AbortController()
     running = mine
-    setShown({ kind: "waiting" })
     const outcome = await fetchModels(mine.signal)
-    if (mine.signal.aborted) return
-    running = undefined
-    setShown(outcome.kind === "answer" ? { kind: "answer", answer: outcome.answer } : { kind: "silent" })
+    if (mine.signal.aborted) return undefined
+    const starting = outcome.kind === "answer" && isStarting(outcome.answer)
+    startingSince = starting ? startingSince ?? Date.now() : undefined
+    timer = setTimeout(again, starting ? askWhileStarting : askEvery)
+    return outcome
   }
-  /** Reads the answer again without the loading state, so that the Operations panel below keeps its note after a press. */
+  const load = async () => {
+    setShown({ kind: "waiting" })
+    const outcome = await read()
+    if (outcome) setShown(outcome.kind === "answer" ? { kind: "answer", answer: outcome.answer } : { kind: "silent" })
+  }
+  /** Reads the answer again without the loading state, so that the panels keep their note after a press, and says whether it is shown. */
   const reread = async () => {
-    const outcome = await fetchModels(new AbortController().signal)
-    if (outcome.kind === "answer") setShown({ kind: "answer", answer: outcome.answer })
+    if (shown().kind !== "answer") return false
+    const outcome = await read()
+    if (outcome?.kind !== "answer" || startingSince !== undefined && Date.now() - startingSince < keepWhileStarting) return false
+    setShown({ kind: "answer", answer: outcome.answer })
+    return true
   }
+  // The schedule of the copies looks while this page is open too. What it has found is shown as soon as the notice above every page has it.
+  const again = () => { if (!document.hidden) void reread() }
+  document.addEventListener("visibilitychange", again)
   onMount(() => void load())
-  onCleanup(() => running?.abort())
+  onCleanup(() => {
+    left = true
+    running?.abort()
+    clearTimeout(timer)
+    document.removeEventListener("visibilitychange", again)
+  })
 
   return (
     <>
@@ -95,7 +128,7 @@ export function ModelsPage(): JSX.Element {
         <Match when={shown().kind === "answer" && (shown() as Extract<Shown, { kind: "answer" }>)}>
           {(done) => <>
             <Show when={readHealth(done().answer)} fallback={<p class="kos-hint">Workspace health unavailable for this read.</p>}>
-              {(health) => <><HealthPanel health={health()} /><OperationsPanel changed={reread} /></>}
+              {(health) => <><HealthPanel health={health()} changed={reread} /><OperationsPanel changed={reread} /></>}
             </Show>
             <Answer answer={done().answer} />
           </>}

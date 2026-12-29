@@ -25,7 +25,7 @@ test("the notice stands above every page, is written once, and Storage and backu
   let now: Record<string, unknown> = old
   await answerWith(page, () => now)
   await open("/")
-  const notice = page.getByRole("status").filter({ hasText: "The last copy of this library is 3 days old: the backup disk isn't connected." })
+  const notice = page.getByRole("status").filter({ hasText: "The last copy of this library is 3 days old: the backup disk wasn't connected when it was last looked for." })
   await expect(notice).toContainText("The last copy lacks 2 original files")
   await notice.evaluate((region) => {
     new MutationObserver(() => region.setAttribute("data-rewritten", "")).observe(region, { childList: true, characterData: true, subtree: true })

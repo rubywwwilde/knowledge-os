@@ -9,8 +9,8 @@
 - While that question is open the first listing of the disk blocks without an end, and `is_dir`, `access` and `ismount` say that all is well. So
   each touch is a process of its own with a limit (`touch`), and the app is closed only after one has written, read and removed a file.
 - The disk is known by the UUID of its volume. macOS mounts another disk of the same name at the same place, and the same disk at another one.
-- One writer a file: a look writes `care.json`, which the server reads, and `care-own.json`, what only this program needs. The window «Копия на
-  диск» writes `care-request.json`, which the next look takes away.
+- One writer a file: a look writes `care.json` and `care-own.json`, and the server reads both. The window «Копия на диск» and the program that the
+  page's server starts (`updater.py disk choose|copy`, SPEC-359) write `care-request.json`, which the next look takes away.
 
 The copy itself is `store backup` (SPEC-329). Nothing here deletes a copy.
 """
@@ -57,11 +57,13 @@ WISH_HOURS = 24             # and a copy it could not have at once is made as so
 ANSWER_WAIT_S = 300         # a person who has pressed a button is there to answer macOS: the look asks again for so long
 MOUNT_WAIT_S = 30           # after waking and at login a disk may still be on its way
 START_WAIT_S = 120          # at login the app may still be starting
+TAKE_WAIT_S = 60            # the program that the page's server starts sees to it for so long that a look takes the wish
+KICK_S = 5                  # and starts the agent again after so long
 STUCK_S = 600               # a copy whose program has used no processor time for so long hangs on its disk
 WATCH_S = 5                 # and how often that is looked at, and a disk that is on its way
 COMMAND_LIMIT_S = 60        # diskutil, launchctl, codesign
 
-CARE, OWN, REQUEST, LOCK = "care.json", "care-own.json", "care-request.json", "care.lock"
+CARE, OWN, REQUEST, LOCK, REQUEST_LOCK = "care.json", "care-own.json", "care-request.json", "care.lock", "care-request.lock"
 TOP = "Knowledge OS — копии"
 PROBE = ".knowledge-os-probe"
 CODE = r"[a-z]+(_[a-z]+)*"          # of the updater's reasons
@@ -598,23 +600,41 @@ def chosen(own: dict) -> dict | None:
     return disk if isinstance(disk, dict) and disk.get("uuid") else None
 
 
+def has_copy(own: dict, last: dict, now: float) -> bool:
+    """Does a copy lie on the chosen disk? Also the one of a look that was cut: the copy is a process of its own and may have come to its end. Not
+    when the disk was chosen since: that look and its copy were the former disk's. The page's server asks the same (CopyDisk.ts)."""
+    disk = chosen(own) or {}
+    return bool(disk.get("ready")) or bool(disk) and not disk.get("new") and finished_since(last, own.get("closing"), now)
+
+
+@contextlib.contextmanager
+def _one_by_one(state: Path):
+    """For `care-request.json`: the window and the page may ask at the same moment, or while a look takes the wish before theirs. Without it the
+    later wish could be mixed with the earlier one, or go with it unread."""
+    with open(Path(state) / REQUEST_LOCK, "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def take_request(state: Path, own: dict, now: float) -> dict:
-    """What the window asked for: `{id, pressed, met}`, or `{}`. `pressed`: the person is there. `met`: a copy has come to its end since, the
-    schedule's own. Otherwise the wish is kept, and a chosen disk however old the request is. Both are written down before the request goes: a
-    look may be killed while macOS waits for its answer."""
-    asked = read(state, REQUEST)
-    if asked:
-        at, disk = asked.get("at"), chosen(asked)
-        met = not disk and finished_since(last_copy(state), at, now)
-        if disk:
-            own["disk"] = {**disk, "at": stamp(now), "ready": False, "new": True}
-            own.pop("failed", None)         # that was another disk, or the person has put this one right
-        if not met:
-            own["wish"] = at
-        write(state, OWN, own)
-        asked = {"id": asked.get("id"), "pressed": not met and hours_since(at, now) * 3600 <= REQUEST_LIVES_S, "met": met}
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(Path(state) / REQUEST)
+    """What the window or the page asked for: `{id, pressed, met}`, or `{}`. `pressed`: the person is there. `met`: a copy has come to its end
+    since on the chosen disk, the schedule's own. Otherwise the wish is kept, and a chosen disk however old the request is. Both, and in `asked`
+    whose wish this look has to answer, are written down before the request goes: a look may be killed while macOS waits for its answer."""
+    with _one_by_one(state):
+        asked = read(state, REQUEST)
+        if asked:
+            at, disk = asked.get("at"), chosen(asked)
+            met = not disk and has_copy(own, last_copy(state), now) and finished_since(last_copy(state), at, now)
+            if disk:
+                own["disk"] = {**disk, "at": stamp(now), "ready": False, "new": True}
+                own.pop("failed", None)         # that was another disk, or the person has put this one right
+            if not met:
+                own["wish"] = at
+            own["asked"] = {"id": asked.get("id"), "at": at}
+            write(state, OWN, own)
+            asked = {"id": asked.get("id"), "pressed": not met and hours_since(at, now) * 3600 <= REQUEST_LIVES_S, "met": met}
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(Path(state) / REQUEST)
     return asked
 
 
@@ -683,6 +703,10 @@ def look(config, now: float) -> dict:
         clock = lambda: now + time.time() - began   # noqa: E731 - a copy may take hours, and what it leaves is then later than `now`
         asked = take_request(state, own, now)
         pressed, disk = asked.get("pressed", False), chosen(own)
+        # A wish whose look was killed: this one answers for it, unless the copy of that look, a process of its own, is still at work.
+        copying = "closing" in own and (updater.lock_info(state) or {}).get("kind") == "store"
+        left = None if asked or copying else own.get("asked")
+        came = bool(left) and has_copy(own, last_copy(state), now) and finished_since(last_copy(state), left.get("at"), now)
 
         def end(cause, reason=None, copied=False) -> dict:
             """Writes what this look found. `cause` as it was before keeps the moment since when."""
@@ -695,6 +719,12 @@ def look(config, now: float) -> dict:
                 care["reason"] = reason
             if asked:
                 own["answer"] = {"id": asked["id"], "cause": cause, "reason": care.get("reason"), "since": care["causeSince"], "copied": copied or asked["met"]}
+            elif left:
+                made = copied or came
+                own["answer"] = {"id": left["id"], "cause": None if made else "copy_failed", "reason": None if made else "interrupted",
+                                 "since": None if made else at, "copied": made}
+            if asked or left:
+                own.pop("asked", None)
             write(state, CARE, care)
             write(state, OWN, own)
             _tell(config, own, clock(), bool(asked.get("met") or copied and wish))
@@ -730,7 +760,8 @@ def look(config, now: float) -> dict:
             reason = "update_incomplete" if held else "disk_not_chosen" if ctx.ready else "not_set_up" if ctx.setup is None else "pointer_unreadable"
         elif due:
             folder, found = reach_waiting(disk, not disk["ready"], not pressed)
-            while pressed and found.get("cause") == "disk_silent" and time.monotonic() - started < ANSWER_WAIT_S:
+            # A later wish ends this wait: the next look, right after this one, takes it.
+            while pressed and found.get("cause") == "disk_silent" and time.monotonic() - started < ANSWER_WAIT_S and not (state / REQUEST).exists():
                 time.sleep(1)
                 folder, found = reach(disk, not disk["ready"])
             cause, reason = found.get("cause"), found.get("reason")
@@ -784,6 +815,15 @@ def look(config, now: float) -> dict:
         cause = "disk_silent" if stuck else _true_cause(folder, reason)
         log(10, "CARE_LOOKED", cause=cause, due=True, asked=pressed, reason=reason)
         return end(cause, reason)
+
+
+def look_on(config) -> None:
+    """A look, and one more for a wish that was written meanwhile: launchd starts no second one beside it, a copy takes hours, and then the wish
+    would lie there until the next hour."""
+    while True:
+        held = updater.incomplete(config)       # after it the programs in the small folder may be others (`take_back`)
+        if not look(config, time.time()) or held or not (Path(config.state) / REQUEST).exists():
+            return
 
 
 def _true_cause(folder: Path, reason: str) -> str:
@@ -902,8 +942,8 @@ def words(config, now: float | None = None) -> list:
     if chosen(asked):               # and no look has taken it yet
         own["disk"] = {**asked["disk"], "at": asked.get("at"), "ready": False, "new": True}
     disk, copied = chosen(own), moment(last.get("finished")) is not None
-    if disk and not disk.get("new") and finished_since(last, own.get("closing"), now):       # its look was cut, and the next one will see it
-        disk["ready"] = True
+    if disk:
+        disk["ready"] = has_copy(own, last, now)        # the next look will see it too
     lines = []
     if own.get("down") and _not_loaded(config):         # Status starts it before it speaks, and only the next look takes the note back
         lines.append("Knowledge OS после копии не запустилась. В течение часа попытка повторится сама. Если и тогда не запустится, выйдите из системы и войдите снова.")
@@ -1009,6 +1049,124 @@ def _tell(config, own: dict, now: float, copied: bool) -> None:
         notify(alarm)
 
 
+# ---- what the person asks for ------------------------------------------------------------------------------------------------
+
+def _refusal(config, ctx) -> str | None:
+    """Why no copy can be asked for in this installation at all, as a code; None when it can."""
+    if not ctx.ready:
+        return "not_set_up" if ctx.setup is None else "pointer_unreadable"
+    try:
+        _label(config)
+    except updater.StepFailed:
+        return "launch_label_unknown"
+    return None
+
+
+def _disk_named(state: Path) -> bool:
+    return bool(chosen(read(state, OWN)) or chosen(read(state, REQUEST)))
+
+
+def _wish(config, ctx, disk: dict | None) -> dict:
+    """Writes down that a copy is wanted now, and on which disk when one was taken from the list (`disks`). The later wish takes the place of one
+    that no look has taken yet, and keeps its disk when it names none: the person has seen that one named."""
+    if disk:
+        disk = {**disk, "folder": str(Path(disk["mount"]) / TOP / f"копии-{ctx.install[:8]}")}
+        del disk["mount"]
+    with _one_by_one(config.state):
+        disk = disk or chosen(read(config.state, REQUEST))
+        ops = read(config.state, "ops.json")
+        if disk and "notice_after_days" not in ops:
+            write(config.state, "ops.json", {**ops, "notice_after_days": NOTICE_AFTER_DAYS})
+        asked = {"id": uuid.uuid4().hex, "at": stamp(time.time()), **({"disk": disk} if disk else {})}
+        write(config.state, REQUEST, asked)
+    return asked
+
+
+def _kick(service: str) -> None:
+    """The agent looks now, unless a look is at work."""
+    run(["/bin/launchctl", "kickstart", service])
+
+
+# ---- the page ----------------------------------------------------------------------------------------------------------------
+# `updater.py disk list|choose|copy`, as the page's server starts them. One JSON line on stdout is the answer. A program that ends without one
+# has failed, and the log has the kind of the failure.
+
+@contextlib.contextmanager
+def _failure_logged():
+    try:
+        yield
+    except Exception as error:
+        log(10, "CARE_FAILED", reason=type(error).__name__)
+        raise
+
+
+def _line(say, **values) -> None:
+    say(json.dumps({"format": 1, **values}))        # ASCII alone: whatever letters a disk's name has, it can be printed
+
+
+@_failure_logged()
+def disk_list(config, say=print) -> int:
+    ctx = store_copy.Context(config.state, config.clone)
+    if not ctx.ready:       # where the library lies is not known, so neither is which disk is another one: that is not an empty list
+        _line(say, refused=_refusal(config, ctx))
+        return 1
+    _line(say, disks=[{key: disk[key] for key in ("uuid", "name", "free", "encrypted")} for disk in disks(ctx.roots.values())])
+    return 0
+
+
+def disk_choose(config, wanted: str, unencrypted: bool, say=print) -> int:
+    return _press(config, say, wanted, unencrypted)
+
+
+def disk_copy(config, say=print) -> int:
+    return _press(config, say)
+
+
+@_failure_logged()
+def _press(config, say, wanted: str | None = None, unencrypted: bool = False) -> int:
+    """A button of the page: writes the wish down as the window does, says so in one line, and sees to it that a look takes it. `wanted`: the
+    UUID of a disk that must stand in the list at this moment; None for a copy to the chosen one."""
+    with contextlib.suppress(OSError):      # it leads a session already
+        os.setsid()                         # the copy closes the server, and launchd then ends every program of the server's group
+    ctx = store_copy.Context(config.state, config.clone)
+    refused, disk = _refusal(config, ctx), None
+    if refused is None and wanted is None:
+        refused = None if _disk_named(config.state) else "disk_not_chosen"
+    elif refused is None:
+        disk = next((disk for disk in disks(ctx.roots.values()) if disk["uuid"] == wanted), None)
+        refused = "disk_not_found" if disk is None else None if disk["encrypted"] or unencrypted else "disk_not_encrypted"
+    if refused is None and make_app() is None:
+        refused = "app_failed"
+    if refused is not None:
+        _line(say, refused=refused)
+        return 1
+    service, asked = _service(_label(config)), _wish(config, ctx, disk)
+    _line(say, id=asked["id"])
+    _let_go()
+    _see_it_taken(config, asked, service)
+    return 0
+
+
+def _let_go() -> None:
+    """The server has its line and may be gone soon: nothing is read from it or written to it any more, and it sees the end of the output."""
+    nowhere = os.open(os.devnull, os.O_RDWR)
+    for number in range(3):
+        os.dup2(nowhere, number)
+
+
+def _see_it_taken(config, asked: dict, service: str) -> None:
+    """Loads the agent, also one that is switched off in Login Items, and starts it again until a look has taken the wish or a later one has its
+    place. Not for longer than `TAKE_WAIT_S`: a look that is at work until then takes it at its end (`look_on`)."""
+    end, pause = time.monotonic() + TAKE_WAIT_S, 1          # an agent that was loaded just now looks by itself
+    write_agent(config, asked=True)
+    while time.monotonic() < end:
+        time.sleep(pause)
+        if read(config.state, REQUEST).get("id") != asked["id"]:
+            return
+        _kick(service)
+        pause = KICK_S
+
+
 # ---- «Копия на диск» ----------------------------------------------------------------------------------------------------------
 
 class NoWindow(Exception):
@@ -1069,16 +1227,12 @@ def disk_window(config, say=print) -> int:
 
 def _disk_window(config, say) -> int:
     ctx = store_copy.Context(config.state, config.clone)
-    if not ctx.ready:
-        say("Копия не сделана: " + why("copy_failed", "not_set_up" if ctx.setup is None else "pointer_unreadable"))
+    refused = _refusal(config, ctx)
+    if refused is not None:
+        say("Копия не сделана: " + why("copy_failed", refused))
         return 1
-    try:
-        service = _service(_label(config))
-    except updater.StepFailed:
-        say("Копия не сделана: " + why("copy_failed", "launch_label_unknown"))
-        return 1
-    answer = "Другой диск…"
-    if chosen(read(config.state, OWN)) or chosen(read(config.state, REQUEST)):
+    service, answer = _service(_label(config)), "Другой диск…"
+    if _disk_named(config.state):
         answer = window("\n\n".join(words(config)), ["Другой диск…", "Закрыть", "Сделать копию сейчас"], "Закрыть")
         if answer is None:
             return 0
@@ -1089,33 +1243,26 @@ def _disk_window(config, say) -> int:
             return 0
         if not _answered().exists() and window(BEFORE_FIRST, ["Отмена", "Продолжить"], "Отмена") is None:
             return 0
-        disk["folder"] = str(Path(disk.pop("mount")) / TOP / f"копии-{ctx.install[:8]}")
     if make_app() is None:
         say("Не получилось создать программу Knowledge OS для копий. Ничего не изменено. (app_failed)")
         return 1
-    disk = disk or chosen(read(config.state, REQUEST))      # one that no look has taken yet: the window has just named it
-    asked = {"id": uuid.uuid4().hex, "at": stamp(time.time()), **({"disk": disk} if disk else {})}
-    write(config.state, REQUEST, asked)
-    if disk:
-        ops = read(config.state, "ops.json")
-        if "notice_after_days" not in ops:
-            write(config.state, "ops.json", {**ops, "notice_after_days": NOTICE_AFTER_DAYS})
+    asked = _wish(config, ctx, disk)
     write_agent(config, asked=True)
     return _wait_for(config, asked, service, say)
 
 
 def _wait_for(config, asked: dict, service: str, say) -> int:
     """Until the look has answered. It is started again while the request lies there: the schedule's own look, or its copy, may just have been at
-    work. A look that has taken the request and is gone without an answer was killed; the copy may still have come to its end."""
+    work. A look that has taken the request and is gone without an answer was killed; the copy may still have come to its end. A wish of the page
+    can take the place of this one, and then its answer ends the wait."""
     say("Сейчас проверяется диск, потом делается копия. На это время Knowledge OS закрывается и потом откроется сама. Это окно можно закрыть.")
     state = Path(config.state)
 
     def met(own) -> bool:
-        """Is there a new copy, though no look has said so: of the look that was killed, or for the plain wish the schedule's own. The look that
-        was killed before it took a chosen disk made its copy on the former one."""
-        last, disk, plain = last_copy(state), own.get("disk") or {}, "disk" not in asked
-        its = plain or disk.get("uuid") == asked["disk"]["uuid"] and not disk.get("new")
-        return its and finished_since(last, own.get("closing"), time.time()) or plain and finished_since(last, asked["at"], time.time())
+        """Is there a new copy, though no look has said so: of the look that was killed, or the schedule's own. The look that was killed before it
+        took a chosen disk made its copy on the former one."""
+        last, now, its = last_copy(state), time.time(), "disk" not in asked or (chosen(own) or {}).get("uuid") == asked["disk"]["uuid"]
+        return its and has_copy(own, last, now) and finished_since(last, asked["at"], now)
     kicked, idle_since, text = time.monotonic() - 8, None, None         # an agent that was loaded just now looks by itself
     while True:
         answer = read(state, OWN).get("answer") or {}
@@ -1131,7 +1278,8 @@ def _wait_for(config, asked: dict, service: str, say) -> int:
             if not idle or updater.lock_info(state) is not None:
                 idle_since = None
             elif not waiting:
-                answer, text = {"copied": met(own)}, why("copy_failed", "interrupted")
+                if "asked" in own or not answer:        # else the page has asked after this window
+                    answer, text = {"copied": met(own)}, why("copy_failed", "interrupted")
                 break
             elif idle_since is not None and kicked - idle_since > 60:
                 answer, text = {"copied": met(own)}, NOT_STARTED
@@ -1139,7 +1287,7 @@ def _wait_for(config, asked: dict, service: str, say) -> int:
             elif idle_since is None:
                 idle_since = kicked
             if waiting:
-                run(["/bin/launchctl", "kickstart", service])
+                _kick(service)
         time.sleep(1)
     if answer.get("copied"):
         for line in words(config):
@@ -1164,7 +1312,7 @@ def main(argv: list) -> int:
     try:
         place = read(args.state, "launcher-config.json")
         config = updater.Config(clone=Path(place["clone"]), state=args.state, plist=Path(place["plist"]))
-        refresh_visible(config) if args.command == "refresh" else look(config, time.time())
+        refresh_visible(config) if args.command == "refresh" else look_on(config)
     except Exception as error:   # noqa: BLE001 - the next hour looks again; the log has the kind and never a path, which would name the disk
         log(10, "CARE_FAILED", reason=type(error).__name__)
         return 1

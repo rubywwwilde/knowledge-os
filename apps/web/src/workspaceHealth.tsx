@@ -1,6 +1,7 @@
 import { browserFetch } from "./replica.ts"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { lostSentence } from "./copyAge.ts"
+import { CopyDisk } from "./copyDisk.tsx"
 import { copyHealthSeen } from "./copyNotice.tsx"
 import type { Health } from "./models.ts"
 import { api } from "./workspace.ts"
@@ -34,7 +35,8 @@ const stages: Record<string, string> = {
 }
 const serviceNames = ["pipeline", "search", "graph"] as const
 
-export function HealthPanel(props: { readonly health: Health }) {
+/** `changed`: the page reads this health again, all of it, and says whether it could. */
+export function HealthPanel(props: { readonly health: Health; readonly changed: () => Promise<boolean> }) {
   const h = () => props.health
   const backup = () => h().backup
   // Opens when the notice becomes due, and not again at every read: the person may have closed it.
@@ -99,9 +101,10 @@ export function HealthPanel(props: { readonly health: Health }) {
       <Show when={backup().verifiedAt} fallback={<p>Last verified backup unknown · {copyWords[backup().reason ?? ""] ?? words(backup().reason)}</p>}>
         {(at) => <p>Last verified backup · {when(at())} · snapshot age {duration(backup().ageMs)}</p>}
       </Show>
-      <Show when={backup().cause === "no_schedule"}><p>Knowledge OS doesn't make daily copies by itself yet: no disk has been chosen for them.
+      {/* Where this install has the programs for it, the disk is chosen here; where it has not, the window in the home folder stays the way. */}
+      <CopyDisk backup={backup()} changed={props.changed} fallback={<Show when={backup().cause === "no_schedule"}><p>Knowledge OS doesn't make daily copies by itself yet: no disk has been chosen for them.
         Connect an external disk and open «Копия на диск» in the folder “Knowledge OS” in your home folder. A second installation on this Mac has its port
-        after that name.</p></Show>
+        after that name.</p></Show>} />
       <Show when={lostSentence(backup())}>{(sentence) => <p>{sentence()}</p>}</Show>
       <p class="kos-hint">Source · {words(backup().source)}. Freshness {words(backup().freshness)} · {words(backup().freshnessReason)}.
         Restorability {words(backup().restorability)} · {words(backup().restoreReason)}.</p>
@@ -142,7 +145,7 @@ const changeWords = (group: Operations["groups"][number]) =>
   group.class === "owner" || group.state === "skipped" || noPressHelps.has(group.check ?? "") ? toChange[group.check ?? ""] ?? toChange[group.reason] ?? null : beforePress[group.reason] ?? null
 
 /** `changed` is called after each press has been answered, so that the page's health card is read again and does not stay as it was. */
-export function OperationsPanel(props: { readonly changed?: () => void | Promise<void> } = {}) {
+export function OperationsPanel(props: { readonly changed?: () => Promise<unknown> } = {}) {
   const [ops, setOps] = createSignal<Operations | undefined>()
   const [problem, setProblem] = createSignal("")        // what the read of the status could not give
   const [note, setNote] = createSignal("")              // the answer to the last press: kept until the next press

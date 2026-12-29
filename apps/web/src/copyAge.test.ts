@@ -1,6 +1,6 @@
 import { afterEach, assert, beforeEach, describe, it, vi } from "@effect/vitest"
 import { readFileSync } from "node:fs"
-import { askEvery, copySentence, type CopyWatchDeps, createCopyWatch, lostSentence, noticeLines } from "./copyAge.ts"
+import { askEvery, causeByButton, copyPlace, copySentence, type CopyWatchDeps, createCopyWatch, lostSentence, noticeLines, notTakenAfterMs, notTakenSentence, refusalSentence } from "./copyAge.ts"
 import type { Health } from "./models.ts"
 
 type Backup = Health["backup"]
@@ -16,18 +16,18 @@ const head = "The last copy of this library is 3 days old: "
 describe("the words of the notice about copies", () => {
   it("says the age and each cause in its own sentence", () => {
     const sentences = {
-      disk_away: "the backup disk isn't connected. Connect it, and the next copy is made by itself, usually within an hour. " +
-        "If you have erased or replaced it, choose the disk again in «Копия на диск».",
+      disk_away: "the backup disk wasn't connected when it was last looked for. Connect it, and the next copy is made by itself, usually within an hour. " +
+        "If you have erased or replaced it, choose the disk again in Models, Storage and backup.",
       disk_refused: "macOS doesn't let Knowledge OS use the backup disk. Allow it in System Settings → Privacy & Security → Files & Folders → " +
         "Knowledge OS → Removable Volumes. macOS asks for this Mac's password there.",
       disk_silent: "the backup disk doesn't answer. macOS may be waiting for your answer on the screen of this Mac. If there is no question, unplug the disk and connect it again.",
-      no_room: "the backup disk hasn't enough free space for another copy. Free some space on it, or choose another disk in «Копия на диск».",
-      disk_rights: "this user of the Mac may not write to the backup disk. Choose another disk in «Копия на диск».",
-      disk_readonly: "the backup disk is read-only. Choose another disk in «Копия на диск».",
+      no_room: "the backup disk hasn't enough free space for another copy. Free some space on it, or choose another disk in Models, Storage and backup.",
+      disk_rights: "this user of the Mac may not write to the backup disk. Choose another disk in Models, Storage and backup.",
+      disk_readonly: "the backup disk is read-only. Choose another disk in Models, Storage and backup.",
       graph_running: "the graph has been running since <2026-12-26T14:00>. When it ends, the next copy is made by itself, usually within an hour.",
       tab_open: "Knowledge OS is open in a browser. Close all its pages, and the next copy is made by itself, usually within an hour.",
       app_not_running: "Knowledge OS didn't answer when it was time for a copy. Now that it runs, the next copy is made by itself, usually within an hour.",
-      copy_failed: "the last attempt failed. Check that the backup disk is connected, then make a copy now in «Копия на диск». " +
+      copy_failed: "the last attempt failed. Check that the backup disk is connected, then make a copy now in Models, Storage and backup. " +
         "If it fails again, tell whoever helps you.",
       schedule_silent: "the schedule for copies hasn't run since <2026-12-26T14:00>. If this Mac was asleep or off, it runs again within an hour. " +
         "Otherwise check that this Mac's own disk isn't full and that Knowledge OS is switched on in System Settings → General → Login Items.",
@@ -44,19 +44,19 @@ describe("the words of the notice about copies", () => {
     const sentences = {
       update_incomplete: "an update or restore of Knowledge OS hasn't ended, and no copy is made until it has. Open «Состояние» to see what it waits for.",
       busy: "an update, a restore or another copy was at work when it was time for this one. When it has ended, the next copy is made by itself, usually within an hour.",
-      disk_not_chosen: "no disk is chosen for the copies. Connect an external disk and open «Копия на диск».",
+      disk_not_chosen: "no disk is chosen for the copies. Connect an external disk and choose it in Models, Storage and backup.",
       not_set_up: "this installation isn't set up for copies and updates. Run setup, as the installation guide says.",
       pointer_unreadable: "the record of where the library is can't be read, and without it Knowledge OS won't start again. " +
         'The command "store restore" with the number of the last copy brings it back.',
-      backup_folder_missing: "the folder with the copies isn't on the backup disk. Put it back, or choose the disk again in «Копия на диск».",
-      backup_folder_unsuitable: "the folder on the backup disk isn't suitable for the copies of this library. Choose another disk in «Копия на диск».",
+      backup_folder_missing: "the folder with the copies isn't on the backup disk. Put it back, or choose the disk again in Models, Storage and backup.",
+      backup_folder_unsuitable: "the folder on the backup disk isn't suitable for the copies of this library. Choose another disk in Models, Storage and backup.",
       io_error: "at the last attempt a file or a disk couldn't be read or written. Check that the backup disk is connected: then it is tried again by itself.",
       store_in_use: "at the last attempt the library's data was still open in a program. It is tried again by itself.",
       port_in_use: "at the last attempt another program was using the address of Knowledge OS. It is tried again by itself.",
       interrupted: "the last attempt was interrupted. It is tried again by itself.",
       launch_label_unknown: "the file macOS starts Knowledge OS with can't be read. Give the code launch_label_unknown to whoever helps you.",
       ...Object.fromEntries(["copy_mismatch", "constructor"].map((code) => [code, `the last attempt failed with the code ${code}. Check that the backup disk ` +
-        "is connected, then make a copy now in «Копия на диск». If it fails again, give this code to whoever helps you."]))
+        "is connected, then make a copy now in Models, Storage and backup. If it fails again, give this code to whoever helps you."]))
     }
     for (const [causeReason, sentence] of Object.entries(sentences)) assert.strictEqual(say({ cause: "copy_failed", causeReason }), head + sentence)
     // A disk that is plugged in has another step than one that isn't.
@@ -213,5 +213,34 @@ describe("when the page asks for the age of the last copy", () => {
     assert.deepEqual(world.shown.at(-1), [])
     await vi.advanceTimersByTimeAsync(askEvery - 1)
     assert.strictEqual(world.asked, 1)                        // counted from the page's reading, so no second poll beside it
+  })
+})
+
+describe("the words of a press on the page (SPEC-359)", () => {
+  it("names the cause of a refused press, and a code it does not know gives the plain failure", () => {
+    assert.strictEqual(refusalSentence("disk_not_found"), "that disk isn't connected any more. Connect it and look for the disks again, or choose another one.")
+    assert.include(refusalSentence("app_failed"), "app_failed")
+    assert.include(refusalSentence("not_set_up"), "Run setup")
+    assert.include(refusalSentence("surprise_code"), "with the code surprise_code")
+  })
+
+  it("names the press beside its button wherever a copy comes by itself, and nowhere above the pages", () => {
+    const press = "; “Make a copy now” makes one at once."
+    const beside = (over: Partial<Backup>) => causeByButton(backup({ causeSince: null, ...over }), false)
+    for (const cause of ["disk_away", "graph_running", "tab_open", "app_not_running"]) {
+      assert.strictEqual(beside({ cause }), say({ cause, causeSince: null }).slice(head.length).replace("within an hour.", `within an hour${press}`), cause)
+    }
+    for (const causeReason of ["io_error", "store_in_use", "port_in_use", "interrupted"]) {
+      assert.include(beside({ cause: "copy_failed", causeReason }), `by itself${press}`, causeReason)
+    }
+    for (const cause of ["disk_refused", "no_room", "schedule_silent", "cause_unknown"]) assert.strictEqual(beside({ cause }), say({ cause, causeSince: null }).slice(head.length), cause)
+    for (const cause of [null, "no_schedule", "moon_phase"]) assert.isUndefined(beside({ cause }))
+    assert.notInclude(noticeLines(backup({ cause: "tab_open" })).join(" "), "makes one at once")
+  })
+
+  it("sends the person to the page, in the words the notice and the page share", () => {
+    assert.strictEqual(copyPlace, "Models, Storage and backup")
+    assert.include(notTakenSentence, "Login Items")
+    assert.strictEqual(notTakenAfterMs, 120_000)
   })
 })

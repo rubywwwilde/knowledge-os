@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout, suppress
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -29,7 +30,7 @@ NOW = 1_780_000_000.0       # any moment
 INSTALL = "0123456789abcdef0123456789abcdef"
 DISK = 'Архив "новый" \\ 1'
 UUID, OTHER = "E861EC5C-4FD9-3DEE-9026-7177A9364D88", "71432869-F82B-45CF-B0AD-9AC1FD076534"
-AT_WORK, VOLUMES = care.at_work, care._volumes      # the real ones: `Case` has stand-ins for them
+AT_WORK, VOLUMES, PAUSE = care.at_work, care._volumes, time.sleep       # the real ones: `Case` has stand-ins for them
 
 
 class Killed(BaseException):
@@ -670,6 +671,157 @@ class Look(Case):
         self.assertEqual((self.look(3)["cause"], self.copies()), (None, 0))
 
 
+    def test_whose_wish_a_look_has_taken(self):
+        """`asked` stands while the look is at work and goes with its answer, however it ends."""
+        during = []
+
+        def command(config, *words):
+            during.append((self.read("care-own.json").get("asked"), (self.state / care.REQUEST).exists()))
+            return self.command(config, *words)
+        with mock.patch.object(care, "command", command):
+            for graph, copied in ((False, True), (True, False)):
+                self.chosen()
+                self.copied(NOW - HOUR)
+                self.work["graph"] = graph
+                self.ask(0)
+                self.look(0)
+                own = self.read("care-own.json")
+                self.assertEqual((own["answer"]["id"], own["answer"]["copied"], "asked" in own), ("a", copied, False))
+        self.assertEqual(during, [({"id": "a", "at": care.stamp(NOW)}, False)])
+
+    def test_the_next_look_answers_for_one_that_was_killed(self):
+        """While macOS waited for its answer: nothing was copied, or the next look makes the copy. Or during the copy, which came to its end."""
+        for graph, copied in ((True, False), (False, True)):
+            with self.subTest(graph=graph):
+                self.ask(0, self.disk())
+                with mock.patch.object(care, "probe", side_effect=Killed):
+                    self.assertRaises(Killed, self.look, 0)
+                self.assertEqual(self.read("care-own.json")["asked"], {"id": "a", "at": care.stamp(NOW)})
+                self.work["graph"] = graph
+                self.look(1)
+                own = self.read("care-own.json")
+                self.assertEqual((own["answer"]["id"], own["answer"]["cause"], own["answer"]["reason"], own["answer"]["copied"], "asked" in own),
+                                 ("a", None if copied else "copy_failed", None if copied else "interrupted", copied, False))
+        self.said = []
+        self.ask(5)
+        self.killed(5)
+        lock = updater.UpdaterLock(self.state)
+        self.assertTrue(lock.acquire("store"))          # the copy is a process of its own, and still at work
+        self.look(6)
+        self.assertEqual(self.read("care-own.json")["asked"]["at"], care.stamp(NOW + 5 * HOUR))
+        lock.release()
+        self.look(7)
+        own = self.read("care-own.json")
+        self.assertEqual((own["answer"]["copied"], "asked" in own, self.copies()), (True, False, 1))
+        answer = own["answer"]
+        self.look(8)
+        self.assertEqual(self.read("care-own.json")["answer"], answer)
+
+    def test_the_look_that_ended_a_request_answers_it_once(self):
+        """What holds the next copy back now is in `care.json` alone: a second record of it would keep a cause that has gone."""
+        self.chosen()
+        self.copied(NOW - HOUR)
+        self.probes = [{"cause": "disk_away", "reason": "disk_not_mounted"}]
+        self.ask(0)
+        self.look(0)
+        answer = self.read("care-own.json")["answer"]
+        self.assertEqual(answer, {"id": "a", "cause": "disk_away", "reason": "disk_not_mounted", "since": care.stamp(NOW), "copied": False})
+        self.probes, self.work["graph"] = [{"cause": None, "free": 10 ** 12}], True
+        self.assertEqual((self.look(1)["cause"], self.read("care-own.json")["answer"]), ("graph_running", answer))
+        self.work["graph"] = False
+        self.assertEqual((self.look(2)["cause"], self.copies(), self.read("care-own.json")["answer"]), (None, 1, answer))
+
+    def test_a_copy_on_the_former_disk_does_not_answer_for_the_chosen_one(self):
+        self.chosen()
+        self.probes = [{"cause": "disk_away"}]
+        self.volumes["disk6s1"] = volume(OTHER, "/Volumes/Второй")
+        self.ask(0, self.disk("Второй", OTHER))
+        self.look(0)
+        self.copied(NOW + HOUR)
+        self.look(2)
+        self.assertEqual((self.read("care-own.json")["answer"]["cause"], self.read("care-own.json")["answer"]["copied"]), ("disk_away", False))
+
+    def test_the_former_disks_copy_does_not_answer_for_a_disk_that_had_no_turn(self):
+        self.chosen()
+        self.copied(NOW)
+        self.volumes["disk6s1"] = volume(OTHER, "/Volumes/Второй")
+        self.ask(1, self.disk("Второй", OTHER))
+        with mock.patch.object(care, "probe", side_effect=Killed):
+            self.assertRaises(Killed, self.look, 1)
+        self.copied(NOW + 1.5 * HOUR)
+        self.work["graph"] = True
+        self.look(2)
+        self.assertEqual((self.read("care-own.json")["answer"]["reason"], self.copies()), ("interrupted", 0))
+
+    def test_a_copy_that_lies_elsewhere_does_not_answer_for_a_killed_look(self):
+        """The chosen disk had its turn and got no copy. One that was made since by a command or an update lies in the former folder."""
+        for closed, copied in ((False, False), (True, True)):       # only the copy of the look itself, which had closed the app, is on that disk
+            with self.subTest(closed=closed):
+                self.chosen(ready=False, asked={"id": "a", "at": care.stamp(NOW)}, **({"closing": care.stamp(NOW + HOUR / 4)} if closed else {}))
+                self.copied(NOW + HOUR / 2)
+                self.work["graph"] = True
+                self.look(1)
+                own = self.read("care-own.json")
+                self.assertEqual((own["answer"]["copied"], own["answer"]["reason"], own["disk"]["ready"]), (copied, None if copied else "interrupted", copied))
+
+    def test_a_copy_that_lies_elsewhere_does_not_meet_a_wish(self):
+        """Pressed for a disk that has none yet, and before a look came an update made its copy in the former folder."""
+        self.chosen(ready=False)
+        self.ask(0)
+        self.copied(NOW + 60)
+        self.work["graph"] = True
+        self.look(0.05)
+        self.assertFalse(self.read("care-own.json")["answer"]["copied"])
+        self.work["graph"] = False
+        self.look(1)
+        self.assertEqual((self.copies(), self.read("care-own.json")["disk"]["ready"]), (1, True))
+
+    def test_what_the_first_version_left_has_no_name_of_a_wish(self):
+        """`care-own.json` of 1.0.0, also one whose look was killed: nothing is answered that nobody waits for."""
+        former = {"id": "z", "cause": "disk_away", "reason": None, "since": care.stamp(NOW), "copied": False}
+        for more in ({}, {"closing": care.stamp(NOW + HOUR)}, {"wish": care.stamp(NOW + HOUR)}):
+            with self.subTest(more=more):
+                self.chosen(answer=former, **more)
+                self.copied(NOW)
+                self.assertNotEqual(self.look(2), {})
+                own = self.read("care-own.json")
+                self.assertEqual((own["answer"], "asked" in own, own["disk"]["ready"]), (former, False, True))
+
+    def test_a_wish_that_is_written_while_a_look_is_at_work(self):
+        """launchd starts no second look beside it, so this one goes on with the wish, and does not leave it for an hour."""
+        self.write("launcher-config.json", {"clone": str(self.config.clone), "plist": str(self.plist)})
+        self.chosen()
+        self.copied(NOW - 30 * HOUR)
+        self.volumes["disk6s1"] = volume(OTHER, "/Volumes/Второй")
+        self.clock, second = NOW, self.disk("Второй", OTHER)
+
+        def command(config, *words):
+            if words[0] == "store" and self.copies() == 0:
+                self.write("care-request.json", {"id": "b", "at": care.stamp(NOW), "disk": second})
+            return self.command(config, *words)
+        with mock.patch.object(care, "command", command):
+            self.assertEqual(care.main(["look", "--state", str(self.state)]), 0)
+        self.assertEqual([words[:2] for words in self.said], [["store", "backup"], ["setup", "--backups"], ["store", "backup"]])
+        self.assertEqual((self.said[1][2], self.read("care-own.json")["answer"]["id"]), (second["folder"], "b"))
+        self.assertFalse((self.state / care.REQUEST).exists())
+        for incomplete, looks in ((False, 2), (True, 1)):       # after a cut update was taken back the programs may be others
+            self.ask(0)
+            with mock.patch.object(care, "look", side_effect=[{"cause": None}, {}]) as look, mock.patch.object(updater, "incomplete", return_value=incomplete):
+                care.look_on(self.config)
+            self.assertEqual(look.call_count, looks)
+
+    def test_a_later_wish_ends_the_wait_for_macos(self):
+        self.ask(0, self.disk())
+        asked = []
+
+        def probe(folder, make=False):
+            asked.append(str(folder))
+            self.write("care-request.json", {"id": "b", "at": care.stamp(NOW), "disk": self.disk()})
+            return {"cause": "disk_silent"}
+        with mock.patch.object(care, "probe", probe), mock.patch.object(care, "ANSWER_WAIT_S", 1):
+            self.assertEqual(self.look(0)["cause"], "disk_silent")
+        self.assertEqual((len(asked), self.read("care-request.json")["id"]), (1, "b"))
+
     def test_a_wish_that_was_met_is_not_told_the_next_day(self):
         self.test_a_wish_that_had_to_wait_and_another_command_has_met()
         self.assertNotIn("wish", self.read("care-own.json"))
@@ -1274,6 +1426,242 @@ class Disks(Case):
         self.assertEqual(care.disks([self.data]), [])       # where the library lies is not known
 
 
+STAND_IN = """
+import os, subprocess, sys
+real, told = subprocess.run, open(os.environ["HOME"] + "/ran", "a", buffering=1)
+told.write(f"{os.getpid()}\\n")
+
+def program(command, **given):          # in place of every program of macOS. Each of them prints something
+    told.write(" ".join(map(str, command)) + "\\n")
+    if "kickstart" in command and "TAKES" in os.environ:
+        os.unlink(os.environ["TAKES"])
+    return real(["/bin/sh", "-c", "echo noise; echo noise >&2"], **given)
+
+subprocess.run = program
+import care, updater
+care.app_whole, care.KICK_S = (lambda app: "NO_APP" not in os.environ), 0.2
+sys.exit(updater.main(sys.argv[1:]))
+"""
+
+
+class Page(Case):
+    """`disk list`, `disk choose` and `disk copy`, as the page's server starts them (SPEC-359)."""
+
+    def setUp(self):
+        super().setUp()
+        self.found = [{"uuid": UUID, "name": DISK, "mount": "/Volumes/" + DISK, "format": "apfs", "encrypted": False, "free": 410 * 10 ** 9},
+                      {"uuid": OTHER, "name": "Второй", "mount": "/Volumes/Второй", "format": "hfs", "encrypted": True, "free": 5}]
+        self.agents = []
+        for patch in (mock.patch.object(care, "disks", lambda roots: [dict(disk) for disk in self.found]), mock.patch.object(care, "make_app", lambda: Path("app")),
+                      mock.patch.object(care.os, "setsid"), mock.patch.object(care, "_let_go"),        # else this test would leave its own output
+                      mock.patch.object(updater, "configure_log")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def look_takes(self, config, asked):
+        self.agents.append((asked, self.read(care.REQUEST)))
+        os.unlink(self.state / care.REQUEST)
+        return True
+
+    def main(self, *words):
+        """`(exit code, what was printed)`"""
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = updater.main(["disk", *words, "--clone", str(self.config.clone), "--state", str(self.state), "--plist", str(self.plist)])
+        return code, out.getvalue()
+
+    def files(self):
+        return {path.name: path.read_bytes() for path in self.state.iterdir() if path.is_file()}
+
+    def test_the_list(self):
+        before = self.files()
+        code, printed = self.main("list")
+        self.assertEqual((code, printed.count("\n"), printed.isascii()), (0, 1, True))
+        self.assertEqual(json.loads(printed), {"format": 1, "disks": [{"uuid": UUID, "name": DISK, "free": 410 * 10 ** 9, "encrypted": False},
+                                                                     {"uuid": OTHER, "name": "Второй", "free": 5, "encrypted": True}]})
+        self.found = []
+        self.assertEqual(json.loads(self.main("list")[1]), {"format": 1, "disks": []})
+        self.assertEqual((self.files(), self.ran, (self.home / "Knowledge OS").exists()), (before, [], False))
+
+    def test_a_press_is_the_wish_of_the_window(self):
+        with mock.patch.object(care, "write_agent", self.look_takes):
+            for words, disk in (("choose", UUID, "--unencrypted"), self.disk()), (("choose", OTHER), {**self.disk("Второй", OTHER), "format": "hfs", "encrypted": True, "free": 5}):
+                code, printed = self.main(*words)
+                asked, wish = self.agents.pop()
+                self.assertEqual((code, json.loads(printed), printed.count("\n"), asked), (0, {"format": 1, "id": wish["id"]}, 1, True))
+                self.assertEqual({**wish["disk"], "free": disk["free"]}, disk)
+                self.assertEqual((wish["at"], self.read("ops.json")), (care.stamp(NOW), {"notice_after_days": 2}))
+            self.chosen()
+            code, printed = self.main("copy")
+            self.assertEqual((code, json.loads(printed)["id"], "disk" in self.agents[0][1]), (0, self.agents[0][1]["id"], False))
+            self.ask(0, self.disk("Второй", OTHER))         # no look has taken that one yet, and the copy is for its disk
+            self.main("copy")
+            self.assertEqual(self.agents[1][1]["disk"], self.disk("Второй", OTHER))
+
+    def test_a_refusal_changes_nothing(self):
+        def refused(code, *words):
+            before = self.files()
+            self.assertEqual(self.main(*words), (1, json.dumps({"format": 1, "refused": code}) + "\n"))
+            self.assertEqual((self.files(), self.agents), (before, []))
+        with mock.patch.object(care, "write_agent", self.look_takes):
+            for words in ((OTHER[:-1],), (OTHER.lower(),), (DISK, "--unencrypted")):
+                refused("disk_not_found", "choose", *words)
+            refused("disk_not_encrypted", "choose", UUID)
+            refused("disk_not_chosen", "copy")
+            with mock.patch.object(care, "make_app", return_value=None):
+                refused("app_failed", "choose", OTHER)
+            with mock.patch.object(self, "_label", side_effect=updater.StepFailed("launch_label_unknown")):
+                refused("launch_label_unknown", "choose", OTHER)
+            self.chosen()
+            for name, code in (("generation.json", "pointer_unreadable"), ("setup.json", "not_set_up")):
+                (self.state / name).unlink()
+                for words in (("choose", OTHER), ("copy",), ("list",)):
+                    refused(code, *words)
+
+    def test_a_failure_has_no_line_and_is_in_the_log(self):
+        self.chosen()
+        with mock.patch.object(care, "write", side_effect=OSError(errno.ENOSPC, "x", "/Volumes/" + DISK)), redirect_stdout(io.StringIO()) as out:
+            self.assertRaises(OSError, care.disk_copy, self.config)
+        self.assertEqual(out.getvalue(), "")
+        self.assertRegex(self.log.read_text(), r"CARE_FAILED\] update=- reason=OSError\n$")
+
+    def test_words_it_does_not_know_open_no_window(self):
+        with mock.patch.object(care, "disk_window", side_effect=AssertionError):
+            for words in (("lists",), ("choose",), ("choose", UUID, OTHER), ("copy", "now")):
+                code, printed = self.main(*words)
+                self.assertEqual((code, printed.startswith("The command does not know the words")), (2, True))
+        with mock.patch.object(care, "disk_window", return_value=0) as window:
+            self.main()
+        window.assert_called_once()
+        program = Path(updater.__file__).read_text()
+        self.assertTrue(care._window_there(self.state / "commands"))
+        self.assertIn("care.disk_list(", program)           # by this the page's server knows such a program
+
+    def test_the_agent_is_started_until_a_look_takes_the_wish(self):
+        """Also one that the person has switched off in Login Items: its file is there and it is not loaded."""
+        self.answers = {"launchctl print": (113, b"")}
+        self.assertTrue(care.write_agent(self.config))
+        self.chosen()
+        for kicks in (3, 1000):
+            with self.subTest(kicks=kicks):
+                self.ran, self.waited, left = [], 0, [kicks]
+
+                def sleep(seconds):
+                    self.waited += seconds
+
+                def run(command, limit=0):
+                    if "kickstart" in str(command):
+                        left[0] -= 1
+                        if left[0] == 0:
+                            os.unlink(self.state / care.REQUEST)
+                    return self.run_program(command, limit)
+                with mock.patch.object(care, "run", run), mock.patch.object(care.time, "sleep", sleep), mock.patch.object(care.time, "monotonic", lambda: self.waited):
+                    self.assertEqual(self.main("copy")[0], 0)
+                commands = [command[1] for command in self.ran]
+                self.assertEqual(commands[:3], ["print", "bootstrap", "kickstart"])
+                self.assertEqual(self.ran[2], ["/bin/launchctl", "kickstart", f"gui/{os.getuid()}/kw.test.backup"])
+                self.assertEqual(commands.count("kickstart"), 3 if kicks == 3 else 13)      # once at first, then every five seconds of a minute
+                self.assertLess(self.waited, 70)
+                self.assertEqual((self.state / care.REQUEST).exists(), kicks != 3)          # it lies there for the next look
+
+    def test_a_later_wish_ends_the_earlier_ones_program(self):
+        self.chosen()
+        self.waited = 0
+
+        def sleep(seconds):
+            self.waited += seconds
+            self.ask(0)         # of the window
+        with mock.patch.object(care, "write_agent", return_value=True), mock.patch.object(care.time, "sleep", sleep), \
+                mock.patch.object(care.time, "monotonic", lambda: self.waited):
+            self.assertEqual(self.main("copy")[0], 0)
+        self.assertEqual((self.waited, self.read(care.REQUEST)["id"]), (1, "a"))
+
+    def test_wishes_at_the_same_moment(self):
+        """Each is written whole, and the last one lies there. One that comes while a look takes the wish before it is left for the next look."""
+        ctx, wishes, failed = store_copy.Context(self.state, self.config.clone), [], []
+
+        def presses():
+            try:
+                for _ in range(4):
+                    wishes.append(care._wish(self.config, ctx, None))
+            except Exception as error:  # noqa: BLE001
+                failed.append(error)
+        threads = [threading.Thread(target=presses) for _ in range(6)]
+        for thread in threads: thread.start()       # noqa: E701
+        for thread in threads: thread.join()        # noqa: E701
+        self.assertEqual((failed, len(wishes)), ([], 24))
+        self.assertIn(self.read(care.REQUEST), wishes)
+        later, write = [], care.write
+
+        def writes(state, name, value):
+            if name == care.OWN and not later:
+                later.append(threading.Thread(target=presses))
+                later[0].start()
+                later[0].join(0.3)
+            write(state, name, value)
+        with mock.patch.object(care, "write", writes):
+            care.take_request(self.state, {}, NOW)
+        later[0].join()
+        self.assertEqual((failed, self.read(care.REQUEST)), ([], wishes[-1]))
+
+    def program(self, *words, **more):
+        """The program itself, started by a shell in place of the server and, unlike there, in its group. For `Popen`."""
+        environment = {**os.environ, **{name: str(value) for name, value in more.items()}}
+        command = [sys.executable, "-B", "-c", STAND_IN, "disk", *words, "--clone", str(self.config.clone), "--state", str(self.state), "--plist", str(self.plist)]
+        return {"args": ["/bin/sh", "-c", '"$@" & wait $!', "sh", *command], "env": environment, "cwd": Path(care.__file__).parent, "stdin": subprocess.DEVNULL,
+                "stderr": subprocess.PIPE, "start_new_session": True}
+
+    def test_nothing_but_the_line_is_printed(self):
+        """launchctl, osacompile and codesign print something, and the program ends well also when nobody reads its line."""
+        self.chosen()
+        before = self.files()
+        with subprocess.Popen(**self.program("copy", NO_APP=1), stdout=subprocess.PIPE) as server:
+            self.assertEqual(server.communicate(timeout=120), (b'{"format": 1, "refused": "app_failed"}\n', b""))
+        self.assertEqual((server.returncode, self.files()), (1, before))
+        self.assertIn("osacompile", (self.home / "ran").read_text())
+        with subprocess.Popen(**self.program("copy", TAKES=self.state / care.REQUEST), stdout=subprocess.PIPE) as server:
+            printed, errors = server.communicate(timeout=120)
+        self.assertEqual((server.wait(), printed.count(b"\n"), set(json.loads(printed)), errors), (0, 1, {"format", "id"}, b""))
+        self.assertIn("launchctl kickstart", (self.home / "ran").read_text())
+        self.assertIn("AGENT_LOADED", self.log.read_text())
+        reads, writes = os.pipe()
+        os.close(reads)
+        with subprocess.Popen(**self.program("copy", TAKES=self.state / care.REQUEST), stdout=writes) as server:
+            os.close(writes)
+            self.assertEqual(server.communicate(timeout=120)[1], b"")
+        self.assertEqual((server.returncode, (self.state / care.REQUEST).exists()), (0, False))
+
+    def test_the_server_may_end_after_the_line(self):
+        """The copy closes it, and launchd then kills what is left in its group. The program goes on until a look has taken the wish."""
+        self.chosen()
+        ran = self.home / "ran"
+
+        def wait(what):
+            end = time.monotonic() + 60
+            while not what():
+                self.assertLess(time.monotonic(), end, "nothing more came of the program")
+                PAUSE(0.05)
+        with subprocess.Popen(**self.program("copy"), stdout=subprocess.PIPE) as server:
+            asked = json.loads(server.stdout.readline())
+            self.assertEqual(asked["id"], self.read(care.REQUEST)["id"])
+            pid = int(ran.read_text().split("\n")[0])
+            self.addCleanup(lambda: alive(pid) and os.kill(pid, 9))
+            os.killpg(server.pid, 9)
+            self.assertEqual(server.communicate(timeout=60), (b"", b""))        # the end of the output, although the program goes on
+        kicks = ran.read_text().count("kickstart")
+        wait(lambda: ran.read_text().count("kickstart") > kicks + 1)
+        os.unlink(self.state / care.REQUEST)
+        wait(lambda: not alive(pid))
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 class Window(Case):
     def setUp(self):
         super().setUp()
@@ -1353,6 +1741,21 @@ class Window(Case):
                     self.assertEqual(care.disk_window(self.config, lambda line: None), 0 if made else 1)
                 self.assertEqual([given[0] for given in self.shown[1:]], [] if made else ["Копия пока не сделана: последняя попытка прервалась. Она повторится сама."])
 
+    def test_a_copy_that_lies_elsewhere_does_not_end_the_wait_as_made(self):
+        """The look was killed, the chosen disk has no copy yet, and an update's went into the former folder."""
+        self.chosen(ready=False)
+        self.waited, self.pressed = 0, ["Сделать копию сейчас", "Закрыть"]
+
+        def killed(config, asked):
+            (self.state / care.REQUEST).unlink()
+            self.copied(NOW)
+
+        def sleep(seconds):
+            self.waited += seconds
+        with mock.patch.object(care, "write_agent", killed), mock.patch.object(care.time, "sleep", sleep), mock.patch.object(care.time, "monotonic", lambda: self.waited):
+            self.assertEqual(care.disk_window(self.config, lambda line: None), 1)
+        self.assertIn("последняя попытка прервалась", self.shown[-1][0])
+
     def test_a_button_pressed_while_the_schedule_makes_its_copy(self):
         """The look comes half a minute later and holds the lock for five more, and launchd starts no second one until it has ended."""
         row = f"{DISK} — свободно 410 ГБ"
@@ -1426,6 +1829,29 @@ class Window(Case):
                         mock.patch.object(care.time, "monotonic", lambda: self.waited):
                     self.assertEqual(care.disk_window(self.config, lambda line: None), 1)
                 self.assertIn(care.NOT_STARTED, self.shown[-1][0])
+
+    def test_the_page_asks_after_the_window(self):
+        """Its wish has taken the place of the window's, and what it was answered holds for both. When its look was killed too, that is said."""
+        for killed in (False, True):
+            with self.subTest(killed=killed):
+                self.chosen(answer={"id": "old", "cause": None, "reason": None, "since": None, "copied": True})
+                self.copied(NOW - HOUR)
+                self.waited, self.passed, self.shown, self.pressed = 0, 0, [], ["Другой диск…", f"{DISK} — свободно 410 ГБ", "Продолжить", "Продолжить", "Закрыть"]
+                self.work["graph"] = True
+
+                def page(config, asked):
+                    care._wish(self.config, store_copy.Context(self.state, self.config.clone), None)
+                    self.assertEqual(self.read(care.REQUEST)["disk"]["uuid"], UUID)
+                    with mock.patch.object(care, "probe", side_effect=Killed if killed else self.probe), suppress(Killed):
+                        self.look(0)
+
+                def sleep(seconds):
+                    self.waited += seconds
+                    self.assertLess(self.waited, 600, "the window waits for good")
+                with mock.patch.object(care, "write_agent", page), mock.patch.object(care.time, "sleep", sleep), \
+                        mock.patch.object(care.time, "monotonic", lambda: self.waited):
+                    self.assertEqual(care.disk_window(self.config, lambda line: None), 1)
+                self.assertRegex(self.shown[-1][0], "последняя попытка прервалась" if killed else "работает граф")
 
     def test_macos_is_said_to_ask_only_when_it_will(self):
         """It asks once for the one app, whichever installation is first."""

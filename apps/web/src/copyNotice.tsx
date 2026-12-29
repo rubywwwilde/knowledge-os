@@ -2,9 +2,11 @@
 // src/copyAge.ts). Layout.tsx puts it between the breadcrumb bar and the page's scrolling part, so it covers nothing and stays through
 // navigation. It has no control and takes no focus. The live region is there before its text, so that a screen reader says the text
 // when it comes, and not again until it changes.
+import { A } from "@solidjs/router"
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
-import { createCopyWatch } from "./copyAge.ts"
+import { copyPlace, createCopyWatch } from "./copyAge.ts"
 import { fetchModels, type Health, readHealth } from "./models.ts"
+import { MODELS_PATH } from "./paths.ts"
 
 const [lines, setLines] = createSignal<ReadonlyArray<string>>([])
 
@@ -56,7 +58,9 @@ export function CopyNotice() {
       <Show when={lines().length > 0}>
         {/* In a small window the text is smaller, and the page keeps half of the height: a longer notice scrolls. */}
         <div class="kos-alert mx-4 mb-2 max-h-[50dvh] overflow-y-auto max-[760px]:text-sm">
-          <div class="flex flex-col gap-1"><For each={lines()}>{(line) => <p>{line}</p>}</For></div>
+          <div class="flex flex-col gap-1"><For each={lines()}>{(line) => <p>{line}</p>}</For>
+            {/* The words name the page that holds the buttons; the link goes there. */}
+            <Show when={lines().some((line) => line.includes(copyPlace))}><p><A href={MODELS_PATH} class="underline">Open Models</A></p></Show></div>
         </div>
       </Show>
     </div>

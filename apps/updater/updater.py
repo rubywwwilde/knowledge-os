@@ -2062,13 +2062,15 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--update-id")
     parser.add_argument("--no-reload", action="store_true")
     parser.add_argument("--words", action="store_true")     # `status`: what «Состояние» says, in place of the record
+    parser.add_argument("--unencrypted", action="store_true")       # `disk choose`: also a disk that whoever has it can read
     parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)          # `store backup`, as care.py asks for it: nobody waits
     parser.add_argument("--over-pages", action="store_true", help=argparse.SUPPRESS)    # and an open page does not hold it back
     args = parser.parse_args(argv)
     config = Config(clone=args.clone, state=args.state, plist=args.plist, reload_agent=not args.no_reload)
     configure_log(args.log, stream=args.command != "disk" and not args.words)       # a person reads these two
     code = run_command(args, config)
-    daily_copies(config, agent=args.command in ("setup", "update"))
+    if args.command != "disk" or not args.rest:     # the page's server may end `disk list` right after its line, so nothing is written after it
+        daily_copies(config, agent=args.command in ("setup", "update"))
     return code
 
 
@@ -2076,6 +2078,15 @@ def run_command(args, config: Config) -> int:
     lock = UpdaterLock(config.state)
     if args.command == "disk":
         import care
+        if args.rest == ["list"]:
+            return care.disk_list(config, say)      # by this call the page's server tells an updater that has these three (CopyDisk.ts)
+        if args.rest[:1] == ["choose"] and len(args.rest) == 2:
+            return care.disk_choose(config, args.rest[1], args.unencrypted, say)
+        if args.rest == ["copy"]:
+            return care.disk_copy(config, say)
+        if args.rest:
+            say(plain("unknown_words", " ".join(args.rest)))
+            return 2
         return care.disk_window(config, say)        # by this call `care._window_there` tells an updater that has the window
     if args.command in ("setup", "store"):
         return run_store_command(args, config, lock)
