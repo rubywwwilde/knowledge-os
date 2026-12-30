@@ -948,8 +948,9 @@ def copy_serves_update(record: dict, *, allow_legacy: bool = False, data_root: P
 
 def list_copies(backup_dir: Path) -> list:
     """The copies of a folder, oldest first: ID, date, size, release, originals missing. A folder named as a copy, or with a copy's record in
-    it, whose record does not serve is listed with the `problem`, so that it is not looked for in vain and not taken for a good one. Any other
-    folder is not the app's: one that this user may not enter, as a disk's own `.Spotlight-V100`, is passed over. `.partial` ones too."""
+    it, whose record does not serve is listed with the `problem` in words and in `reason` as a code, so that it is not looked for in vain and
+    not taken for a good one. Any other folder is not the app's: one that this user may not enter, as a disk's own `.Spotlight-V100`, is passed
+    over. `.partial` ones too."""
     found = []
     for path in sorted(Path(backup_dir).iterdir()) if os.path.isdir(backup_dir) else []:
         if path.name.endswith(".partial") or not os.path.isdir(path) or os.path.islink(path):
@@ -957,17 +958,18 @@ def list_copies(backup_dir: Path) -> list:
         try:
             record = read_copy(path)
             found.append({"id": record["id"], "date": record["finished"], "bytes": record["counts"]["bytes"], "release": record.get("release"),
-                          "complete": copy_complete(record, allow_legacy=True, data_root=path / "data"), "problem": None,
+                          "complete": copy_complete(record, allow_legacy=True, data_root=path / "data"), "problem": None, "reason": None,
                           "originals_missing": record["counts"]["originals_missing"] + record["counts"]["originals_damaged"], "path": str(path)})
         except (CopyError, OSError, KeyError, TypeError) as error:
             if COPY_ID.fullmatch(path.name) or os.path.exists(path / COPY_FILE):      # `Path.exists` raises where it may not look, before Python 3.14
                 day = COPY_ID.match(path.name)
                 reason, detail = ("copy_not_read", reason_of(error)[1]) if isinstance(error, OSError) else reason_of(error)
-                found.append({"id": path.name, "date": "{}-{}-{}T{}:{}:{}".format(*day.groups()) if day else "", "bytes": None, "release": None, "complete": False,
+                found.append({"id": path.name, "date": "{}-{}-{}T{}:{}:{}.000Z".format(*day.groups()) if day else "", "bytes": None, "release": None, "complete": False,
                               "problem": f"CANNOT BE READ NOW ({detail}). Check its disk and your right to read it, then run this again."
                               if reason == "copy_not_read" else "made by another version of the app, whose record this one does not know. Update the app first."
                               if reason == "copy_of_another_form" else
                               f"DAMAGED: its record {COPY_FILE} is missing or was changed, so it cannot be restored. Keep another copy.",
+                              "reason": reason if reason in ("copy_not_read", "copy_of_another_form") else "copy_damaged",
                               "originals_missing": None, "path": str(path)})
     return sorted(found, key=lambda item: item["date"])
 
@@ -2150,8 +2152,11 @@ def settle(state: Path, name: str, emit) -> dict:
     """Brings the switch `name` to an end, from any point it can have been cut at; the app is closed. Safe to run again.
 
     `prepared`: nothing was switched, the entry is dropped. `switched`: the former pointer goes back, byte for byte, unless the app has
-    recorded something meanwhile: then the store that is left becomes the former pointer's `previous`, so `store back` opens it, and `left`
-    names it. A final stage: only the last steps are done again. Gives `{stage, left}`."""
+    recorded something meanwhile: then `left` names the store that is left, and it becomes the former pointer's `previous`, so `store back`
+    opens it. A restore takes no place that is taken: the `previous` that is there is the library from before the last switch, and nothing in
+    the store of an undone restore was entered by anybody (`left_lines`). One that settles a failed update runs the earlier code, which may
+    not know the pause: there the store that is left keeps the place. A final stage: only the last steps are done again. Gives
+    `{stage, left}`."""
     state = Path(state)
     entry = read_json(_entry_path(state, name))
     left = None
@@ -2169,9 +2174,11 @@ def settle(state: Path, name: str, emit) -> dict:
             if former is not None:
                 if changes != 0:
                     earlier = former.get("previous") or {}
-                    left = {"roots": entry["pointer"]["roots"], "changes": changes, "why": "undone", "at": utc_now(),
+                    apart = bool(earlier) and entry.get("command") == "restore" and not entry.get("closes_update")
+                    left = {"roots": entry["pointer"]["roots"], "changes": changes, "why": "failed_restore" if apart else "undone", "at": utc_now(),
                             "earlier": earlier.get("roots") if earlier.get("roots") != entry["pointer"]["roots"] else None}
-                    former = {**former, "left": left, "previous": {key: entry["pointer"].get(key) for key in ("generation", "roots", "release")}}
+                    former = {**former, "left": left, "previous": earlier if apart else
+                              {key: entry["pointer"].get(key) for key in ("generation", "roots", "release")}}
                 write_pointer(state, former)
             elif text is None:
                 (state / POINTER).unlink(missing_ok=True)
@@ -2294,8 +2301,8 @@ def switch_store(ctx: Context, platform, hooks: Hooks, emit, talk, command: str,
     if closes:
         # Newer code has written in the former store: there is none to go back to (B3), and it is named.
         pointer.update(after_failed_update=True, left={"roots": former_roots, "why": "failed_update", "at": utc_now()})
-    entry = {"kind": "restore", "command": command, "stage": "prepared", "at": utc_now(), "former": pointer_text(state), "pointer": pointer,
-             "closes_update": closes}
+    entry = {"kind": "restore", "command": command, "copy": (record or {}).get("id"), "stage": "prepared", "at": utc_now(), "former": pointer_text(state),
+             "pointer": pointer, "closes_update": closes}
 
     def answered():
         if command == "new-store":   # the first start of an empty store writes its own first events: they are nobody's work
@@ -2312,11 +2319,13 @@ def switch_store(ctx: Context, platform, hooks: Hooks, emit, talk, command: str,
             (state / PAUSE).touch()                    # no unit starts before the check has passed
             (state / STATUS).unlink(missing_ok=True)   # why the app was down before is no reason to end the check early
             named = (read_json(state / RELEASE) or {}).get("commit")
-            if named and pointer["release"] and named != pointer["release"]:     # what the page shows is the code that runs
+            other = bool(named and pointer["release"] and named != pointer["release"])
+            if other:
                 entry["release_file"] = (state / RELEASE).read_text()
-                write_atomic(state / RELEASE, json.dumps({"commit": pointer["release"], "manifest_digest": None}).encode())
             entry.update(stage="switched", events=events_in(roots))
-            _write_entry(state, name, entry)
+            _write_entry(state, name, entry)           # before anything it lets `settle` put back
+            if other:                                  # what the page shows is the code that runs
+                write_atomic(state / RELEASE, json.dumps({"commit": pointer["release"], "manifest_digest": None}).encode())
             write_pointer(state, pointer)
             if platform.bootstrap() is False:
                 raise Refusal("app_not_started", None, 1)
@@ -2331,16 +2340,22 @@ def switch_store(ctx: Context, platform, hooks: Hooks, emit, talk, command: str,
         except (Exception, KeyboardInterrupt) as error:   # noqa: BLE001 - every failure takes the one way back
             signals.hold()
             reason, detail, port, early = *reason_of(error), port_of(error), bool(getattr(error, "early", False))
-            if entry["stage"] == "switched":
-                platform.bootout()
             try:
+                if entry["stage"] != "prepared":
+                    platform.bootout()                 # also after `done`, whose record may not have been written: `settle` then switches back
                 settled = settle(state, name, emit)
             except Exception as problem:   # noqa: BLE001 - the marker stays: the launcher, Status or the next command tries again
-                talk("the former store could not be put back now, double-click Status to try again: " + sentence(*reason_of(problem)))
+                stage = (read_json(_entry_path(state, name)) or {}).get("stage")       # on the disk, which is what the next try goes by
+                talk(("the switch has ended and the new store is in use, only its last records are missing" if stage == "done" else
+                      "the former store could not be put back now" if stage == "switched" else "the former store is in use, but this command could not be ended"
+                      if ctx.pointer else "the record of the folders in use is as it was before, unreadable, and this command could not be ended")
+                     + ", double-click Status to try again: " + sentence(*reason_of(problem)))
                 start_app(platform, talk)
                 raise Refusal(reason, detail, 1, port=port, early=early)
             start_app(platform, talk)
-            if entry["stage"] == "switched":
+            if settled["stage"] == "done":
+                return pointer                         # the switch had ended, and its last steps are done now
+            if entry["stage"] != "prepared":
                 talk("the failed update is open again, as it was before this command" if closes else "the app is on the former store again" if ctx.pointer
                      else "the record of the folders in use is as it was before: unreadable")
             if settled["left"]:
@@ -2358,8 +2373,10 @@ def left_lines(left: dict) -> list:
                 "Anything saved after reopening goes into the active store. You can check the previous folders for earlier differences at " + where]
     # The app's own first records count too, and what a person enters during the check stays in the page that has it (UpdatePause.ts).
     lines = [("the new store recorded something before the switch was undone; it is" if left.get("changes") else
-              "whether the new store recorded something before the switch was undone could not be read; it would be") + " only in " + where,
-             "`store back` opens that store; run again, it returns"]
+              "whether the new store recorded something before the switch was undone could not be read; it would be") + " only in " + where]
+    if left.get("why") == "failed_restore":
+        return [*lines, "`store back` does not open that store: it opens the one in " + ", ".join(outer(left["earlier"]))]
+    lines.append("`store back` opens that store; run again, it returns")
     if left.get("earlier"):
         lines.append("the store used before that stays in " + ", ".join(outer(left["earlier"])))
     return lines
@@ -2417,23 +2434,28 @@ def _finish(ctx: Context, emit, talk, error: BaseException, code: int) -> tuple:
     return code, talk.lines
 
 
+def copies_of(ctx: Context) -> list:
+    """`list_copies` of this install's folder. Its disk is away, or another one is in its place: that is not a folder without copies. Copies that are
+    there need no store file."""
+    mark, copies = read_json(ctx.backups / STORE_FILE), list_copies(ctx.backups)
+    if mark != store_file_content(ctx.install, "backup") and (mark is not None or not copies):
+        raise Refusal("copies_away", str(ctx.backups))
+    return copies
+
+
 def run_restore(ctx: Context, platform, hooks: Hooks, emit, copy_id: str | None, from_dir: Path | None, to: Path | None,
                 wait_clients=lambda: None, talk=None, closing: dict | None = None) -> tuple:
     """B3 `store restore`: with nothing, lists the copies; with an ID or `--from DIR`, restores. `--from` takes the folder of one copy,
     also from another install, reads it only and skips only the lookup by ID. An unreadable pointer is no hindrance: the restore writes a
-    new one. `closing` (`{id, commit, code}`): the failed update this restore settles, whose earlier code `code()` puts back first (B4).
-    Gives `(code, lines)`."""
+    new one. `wait_clients` is called right before the app is closed, and may refuse. `closing` (`{id, commit, code}`): the failed update this
+    restore settles, whose earlier code `code()` puts back first (B4). Gives `(code, lines)`."""
     talk = talk or Talk()
     started = False
     try:
         if ctx.setup is None:
             raise Refusal("not_set_up")
-        mark = read_json(ctx.backups / STORE_FILE)
-        if from_dir is None and mark != store_file_content(ctx.install, "backup") and (mark is not None or not list_copies(ctx.backups)):
-            # Its disk is away, or another one is in its place: that is not a folder without copies. Copies that are there need no store file.
-            raise Refusal("copies_away", str(ctx.backups))
+        copies = copies_of(ctx) if from_dir is None else []
         if copy_id is None and from_dir is None:
-            copies = list_copies(ctx.backups)
             talk(*(f"{c['id']}  {c['problem']}" if c["problem"] else
                    f"{c['id']}  {c['date']}  {c['bytes']} bytes  release {c['release']}  originals missing {c['originals_missing']}"
                    + ("" if c["complete"] else "  NOT complete") for c in copies))
@@ -2443,7 +2465,7 @@ def run_restore(ctx: Context, platform, hooks: Hooks, emit, copy_id: str | None,
         if from_dir is not None:
             folder = Path(from_dir)
         else:
-            found = [c for c in list_copies(ctx.backups) if c["id"] == copy_id]
+            found = [c for c in copies if c["id"] == copy_id]
             if not found:
                 raise Refusal("copy_not_found", copy_id)
             folder = Path(found[0]["path"])
@@ -2500,7 +2522,7 @@ def run_restore(ctx: Context, platform, hooks: Hooks, emit, copy_id: str | None,
 
 
 def run_back(ctx: Context, platform, hooks: Hooks, emit, wait_clients=lambda: None, talk=None) -> tuple:
-    """`store back`: the store used before the last restore, or the one whose switch was undone while it held new work."""
+    """`store back`: the store used before the last restore, or the one whose switch was undone while it held new work (`settle`)."""
     talk = talk or Talk()
     started = False
     try:

@@ -23,7 +23,7 @@ const DiskUuid = Schema.String.check(Schema.isPattern(/^[0-9A-Fa-f]{8}-[0-9A-Fa-
 const Choose = Schema.Struct({ uuid: DiskUuid, unencrypted: Schema.Boolean })
 
 // What the program may refuse with: the codes of SPEC-359.
-const decodeRefused = decodeRefusal(["disk_not_found", "disk_not_encrypted", "disk_not_chosen", "not_set_up", "pointer_unreadable", "launch_label_unknown", "app_failed"])
+const decodeRefused = decodeRefusal(["disk_not_found", "disk_not_encrypted", "disk_not_chosen", "not_set_up", "pointer_unreadable", "launch_label_unknown", "app_failed", "insufficient_space", "io_error"])
 
 // ---- What the state folder says -------------------------------------------------------------------------------------------------------------
 const Asked = Schema.Struct({ id: RequestId, at: Moment })
@@ -61,13 +61,13 @@ const partsOf = (own: unknown) => {
 const openLocked = process.platform === "darwin" ? constants.O_RDONLY | constants.O_NONBLOCK | 0x10 : undefined
 
 /** What `read` gives while no look and no copy is at work, and undefined when one is or when that can't be told. The system drops their locks
- * when they end, also when they are killed. Both programs try again for half a second, so this instant stops neither. The look's lock is taken
- * first and let go last: a look reads the other one without a second try. */
-const whileNobodyLooks = async <A>(stateDir: string, read: () => Promise<A>): Promise<A | undefined> => {
+ * when they end, also when they are killed. Both programs try again for half a second, so this instant stops neither. The look's own locks are taken
+ * first and let go last: a look reads the third one without a second try. `care.lock` is there only where a disk was chosen (`alone` in care.py). */
+export const whileNobodyLooks = async <A>(stateDir: string, read: () => Promise<A>): Promise<A | undefined> => {
   if (openLocked === undefined) return undefined
   const handles: Array<FileHandle> = []
   try {
-    for (const name of ["care.lock", "updater.lock"]) {
+    for (const name of ["care-look.lock", "care.lock", "updater.lock"]) {
       const handle = await open(join(stateDir, name), openLocked).catch((error: { code?: unknown }) => {
         if (error.code !== "ENOENT") throw error        // a lock that nobody has ever taken is free
       })

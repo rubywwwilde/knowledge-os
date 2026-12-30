@@ -4,7 +4,9 @@ the SQLite checks are the real ones. Run with the updater's own Python: `python3
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
+import io
 import json
 import os
 import plistlib
@@ -27,6 +29,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The programs under test log to a file of the test, never to the user's own updater log.
 os.environ["KWIZ_UPDATER_LOG"] = os.path.join(tempfile.mkdtemp(prefix="kwiz-test-log-"), "updater.log")
+import care  # noqa: E402
 import launcher  # noqa: E402
 import ops  # noqa: E402
 import store_copy as sc  # noqa: E402
@@ -641,6 +644,97 @@ class RestoreTests(unittest.TestCase):
         self.assertNotIn("partial", lines[0])
 
 
+class ByThePage(unittest.TestCase):
+    """`store restore <ID> --auto --over-pages` and `store back --auto --over-pages`, as the agent's look runs them (care.py, SPEC-361)."""
+
+    def setUp(self):
+        self.install = install = Install(self)
+        self.assertEqual(install.backup()[0], 0)
+        self.copy = sc.list_copies(install.backups)[0]["id"]
+        install.platform.calls.clear()
+        self.work = {"clients": 3, "graph": False}
+        install.platform._label = lambda: "com.example.kwiz-test"
+        install.platform._agent = lambda: "pid = 7"
+        install.platform.client_count = mock.Mock(return_value=3)
+        for patch in (mock.patch.object(updater, "MacPlatform", lambda config: install.platform), mock.patch.object(sc, "Hooks", TestHooks),
+                      mock.patch.object(care, "at_work", self.asked)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def asked(self, config, roots):
+        self.install.platform.calls.append("asked")
+        self.assertFalse((self.install.state / sc.MARKER).exists())
+        return self.work
+
+    def store(self, *words):
+        """`(exit code, what was said)`"""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = updater.main(["store", *words, "--clone", str(self.install.clone), "--state", str(self.install.state), "--plist", str(self.install.plist)])
+        return code, out.getvalue()
+
+    def entries(self):
+        found = [json.loads(path.read_text()) for path in (self.install.state / sc.RESTORES).glob("*.json")]
+        return sorted((entry["command"], entry["copy"], entry["stage"], entry["pointer"]["generation"]) for entry in found)
+
+    def test_a_restore_and_the_way_back_over_open_pages(self):
+        install, first = self.install, self.install.roots["data"]
+        history = sqlite3.connect(Path(first) / "sync.sqlite")
+        history.execute("INSERT INTO events (name, args) VALUES ('invented', '{}')")        # after the copy
+        history.commit(); history.close()
+        before = tree_digest(Path(first))
+        code, said = self.store("restore", self.copy, "--auto", "--over-pages")
+        self.assertEqual((code, install.platform.calls), (0, ["asked", "bootout", "bootstrap"]), said)
+        second = install.ctx().roots["data"]
+        self.assertEqual((sc.events_in(install.ctx().roots), tree_digest(Path(first))), (2, before))        # the former folders are untouched
+        self.assertEqual(self.entries(), [("restore", self.copy, "done", 2)])
+        self.assertFalse((install.state / sc.MARKER).exists())
+        install.platform.calls.clear()
+        code, said = self.store("back", "--auto", "--over-pages")
+        self.assertEqual((code, install.platform.calls), (0, ["asked", "bootout", "bootstrap"]), said)
+        self.assertEqual((install.ctx().roots["data"], sc.events_in(install.ctx().roots)), (first, 3))
+        self.assertTrue(Path(second).is_dir())
+        self.assertEqual(self.entries(), [("back", None, "done", 3), ("restore", self.copy, "done", 2)])
+        install.platform.client_count.assert_not_called()           # nobody waits for closed tabs
+
+    def test_what_has_begun_meanwhile_closes_nothing(self):
+        self.assertEqual(self.store("restore", self.copy, "--auto", "--over-pages")[0], 0)      # so that there is a way back
+        pointer, folders = sc.pointer_text(self.install.state), sorted(path.name for path in self.install.base.rglob("knowledge-os-g*"))
+        for work, over, reason in (({"clients": 0, "graph": True}, True, "graph_running"), (None, True, "app_not_running"), ({"clients": 1, "graph": False}, False, "tab_open")):
+            for words in (("restore", self.copy), ("back",)):
+                with self.subTest(reason=reason, words=words):
+                    self.work = work
+                    self.install.platform.calls.clear()
+                    code, said = self.store(*words, "--auto", *(["--over-pages"] if over else []))
+                    self.assertEqual((code, self.install.platform.calls), (2, ["asked"]), said)
+                    self.assertTrue(said.strip().endswith(f"({reason})"), said)
+        self.assertEqual((sc.pointer_text(self.install.state), sorted(path.name for path in self.install.base.rglob("knowledge-os-g*"))), (pointer, folders))
+        self.assertEqual(len(self.entries()), 1)
+        self.assertFalse((self.install.state / sc.MARKER).exists())
+
+    def test_without_the_word_a_person_is_waited_for_as_before(self):
+        with mock.patch.object(updater, "wait_for_clients") as waits:
+            code, said = self.store("restore", self.copy)
+        self.assertEqual((code, waits.call_count, self.install.platform.calls), (0, 1, ["bootout", "bootstrap"]), said)
+        self.assertIn("close every Knowledge OS tab", said)
+
+    def test_a_damaged_copy_is_found_before_anything_is_asked(self):
+        next(path for path in (self.install.copy_folder() / "blob").iterdir()).write_bytes(b"rotten")
+        code, said = self.store("restore", self.copy, "--auto", "--over-pages")
+        self.assertEqual((code, self.install.platform.calls), (2, []))
+        self.assertTrue(said.strip().endswith("(copy_damaged)"), said)         # the code that care.py reads
+
+    def test_the_words_of_the_status_when_a_switch_cannot_be_settled(self):
+        """The page sends the person there. A full disk ends in a sentence and not in a traceback."""
+        with mock.patch.object(sc, "settle", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(self.store("restore", self.copy, "--auto", "--over-pages")[0], 1)
+            self.assertTrue((self.install.state / sc.MARKER).exists())
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(updater.main(["status", "--words", "--clone", str(self.install.clone), "--state", str(self.install.state), "--plist", str(self.install.plist)]), 0)
+        self.assertEqual(out.getvalue().splitlines()[-1], care.NOT_RESTORED)
+
+
 class ReviewFixTests(unittest.TestCase):
     def cut_after_the_switch(self, install, work=0) -> dict:
         """What a kill during the check leaves: marker, entry, the pointer on the new store, and `work` events entered there since."""
@@ -686,6 +780,70 @@ class ReviewFixTests(unittest.TestCase):
         code, lines = sc.run_back(install.ctx(), install.platform, install.hooks, install.emit)
         self.assertEqual((code, install.ctx().roots), (0, new["roots"]), lines)
 
+    def undone(self, install, cut: bool, command=sc.run_restore):
+        """A second switch, undone after the app has written its own first events into the store: by a check that fails, or by a kill during it."""
+        class Cut(BaseException):
+            pass
+
+        def answers(wait=0, workspaces=None):
+            db = sqlite3.connect(Path(install.ctx().roots["data"]) / "sync.sqlite")
+            db.execute("INSERT INTO events (name, args) VALUES ('own', '{}')")
+            db.commit(); db.close()
+            if cut:
+                raise Cut
+            return False
+        words = (sc.list_copies(install.backups)[0]["id"], None, None) if command is sc.run_restore else ()
+        with mock.patch.object(install.hooks, "server_answers", answers):
+            if not cut:
+                code, lines = command(install.ctx(), install.platform, install.hooks, install.emit, *words)
+                self.assertEqual(code, 1, lines)
+                return "\n".join(lines)
+            self.assertRaises(Cut, command, install.ctx(), install.platform, install.hooks, install.emit, *words)
+        self.assertTrue(self.launch(install))
+        return ""
+
+    def test_a_restore_that_is_undone_leaves_the_way_back_to_the_library_from_before_the_last_one(self):
+        for cut in (False, True):
+            with self.subTest(cut=cut):
+                install = Install(self)
+                self.assertEqual(install.backup()[0], 0)
+                own = install.ctx().roots               # what the person has worked in
+                sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, sc.list_copies(install.backups)[0]["id"], None, None)
+                former = install.ctx().pointer
+                said = self.undone(install, cut)
+                pointer = install.ctx().pointer
+                self.assertEqual((pointer["generation"], pointer["roots"], pointer["previous"]), (2, former["roots"], former["previous"]))
+                failed = str(install.base / "one" / "knowledge-os-g3")
+                self.assertEqual(pointer["left"], {"roots": mock.ANY, "changes": 1, "why": "failed_restore", "at": mock.ANY, "earlier": own})
+                self.assertEqual(pointer["left"]["roots"]["data"], failed)
+                named = "\n".join(sc.notices(install.state))
+                for text in (named, *([] if cut else [said])):
+                    self.assertIn("only in " + failed, text)
+                    self.assertIn("`store back` does not open that store: it opens the one in " + own["data"], text)
+                    self.assertNotIn("`store back` opens that store", text)
+                self.assertEqual(sc.run_back(install.ctx(), install.platform, install.hooks, install.emit)[0], 0)
+                self.assertEqual(install.ctx().roots, own)
+
+    def test_the_other_switches_that_are_undone_keep_their_store_as_the_former_one(self):
+        """A way back, a new store, and the restore that settles a failed update: that one runs the code from before it, which may not know the pause."""
+        for command in (sc.run_back, sc.run_new_store):
+            with self.subTest(command=command.__name__):
+                install = Install(self)
+                self.assertEqual(install.backup()[0], 0)
+                sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, sc.list_copies(install.backups)[0]["id"], None, None)
+                self.undone(install, False, command)
+                pointer = install.ctx().pointer
+                self.assertEqual((pointer["generation"], pointer["previous"]["generation"], pointer["previous"]["roots"], pointer["left"]["why"]),
+                                 (2, 3, pointer["left"]["roots"], "undone"))
+        install = Install(self)
+        self.assertEqual(install.backup()[0], 0)
+        sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, sc.list_copies(install.backups)[0]["id"], None, None)
+        new, text = make_store(install.base, "new"), sc.pointer_text(install.state)
+        sc._write_entry(install.state, "x", {"kind": "restore", "command": "restore", "stage": "switched", "former": text, "events": 0, "closes_update": "u1",
+                                             "pointer": {**install.ctx().pointer, "generation": 3, "roots": new, "previous": None}})
+        sc.settle(install.state, "x", install.emit)
+        self.assertEqual((install.ctx().pointer["previous"]["roots"], install.ctx().pointer["left"]["why"]), (new, "undone"))
+
     def test_a_recovery_acts_on_the_entry_the_marker_names_and_on_no_older_one(self):
         install = Install(self)
         self.cut_after_the_switch(install)                                 # an old entry that was never closed
@@ -708,6 +866,113 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(install.ctx().pointer, former)
         self.assertEqual(install.platform.calls[-2:], ["bootout", "bootstrap"])
         self.assertFalse((install.state / "update-incomplete").exists())
+
+    def test_a_passed_check_whose_record_cannot_be_written_closes_the_app_before_the_former_store_is_back(self):
+        """Else the app would go on writing into folders that nothing names any more. The disk is full for one write alone."""
+        install = Install(self)
+        self.assertEqual(install.backup()[0], 0)
+        former, whole, failed = install.ctx().pointer, sc._write_entry, []
+        install.platform.calls.clear()
+
+        def full_once(state, name, entry):
+            if entry["stage"] == "done" and not failed:
+                failed.append(name)
+                raise OSError(errno.ENOSPC, "No space left on device")
+            whole(state, name, entry)
+        with mock.patch.object(sc, "_write_entry", full_once):
+            code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, sc.list_copies(install.backups)[0]["id"], None, None)
+        self.assertEqual((code, len(failed)), (1, 1))
+        self.assertEqual(install.platform.calls, ["bootout", "bootstrap", "bootout", "bootstrap"])
+        self.assertEqual(install.ctx().pointer, former)
+        self.assertTrue(any("on the former store again" in line for line in lines), lines)
+        self.assertFalse((install.state / "update-incomplete").exists())
+
+    def test_a_switch_that_has_ended_is_not_called_undone_when_its_last_steps_need_a_second_try(self):
+        install = Install(self)
+        self.assertEqual(install.backup()[0], 0)
+        whole, tried = sc.settle, []
+
+        def second_time(state, name, emit):
+            tried.append(name)
+            if len(tried) == 1:
+                raise OSError(errno.EIO, "Input/output error")
+            return whole(state, name, emit)
+        with mock.patch.object(sc, "settle", second_time):
+            code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, sc.list_copies(install.backups)[0]["id"], None, None)
+        self.assertEqual((code, len(tried), install.ctx().pointer["generation"]), (0, 2, 2), lines)
+        self.assertEqual(install.platform.calls[-1], "bootstrap")
+        self.assertFalse((install.state / "update-incomplete").exists() or (install.state / "intake-paused").exists())
+
+    def test_a_ctrl_c_while_the_app_is_closing_counts_only_once_it_is_closed_so_that_it_can_be_started_again(self):
+        """launchd still names an agent that is on its way out: a start at that moment would find it there and do nothing."""
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        (folder / "loaded").touch()
+        (folder / "launchctl").write_text("""#!/bin/sh
+cd "$(dirname "$0")"
+case "$1" in
+  print) [ -f loaded ] && echo "	pid = 1";;
+  bootout) echo out >> asked; (sleep 1; rm -f loaded) >/dev/null 2>&1 & ;;
+  bootstrap) echo in >> asked; touch loaded;;
+esac
+""")
+        (folder / "launchctl").chmod(0o755)
+        mac = updater.MacPlatform(updater.Config(clone=folder, state=folder, plist=folder / "agent.plist"))
+        with mock.patch.dict(os.environ, {"PATH": f"{folder}:/usr/bin:/bin"}), mock.patch.object(mac, "_label", return_value="com.example.t"), \
+             mock.patch.object(updater, "_missing_histories", return_value=[]), sc.Interrupts():
+            timer = threading.Timer(0.4, os.kill, (os.getpid(), signal.SIGINT))
+            timer.start()
+            with self.assertRaises(KeyboardInterrupt):
+                mac.bootout()
+            self.assertFalse((folder / "loaded").exists())
+            self.assertTrue(mac.bootstrap())
+        self.assertEqual(((folder / "asked").read_text().split(), (folder / "loaded").exists()), (["out", "in"], True))
+
+    def test_what_cannot_be_ended_now_is_said_as_it_is(self):
+        """The disk stays full: the marker stays, and which library is in use depends on what the entry on the disk says."""
+        whole, full = sc.settle, OSError(errno.ENOSPC, "No space left on device")
+
+        def back_but_not_ended(state, name, emit):
+            whole(state, name, emit)
+            (state / "update-incomplete").touch()          # its removal is what failed
+            raise full
+        for passes, settle, words, generation in ((True, full, "the switch has ended and the new store is in use", 2),
+                                                  (False, full, "the former store could not be put back now", 2),
+                                                  (False, back_but_not_ended, "the former store is in use, but this command could not be ended", 1)):
+            with self.subTest(words=words):
+                install = Install(self)
+                self.assertEqual(install.backup()[0], 0)
+                install.hooks.answers = passes
+                with mock.patch.object(sc, "settle", side_effect=settle):
+                    code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, sc.list_copies(install.backups)[0]["id"], None, None)
+                self.assertEqual((code, install.ctx().pointer["generation"], (install.state / "update-incomplete").exists()), (1, generation, True))
+                self.assertEqual(len([line for line in lines if words in line]), 1, lines)
+                self.assertEqual(install.platform.calls[-1], "bootstrap")
+        install = Install(self)         # and with a record of the folders that could not be read before either
+        self.assertEqual(install.backup()[0], 0)
+        copy = sc.list_copies(install.backups)[0]["id"]
+        (install.state / "generation.json").write_text("{")
+        install.hooks.answers = False
+        with mock.patch.object(sc, "settle", side_effect=back_but_not_ended):
+            code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, copy, None, None)
+        self.assertEqual((code, (install.state / "generation.json").read_text()), (1, "{"), lines)
+        self.assertEqual([line for line in lines if "the former store is in use" in line], [], lines)
+        self.assertEqual(len([line for line in lines if "as it was before, unreadable, and this command could not be ended" in line]), 1, lines)
+
+    def test_a_switch_whose_record_cannot_be_written_leaves_the_version_of_the_last_update_as_it_was(self):
+        install = Install(self)
+        self.assertEqual(install.backup()[0], 0)
+        installed, whole = json.dumps({"commit": "newer", "manifest_digest": "d"}), sc._write_entry
+        (install.state / "release.json").write_text(installed)
+        install.hooks.contained = lambda commit, within="HEAD": commit != "newer" or within == "newer"
+
+        def full(state, name, entry):
+            if entry["stage"] == "switched":
+                raise OSError(errno.ENOSPC, "No space left on device")
+            whole(state, name, entry)
+        with mock.patch.object(sc, "_write_entry", full):
+            code, _ = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, sc.list_copies(install.backups)[0]["id"], None, None)
+        self.assertEqual((code, install.ctx().pointer["generation"], (install.state / "release.json").read_text()), (1, 1, installed))
 
     def test_back_cut_after_the_switch_began_ends_1_as_a_restore_does(self):
         install = Install(self)
@@ -1102,6 +1367,7 @@ class DamagedCopies(unittest.TestCase):
         code, lines = sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, None, None, None)
         self.assertEqual((code, len(lines)), (0, 2), lines)
         self.assertTrue(all("DAMAGED" in line for line in lines), lines)
+        self.assertEqual([copy["reason"] for copy in sc.list_copies(install.backups)], ["copy_damaged"] * 2)
         self.assertIn(folder.name, lines[1])
         calls = list(install.platform.calls)
         for name, reason in ((folder.name, "(copy_damaged)"), (gone.name, "(copy_unreadable: copy.json)")):
@@ -1186,15 +1452,18 @@ class DamagedCopies(unittest.TestCase):
         listed = lambda *which: sc.run_restore(install.ctx(), install.platform, install.hooks, install.emit, *(which or (None,)), None, None)[1][-1]     # noqa: E731
         folder.chmod(0)
         try:
+            self.assertEqual(sc.list_copies(install.backups)[0]["reason"], "copy_not_read")
             for said in (listed(), listed(folder.name)):
                 self.assertIn("Permission denied", said)
                 self.assertNotIn("damaged", said.lower())
         finally:
             folder.chmod(0o700)
         self.assertIn("originals missing 0", listed())
+        self.assertIsNone(sc.list_copies(install.backups)[0]["reason"])
         raw = json.dumps({**sc.read_copy(folder), "format": 2}).encode()       # written whole, by a version that is not here yet
         (folder / sc.COPY_FILE).write_bytes(raw)
         (folder / sc.DIGEST_FILE).write_text(sha(raw))
+        self.assertEqual(sc.list_copies(install.backups)[0]["reason"], "copy_of_another_form")
         for said in (listed(), listed(folder.name)):
             self.assertIn("another version of the app", said)
             self.assertNotIn("damaged", said.lower())

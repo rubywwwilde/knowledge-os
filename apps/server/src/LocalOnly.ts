@@ -49,3 +49,8 @@ export const layer = HttpRouter.middleware(Effect.gen(function*() {
       (request) => isAllowedRequest(request.headers, extraHost) ? handler : Effect.succeed(forbidden)
     )
 })).layer
+
+/** Narrower than `layer`: the owner's other devices (ALLOWED_HOST) are refused too. An update or a restore asks for somebody at this Mac. */
+export const ThisMacOnly = HttpRouter.middleware(Effect.succeed((handler) =>
+  Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => isAllowedRequest(request.headers) ? handler : Effect.succeed(forbidden))
+)).layer

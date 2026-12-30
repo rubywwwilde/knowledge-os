@@ -14,8 +14,10 @@
 - A look also runs the update that the page's button asks for (`take_update`, SPEC-360): the copy that an update makes first may lie on that disk.
   `release.py` writes `update-request.json`, the look takes it away and writes `update-answer.json`, and the server reads both. For this the agent is
   loaded where no disk was ever chosen too, and then a look has nothing to say of copies.
+- And the restore, the way back and the list of the copies that the page asks for (`take_restore`, SPEC-361). `updater.py disk copies|restore|back`
+  writes `restore-request.json`; the look takes it away and writes `restore-state.json` and `restore-copies.json`, and the server reads all three.
 
-The copy itself is `store backup` (SPEC-329). Nothing here deletes a copy.
+The copy itself is `store backup`, and a restore is `store restore` (SPEC-329). Nothing here deletes a copy.
 """
 
 from __future__ import annotations
@@ -65,14 +67,18 @@ KICK_S = 5                  # and starts the agent again after so long
 STUCK_S = 600               # a copy whose program has used no processor time for so long hangs on its disk
 WATCH_S = 5                 # and how often that is looked at, and a disk that is on its way
 COMMAND_LIMIT_S = 60        # diskutil, launchctl, codesign
+LIST_LIMIT_S = 600          # the records of all copies are read for the list, and each names every file of a library
+LISTED = 200                # the newest copies that the page is given
 
 CARE, OWN, REQUEST, LOCK, REQUEST_LOCK = "care.json", "care-own.json", "care-request.json", "care.lock", "care-request.lock"
 LOOK_LOCK = "care-look.lock"
 UPDATE, UPDATE_ANSWER = "update-request.json", "update-answer.json"
+RESTORE, RESTORE_STATE, RESTORE_COPIES = "restore-request.json", "restore-state.json", "restore-copies.json"
 UPDATE_PROGRAMS = ("updater.py", "launcher.py", "ops.py", "store_copy.py", "care.py", "release.py")        # those that Update.command copies
 TOP = "Knowledge OS — копии"
 PROBE = ".knowledge-os-probe"
 CODE = r"[a-z]+(_[a-z]+)*"          # of the updater's reasons
+REQUEST_ID = r"[0-9A-Za-z-]{1,64}"
 CAUSES = {errno.ENOENT: "disk_away", errno.ENXIO: "disk_away", errno.EPERM: "disk_refused", errno.EACCES: "disk_rights",
           errno.EROFS: "disk_readonly", errno.ENOSPC: "no_room"}
 
@@ -445,6 +451,15 @@ def _touch(what: str, path: Path) -> dict:
     if what == "losses":
         lost = store_copy.last_copy_originals(path).get("files") or []
         return {"lost": [loss["name"] or loss["original"] for loss in lost][:100]}
+    if what == "copies":
+        try:
+            found = store_copy.copies_of(store_copy.Context(path, Path(".")))
+        except store_copy.Refusal as refusal:
+            return {"cause": "copy_failed", "reason": refusal.reason}
+        # A damaged one in a folder that a person has renamed is left out: the name is his, and only an ID brings a copy back.
+        found = [copy for copy in reversed(found) if store_copy.COPY_ID.fullmatch(copy["id"])]
+        return {"total": len(found), "copies": [{"id": copy["id"], "date": copy["date"], "bytes": copy["bytes"], "missing": copy["originals_missing"],
+                                                 "complete": copy["complete"], "problem": copy["reason"]} for copy in found[:LISTED]]}
     top = _volume(path)
     os.listdir(top)
     for folder, mode in ((path.parent, 0o755), (path, 0o700)):
@@ -491,9 +506,9 @@ def _held(place: Path):
 
 @contextlib.contextmanager
 def alone(state: Path):
-    """One look at a time, a copy of hours included. `care.lock` is held too where there is a schedule of copies: the page's server sees by it that a
-    look is at work (CopyDisk.ts). Where no disk was ever chosen that file is not there, also while a look runs an update: by the file alone the
-    server would wait for a first copy, and call the schedule silent after some hours (StorageHealth.ts)."""
+    """One look at a time, a copy of hours included. By these locks the page's server sees that a look is at work (CopyDisk.ts). `care.lock` is held
+    only where there is a schedule of copies. Where no disk was ever chosen that file is not there, also while a look runs an update or a restore: by
+    the file alone the server would wait for a first copy, and call the schedule silent after some hours (StorageHealth.ts)."""
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
     with _held(state / LOOK_LOCK) as mine:
@@ -693,15 +708,15 @@ def _holds_copies(state: Path, disk: dict | None) -> bool:
     return bool(disk) and disk["ready"] and backups.parts[-2:] == Path(disk["folder"]).parts[-2:]
 
 
-def _reach_copies(config, disk: dict | None) -> dict:
+def _reach_copies(config, disk: dict | None, to_read: bool = False) -> dict:
     """What `probe` says of the folder that the updater writes its copies to. Where macOS has mounted the chosen disk at another place, `setup.json`
-    then names that place."""
+    then names that place. `to_read`: a disk that is full or read-only still gives its copies, and a person needs them then most."""
     state = Path(config.state)
     setup = read(state, store_copy.SETUP)
-    if not _holds_copies(state, disk):
-        return probe(setup.get("backups"))
-    folder, found = reach_waiting(disk)
-    if found.get("cause") is None and setup["backups"] != str(folder):
+    folder, found = reach_waiting(disk) if _holds_copies(state, disk) else (None, probe(setup.get("backups")))
+    if to_read and found.get("cause") in ("no_room", "disk_readonly"):
+        found = {**found, "cause": None}
+    if folder is not None and found.get("cause") is None and setup["backups"] != str(folder):
         lock = updater.UpdaterLock(state)
         if not lock.acquire("store"):
             return {"cause": "copy_failed", "reason": "busy"}
@@ -762,7 +777,7 @@ def take_update(config, now: float, disk: dict | None) -> bool:
     person may be at work in the page again. The request goes last, when there is an answer and the app runs."""
     state, asked = Path(config.state), read(config.state, UPDATE)
     update_id = asked.get("id")
-    if not isinstance(update_id, str) or not re.fullmatch(r"[0-9A-Za-z-]{1,64}", update_id):       # it becomes the name of a folder
+    if not isinstance(update_id, str) or not re.fullmatch(REQUEST_ID, update_id):       # it becomes the name of a folder
         with contextlib.suppress(FileNotFoundError):
             os.unlink(state / UPDATE)
         return False
@@ -819,17 +834,173 @@ def _run_update(config, kept: Path, disk: dict | None) -> str | None:
     return None
 
 
+# ---- a restore that the page asks for -------------------------------------------------------------------------------------------
+
+ASKS = {"copies": "list", "restore": "restore", "back": "back"}         # the words after `updater.py disk`, and the `kind` of each request
+SHUT = ("disk_away", "disk_refused", "disk_rights", "disk_silent")      # a disk in this way gives no copy
+OF_THE_COPY = ("copies_away", "copy_unreadable", "copy_not_read", "copy_damaged", "copy_mismatch", "io_error")     # also said when its disk goes meanwhile
+
+
+def restore_waits(state: Path) -> bool:
+    """Is there a request of these three that no look has taken yet?"""
+    asked = read(state, RESTORE)
+    return bool(asked) and read(state, RESTORE_STATE).get("id") != asked.get("id")
+
+
+def restore_pending(state: Path, now: float) -> bool:
+    """Has the last request of these three no end yet? One that no look has taken in time is run no more, and a later one may have its place."""
+    asked = read(state, RESTORE)
+    if restore_waits(state):
+        return hours_since(asked.get("at"), now) * 3600 <= REQUEST_LIVES_S
+    return bool(asked) and read(state, RESTORE_STATE).get("ended") is None
+
+
+def take_restore(config, now: float, disk: dict | None) -> dict | None:
+    """The list of the copies, a restore or the way back. Gives what `look` gives when it ends with that, and None when there was nothing to run.
+
+    A request is run at most once: that it is taken is written down before anything runs. What a look that was cut has left is only answered, by the
+    entry that its command wrote in `restores/`, and not while that command, a process of its own, is still at work. So is a request that no look has
+    taken for `REQUEST_LIVES_S`. The request goes last, when there is an answer and the app runs."""
+    state, asked, known = Path(config.state), read(config.state, RESTORE), read(config.state, RESTORE_STATE)
+    if not asked:
+        return None
+    request, kind, copy = asked.get("id"), asked.get("kind"), asked.get("copy")
+    if not isinstance(request, str) or not re.fullmatch(REQUEST_ID, request) or kind not in ASKS.values() \
+            or kind == "restore" and not store_copy.COPY_ID.fullmatch(str(copy)):
+        _forget_restore(state, request)
+        return None
+    taken, runs, running = known.get("id") == request, False, True
+    if not taken:
+        date = next((item["date"] for item in read(state, RESTORE_COPIES).get("copies") or [] if item["id"] == copy), None)
+        with _one_by_one(state):
+            if read(state, RESTORE).get("id") != request:       # a later one has its place, and the next look runs that
+                return {"restore": None}
+            known = {"format": 1, "id": request, "kind": kind, "copy": copy, "copyDate": date, "at": stamp(time.time()), "ended": None, "outcome": None,
+                     "reason": None, "switched": known.get("switched")}
+            runs = hours_since(asked.get("at"), now) * 3600 <= REQUEST_LIVES_S
+            if runs:
+                write(state, RESTORE_STATE, known)
+    elif known.get("ended") is None and updater.lock_info(state) is not None:
+        return {}               # a later look sees how it has ended
+    if known.get("ended") is not None:          # that look could not start the app, or was cut right before its end
+        running = kind == "list" or app_again(config)
+    else:
+        if runs:
+            updater.event(9, "care", "RESTORE_TAKEN", request, kind=kind)
+            outcome, reason, running = (_list_copies if kind == "list" else _run_restore)(config, known, disk)
+        elif not taken:
+            outcome, reason = "refused", "not_taken"
+        elif kind == "list":
+            outcome, reason = "refused", "interrupted"
+        else:
+            outcome, running = _restore_ended(config, known, None)
+            reason = "interrupted"
+        reason = None if outcome == "done" else reason
+        # `generation`: the library in use at this end. Once a restore has put another in its place, that end is not true any more (RestoreCopy.ts).
+        known.update(ended=stamp(time.time()), outcome=outcome, reason=reason, generation=read(state, "generation.json").get("generation"))
+        entry = {} if kind == "list" else _switch_of(state, known)
+        pointer = entry.get("pointer") or {}
+        if outcome == "done" and kind != "list":
+            former = pointer.get("previous") or {}
+            known["switched"] = {"kind": kind, "copyDate": known["copyDate"], "at": entry.get("at"), "generation": pointer.get("generation"),
+                                 "from": [former["generation"]] if former else []}
+        elif kind == "back" and known["switched"] and entry.get("stage") in ("switched", "reverted"):
+            # That way back is undone, and `settle` may have left the same former library under the number it had meanwhile.
+            known["switched"]["from"] = [*(known["switched"].get("from") or []), pointer.get("generation")]
+        write(state, RESTORE_STATE, known)
+        updater.event(10 if outcome in ("returned", "stuck") else 9, "care", "RESTORE_ANSWERED", request, kind=kind, outcome=outcome,
+                      **({"reason": reason} if reason else {}))
+    if running:
+        _forget_restore(state, request)
+    return {"restore": known["outcome"]} if runs else None
+
+
+def _forget_restore(state: Path, request) -> None:
+    with _one_by_one(state), contextlib.suppress(FileNotFoundError):
+        if read(state, RESTORE).get("id") == request:
+            os.unlink(state / RESTORE)
+
+
+def _shut(found: dict) -> str | None:
+    """Why the copies cannot be read, as one code, from what `touch` says."""
+    return found.get("reason") or "unexpected" if found.get("cause") == "copy_failed" else found.get("cause")
+
+
+def _why_no_copy(state: Path, reason: str) -> str:
+    """After a failure to read a copy: the disk itself says whether it is still there. A copy whose disk was pulled out is not a damaged one."""
+    cause = probe(read(state, store_copy.SETUP).get("backups")).get("cause") if reason in OF_THE_COPY else None
+    return cause if cause in SHUT else reason
+
+
+def _list_copies(config, known: dict, disk: dict | None) -> tuple:
+    """`(outcome, reason, True)`: the app is not closed for this. The former list stays when the copies cannot be read."""
+    state = Path(config.state)
+    found = _reach_copies(config, disk, to_read=True)
+    if found.get("cause") is None:
+        found = touch("copies", state, limit=LIST_LIMIT_S)
+    if "copies" not in found:
+        return "refused", _why_no_copy(state, _shut(found)), True
+    write(state, RESTORE_COPIES, {"format": 1, "id": known["id"], "at": stamp(time.time()), **found})
+    return "done", None, True
+
+
+def _run_restore(config, known: dict, disk: dict | None) -> tuple:
+    """`(outcome, reason, does the app run)`. The updater refuses with its code 2 as long as it has not closed the app."""
+    state, restore = Path(config.state), known["kind"] == "restore"
+    if updater.incomplete(config):          # the updater would first settle that one, and close the app for it
+        return "refused", "update_incomplete", True
+    shut = _shut(_reach_copies(config, disk, to_read=True)) if restore else None        # the way back needs no copy
+    if shut is not None:
+        return "refused", shut, True
+    code, reason, stuck = command(config, "store", *(("restore", known["copy"]) if restore else ("back",)), "--auto", "--over-pages")
+    outcome, running = _restore_ended(config, known, code, stuck)
+    if stuck and restore:
+        return outcome, "disk_silent", running
+    return outcome, _why_no_copy(state, reason) if reason else "interrupted" if code is None or code < 0 else "unexpected", running
+
+
+def _restore_ended(config, known: dict, code: int | None, stuck: bool = False) -> tuple:
+    """`(outcome, does the app run)` of a `store restore` or `store back` that is not at work any more. `code`: None when its look was cut.
+
+    A switch that it has left open is settled first, as «Состояние» does it: else the launcher would, some seconds after this answer."""
+    if code == 2:
+        return "refused", app_again(config)
+    state = Path(config.state)
+    for _ in range(MOUNT_WAIT_S // WATCH_S):
+        if not (updater.marked(config) or "").startswith("restore-") or command(config, "recover")[0] != 3:
+            break
+        time.sleep(WATCH_S)         # 3: the launcher is at it
+    running, stage = app_again(config, stuck), _switch_of(state, known).get("stage")
+    if updater.incomplete(config):
+        return "stuck", running
+    if code == 0 or stage == "done":
+        return "done", running
+    return "returned" if code == 1 or stage == "reverted" else "refused", running
+
+
+def _switch_of(state: Path, known: dict) -> dict:
+    """The entry in `restores/` that the command of this request has left, `{}` when it had not come so far. The updater writes it before it closes the
+    app, and in `stage` how far the switch is."""
+    entries = [store_copy.read_json(path) for path in (state / store_copy.RESTORES).glob("*.json")]
+    since = moment(known.get("at")) or float("inf")
+    return min((entry for entry in entries if isinstance(entry, dict) and entry.get("command") == known["kind"] and entry.get("copy") == known["copy"]
+                and (moment(entry.get("at")) or 0) >= since), key=lambda entry: entry["at"], default={})
+
+
 def look(config, now: float) -> dict:
-    """One look: is an update asked for; else, is a copy due, may it be made now, and if so it is made. Gives what `care.json` holds after it, and `{}`
-    when another look is still at work, after an update, and where no disk was ever chosen. The app is closed by the updater alone, and for a copy by the
-    schedule at most once in `copy_after_hours`."""
+    """One look: is an update asked for, or a restore; else, is a copy due, may it be made now, and if so it is made. Gives what `care.json` holds after
+    it, `{"restore": its outcome}` after a restore, and `{}` when another look is still at work, after an update, and where no disk was ever chosen. The app
+    is closed by the updater alone, and for a copy by the schedule at most once in `copy_after_hours`."""
     state = Path(config.state)
     with alone(state) as mine:
         if not mine:
             return {}
         started, began, own, before = time.monotonic(), time.time(), read(state, OWN), read(state, CARE)
-        if take_update(config, now, chosen(own)) or not (state / LOCK).exists():      # no disk was chosen when this look began (`alone`)
+        if take_update(config, now, chosen(own)):
             return {}
+        restored = take_restore(config, now, chosen(own))
+        if restored is not None or not (state / LOCK).exists():      # no disk was chosen when this look began (`alone`)
+            return restored or {}
         clock = lambda: now + time.time() - began   # noqa: E731 - a copy may take hours, and what it leaves is then later than `now`
         asked = take_request(state, own, now)
         pressed, disk = asked.get("pressed", False), chosen(own)
@@ -890,9 +1061,9 @@ def look(config, now: float) -> dict:
             reason = "update_incomplete" if held else "disk_not_chosen" if ctx.ready else "not_set_up" if ctx.setup is None else "pointer_unreadable"
         elif due:
             folder, found = reach_waiting(disk, not disk["ready"], not pressed)
-            # A later wish ends this wait, and so does the button of an update: the next look, right after this one, takes it.
+            # A later wish ends this wait, and so does the button of an update or of a restore: the next look, right after this one, takes it.
             while pressed and found.get("cause") == "disk_silent" and time.monotonic() - started < ANSWER_WAIT_S and not (state / REQUEST).exists() \
-                    and not update_waits(state):
+                    and not update_waits(state) and not restore_waits(state):
                 time.sleep(1)
                 folder, found = reach(disk, not disk["ready"])
             cause, reason = found.get("cause"), found.get("reason")
@@ -949,11 +1120,12 @@ def look(config, now: float) -> dict:
 
 
 def look_on(config) -> None:
-    """A look, and one more for a wish or an update that was asked for meanwhile: launchd starts no second one beside it, a copy takes hours, and
-    then the wish would lie there until the next hour."""
+    """A look, and one more for a wish, an update or a restore that was asked for meanwhile: launchd starts no second one beside it, a copy takes
+    hours, and then the wish would lie there until the next hour."""
+    state = Path(config.state)
     while True:
         held = updater.incomplete(config)       # after it the programs in the small folder may be others (`take_back`)
-        if not look(config, time.time()) or held or not (Path(config.state) / REQUEST).exists() and not update_waits(config.state):
+        if not look(config, time.time()) or held or not ((state / REQUEST).exists() or update_waits(state) or restore_waits(state)):
             return
 
 
@@ -1120,8 +1292,16 @@ TAKEN_BACK = ("Последнее обновление не дошло до ко
               "Knowledge OS можно ещё раз на её странице или через файл «Обновление».")
 
 
+RESTORING = "Сейчас идёт восстановление библиотеки. Дождитесь его конца: Knowledge OS откроется сама."
+NOT_RESTORED = ("Восстановление библиотеки не дошло до конца, и закончить его сейчас не получилось. Прежняя библиотека цела. Проверьте, есть ли место на "
+                "диске этого Mac, и откройте «Состояние» ещё раз.")
+
+
 def waits(config) -> str | None:
-    """What «Состояние» says of an update that was cut and cannot be taken back yet: which disk it needs, and what to do. None when it needs none."""
+    """What «Состояние» says of an update that was cut and cannot be taken back yet: which disk it needs, and what to do. Also of a restore that is not
+    settled. None when nothing is needed."""
+    if (updater.marked(config) or "").startswith("restore-"):
+        return RESTORING if updater.lock_info(config.state) else NOT_RESTORED
     journal = updater.Journal.open(config)
     missing = updater._disks_missing(config, journal) if journal and updater.incomplete(config) and journal.update_id == updater.marked(config) else []
     if not missing:
@@ -1219,8 +1399,8 @@ def _kick(service: str) -> None:
 
 
 # ---- the page ----------------------------------------------------------------------------------------------------------------
-# `updater.py disk list|choose|copy`, as the page's server starts them. One JSON line on stdout is the answer. A program that ends without one
-# has failed, and the log has the kind of the failure.
+# `updater.py disk list|choose|copy|copies|restore|back`, as the page's server starts them. One JSON line on stdout is the answer. A program that
+# ends without one has failed, and the log has the kind of the failure.
 
 @contextlib.contextmanager
 def _failure_logged():
@@ -1277,8 +1457,63 @@ def _press(config, say, wanted: str | None = None, unencrypted: bool = False) ->
     return 0
 
 
+@_failure_logged()
+def restore_press(config, say, word: str, copy: str | None = None) -> int:
+    """`disk copies`, `disk restore <ID>` and `disk back`: writes the request down, says so in one line, and sees to it that a look takes it."""
+    outlive_server()
+    state, kind = Path(config.state), ASKS[word]
+    ctx = store_copy.Context(state, config.clone)
+    asked = {"id": uuid.uuid4().hex, "at": stamp(time.time()), "kind": kind, **({"copy": copy} if copy else {})}
+    refused = _refusal(config, ctx) or _no_restore(config, ctx, kind, copy)
+    if refused is None:
+        with _one_by_one(state):
+            refused = _in_hand(state)       # once more: two presses may come together
+            if refused is None:
+                write(state, RESTORE, asked)
+    if refused is not None:
+        _line(say, refused=refused)
+        if refused == "busy":       # of a look that was cut: only the next one answers it, and that may be an hour away
+            _kick(_service(_label(config)))
+        return 1
+    _line(say, id=asked["id"])
+    _let_go()
+    _see_it_taken(config, _service(_label(config)), lambda: read(state, RESTORE).get("id") != asked["id"] or not restore_waits(state))
+    return 0
+
+
+def _in_hand(state: Path) -> str | None:
+    """`busy` while a request of these three, or an update that was asked for, has no end yet."""
+    now = time.time()
+    updating = update_pending(state, now, REQUEST_LIVES_S if update_waits(state) else float("inf"))
+    return "busy" if updating or restore_pending(state, now) else None
+
+
+def _way_back(ctx) -> bool:
+    """Is the generation in use the one that the last switch made, and `previous` the one it came from? Else `store back` would open another
+    library than the page names. The page's server asks the same (`formerOf` in RestoreCopy.ts)."""
+    last, former = read(ctx.state, RESTORE_STATE).get("switched") or {}, ctx.pointer.get("previous") or {}
+    return ctx.pointer["generation"] == last.get("generation") and former.get("generation") in (last.get("from") or [])
+
+
+def _no_restore(config, ctx, kind: str, copy: str | None) -> str | None:
+    """What stands against the press, as a code."""
+    refused = _in_hand(ctx.state)
+    if refused is None and kind != "list" and updater.incomplete(config):
+        refused = "update_incomplete"
+    if refused is None and kind == "restore" and copy not in [item["id"] for item in read(ctx.state, RESTORE_COPIES).get("copies") or []]:
+        refused = "copy_not_found"
+    if refused is None and kind == "back" and not _way_back(ctx):
+        refused = "no_former_store"
+    if refused is None and make_app() is None:
+        refused = "app_failed"
+    if refused is None and kind != "list":          # an app that does not say is asked again right before it is closed
+        work = at_work(config, ctx.roots, 0)
+        refused = "graph_running" if work and work["graph"] else None
+    return refused
+
+
 def outlive_server() -> None:
-    """A copy and an update close the server, and launchd then ends every program of the server's group."""
+    """A copy, a restore and an update close the server, and launchd then ends every program of the server's group."""
     with contextlib.suppress(OSError):      # it leads a session already
         os.setsid()
 

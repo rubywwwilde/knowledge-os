@@ -43,6 +43,7 @@ import { McpRoutes } from "./Mcp.ts"
 import { ModelsRoutes } from "./ModelsRoutes.ts"
 import { OperationsRoutes } from "./OperationsRoutes.ts"
 import { CopyDiskRoutes } from "./CopyDisk.ts"
+import { RestoreCopyRoutes } from "./RestoreCopy.ts"
 import * as Pipeline from "./Pipeline.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 import { ProcessingRoutes } from "./ProcessingRoutes.ts"
@@ -118,7 +119,7 @@ const StorageLive = StorageWatch.layer().pipe(Layer.provide(PipelineLive), Layer
 // `layerHttpServices`, never from a layer that would listen again. The services stay in what the stack gives, so a
 // request of the workspace runs with them.
 export const app = Layer.mergeAll(
-  McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, EnrichAgainRoutes, ModelsRoutes, OperationsRoutes, CopyDiskRoutes, AppUpdateRoutes, StorageRoutes, SearchRoutes, GraphRunRoutes,
+  McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, EnrichAgainRoutes, ModelsRoutes, OperationsRoutes, CopyDiskRoutes, RestoreCopyRoutes, AppUpdateRoutes, StorageRoutes, SearchRoutes, GraphRunRoutes,
   GraphInboxRoutes, WebApp.layerConfig
 ).pipe(
   Layer.provideMerge(NodeHttpServer.layerHttpServices),

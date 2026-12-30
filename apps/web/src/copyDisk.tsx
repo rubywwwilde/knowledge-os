@@ -74,6 +74,8 @@ export const pressWords = (status: number | undefined, reason: unknown): string 
   status === undefined ? "Knowledge OS doesn't answer. It may be closed for a copy. This page keeps looking."
   : status === 409 && reason === "busy" ? "Another request is being taken. Try again in a moment."
   : status === 409 ? "Nothing was started: Knowledge OS was set up anew after this page was opened. Reload the page, then press again."
+  : status === 422 && reason === "insufficient_space" ? "Nothing was started: this Mac's own disk is full. Free some space on it, then press again."
+  : status === 422 && reason === "io_error" ? "Nothing was started: a file on this Mac could not be read or written. Press again; if it stays so, ask whoever helps you."
   : status === 422 && typeof reason === "string" ? `Nothing was started: ${refusalSentence(reason)}`
   : status === 503 ? "The program that makes copies did not answer. Try again; if it stays so, update Knowledge OS."
   : "The request was not accepted."

@@ -4,7 +4,9 @@ import { AppUpdateSection } from "./appUpdate.tsx"
 import { lostSentence } from "./copyAge.ts"
 import { CopyDisk } from "./copyDisk.tsx"
 import { copyHealthSeen } from "./copyNotice.tsx"
+import { lakeReplaced } from "./lake/runtime.ts"
 import type { Health } from "./models.ts"
+import { RestoreCopy } from "./restoreCopy.tsx"
 import { api } from "./workspace.ts"
 import { beforePress, noPressHelps, pressAnswer, readOperationsAnswer, toChange, unreadLines, updateWords, vectorWords } from "./operationsWords.ts"
 import { type RenewalFacts, renewalWords } from "./renewalWords.ts"
@@ -106,6 +108,7 @@ export function HealthPanel(props: { readonly health: Health; readonly changed: 
       <CopyDisk backup={backup()} changed={props.changed} fallback={<Show when={backup().cause === "no_schedule"}><p>Knowledge OS doesn't make daily copies by itself yet: no disk has been chosen for them.
         Connect an external disk and open «Копия на диск» in the folder “Knowledge OS” in your home folder. A second installation on this Mac has its port
         after that name.</p></Show>} />
+      <RestoreCopy read={h().operationId} changed={props.changed} replaced={lakeReplaced()} />
       <Show when={lostSentence(backup())}>{(sentence) => <p>{sentence()}</p>}</Show>
       <p class="kos-hint">Source · {words(backup().source)}. Freshness {words(backup().freshness)} · {words(backup().freshnessReason)}.
         Restorability {words(backup().restorability)} · {words(backup().restoreReason)}.</p>

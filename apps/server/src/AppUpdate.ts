@@ -4,7 +4,7 @@
 // ready in the state folder, `release install` writes the request down, and the agent `<label>.backup` runs the update, which closes this server.
 // UpdaterProgram.ts finds the program, starts it and reads its line.
 import { Clock, Config, Effect, Layer, Option, Predicate, Schema } from "effect"
-import { HttpRouter, HttpServerRequest } from "effect/http"
+import { HttpRouter } from "effect/http"
 import { randomUUID } from "node:crypto"
 import { access, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
@@ -136,7 +136,7 @@ export const readUpdate = async (stateDir: string, release: string | undefined, 
 // ---- A look ----------------------------------------------------------------------------------------------------------------------------------
 
 const decodeFound = Schema.decodeUnknownOption(Schema.Struct({ format: Schema.Literal(1), ready: Schema.NullOr(Tag) }), { onExcessProperty: "ignore" })
-const decodeLookRefused = decodeRefusal(["not_set_up", "offline", "github", "metadata", "git_missing", "prepare_failed", "busy"])
+const decodeLookRefused = decodeRefusal(["not_set_up", "offline", "github", "metadata", "git_missing", "prepare_failed", "busy", "insufficient_space", "io_error"])
 
 /** The state folders for which a look of this server is at work: one for the whole server, whichever workspace or schedule has begun it. */
 const looks = new Set<string>()
@@ -192,14 +192,9 @@ export const UpdateSchedule = Layer.effectDiscard(Effect.gen(function*() {
 
 // ---- The routes ------------------------------------------------------------------------------------------------------------------------------
 
-const decodeInstallRefused = decodeRefusal(["not_ready", "by_hand", "graph_running", "busy", "update_incomplete", "not_set_up", "launch_label_unknown", "app_failed"])
+const decodeInstallRefused = decodeRefusal(["not_ready", "by_hand", "graph_running", "busy", "update_incomplete", "not_set_up", "launch_label_unknown", "app_failed", "insufficient_space", "io_error"])
 const Install = Schema.Struct({ commit: Sha })
 let pressing = false      // one press at a time, whichever workspace it comes from
-
-/** Narrower than `LocalOnly.layer`: the owner's other devices (ALLOWED_HOST) are refused too. An update asks for somebody at this Mac. */
-const ThisMacOnly = HttpRouter.middleware(Effect.succeed((handler) =>
-  Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => LocalOnly.isAllowedRequest(request.headers) ? handler : Effect.succeed(LocalOnly.forbidden))
-)).layer
 
 export const AppUpdateRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
   const stateDir = yield* updaterState
@@ -255,4 +250,4 @@ export const AppUpdateRoutes = HttpRouter.use(Effect.fnUntraced(function*(router
       return yield* install(operationId, input.value.commit).pipe(Effect.ensuring(Effect.sync(() => { pressing = false })))
     })
   }))
-})).pipe(Layer.provide(ThisMacOnly))
+})).pipe(Layer.provide(LocalOnly.ThisMacOnly))

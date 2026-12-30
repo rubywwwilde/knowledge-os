@@ -1,5 +1,6 @@
 """The daily copy (SPEC-357, Part 1). launchctl, osascript, diskutil, codesign, the clock, the app and the home folder are stand-ins."""
 
+import argparse
 import errno
 import fcntl
 import io
@@ -31,7 +32,7 @@ NOW = 1_780_000_000.0       # any moment
 INSTALL = "0123456789abcdef0123456789abcdef"
 DISK = 'Архив "новый" \\ 1'
 UUID, OTHER = "E861EC5C-4FD9-3DEE-9026-7177A9364D88", "71432869-F82B-45CF-B0AD-9AC1FD076534"
-AT_WORK, VOLUMES, PAUSE = care.at_work, care._volumes, time.sleep       # the real ones: `Case` has stand-ins for them
+AT_WORK, VOLUMES, TOUCH, PAUSE = care.at_work, care._volumes, care.touch, time.sleep       # the real ones: `Case` has stand-ins for them
 
 
 class Killed(BaseException):
@@ -1056,7 +1057,7 @@ class Update(Case):
         self.assertEqual((len(asked), care.update_waits(self.state)), (1, True))
 
     def test_one_look_at_a_time_with_a_disk_and_without(self):
-        """`care.lock` is held where copies are made: the page's server sees by it that a look is at work (CopyDisk.ts). Elsewhere it is not even there."""
+        """By these locks the page's server sees that a look is at work (CopyDisk.ts). `care.lock` is held where copies are made; elsewhere it is not even there."""
         (self.state / care.LOCK).touch()        # the window of an earlier version left it
         for disk in (False, True):
             with self.subTest(disk=disk):
@@ -1064,8 +1065,8 @@ class Update(Case):
                     self.chosen()
                 with care.alone(self.state) as mine, care.alone(self.state) as second:
                     self.assertEqual((mine, second, (self.state / care.LOCK).exists()), (True, False, disk))
-                    if disk:
-                        with open(self.state / care.LOCK) as server:
+                    for name in (care.LOOK_LOCK, *([care.LOCK] if disk else [])):
+                        with open(self.state / name) as server:
                             self.assertRaises(OSError, fcntl.flock, server, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 with care.alone(self.state) as later:
                     self.assertTrue(later)
@@ -1080,6 +1081,368 @@ class Update(Case):
         self.assertEqual(((self.state / care.REQUEST).exists(), self.said), (True, []))
         self.look(0)
         self.assertEqual(((self.state / care.REQUEST).exists(), self.copies()), (False, 1))
+
+
+COPY = "20260528T201500-0a1b2c"
+COPIED = "2026-05-28T20:15:30.000Z"
+
+
+class Restore(Case):
+    """The list of the copies, a restore and the way back, as the page asks for them (SPEC-361): `restore-request.json`, run by the agent's look."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock, self.outcome, self.settles, self.kept = NOW, "done", True, {}
+        self.found = {"total": 1, "copies": [{"id": COPY, "date": COPIED, "bytes": 5, "missing": 0, "complete": True, "problem": None}]}
+        patch = mock.patch.object(care, "touch", self.touch)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.list()
+
+    def touch(self, what, folder, limit=0):
+        self.assertEqual((what, Path(folder)), ("copies", self.state))
+        return dict(self.found)
+
+    def list(self):
+        self.write(care.RESTORE_COPIES, {"format": 1, "id": "l0", "at": care.stamp(NOW - HOUR), **self.found})
+
+    def press(self, kind="restore", hours=0.0, name="r1"):
+        self.write(care.RESTORE, {"id": name, "at": care.stamp(NOW + hours * HOUR), "kind": kind, **({"copy": COPY} if kind == "restore" else {})})
+
+    def entry(self, stage, command="restore", copy=COPY, moment=NOW, name="e1", generation=2, former=1):
+        (self.state / "restores").mkdir(exist_ok=True)
+        self.write(f"restores/{name}.json", {"kind": "restore", "command": command, "copy": copy, "stage": stage, "at": care.stamp(moment),
+                                             "pointer": {"generation": generation, "previous": {"generation": former}}})
+
+    def command(self, config, *words, program=None, builds=False):
+        """`store restore` and `store back` as the updater ends them (`self.outcome`), and `recover`, which settles a switch that was left open."""
+        if words[:2] not in (("store", "restore"), ("store", "back")) and words[0] != "recover":
+            return super().command(config, *words, program=program, builds=builds)
+        self.said.append([str(word) for word in words])
+        marker = self.state / updater.MARKER
+        if words[0] == "recover":
+            if not self.settles:
+                return 1, None, False
+            self.agent = "pid = 9\n"
+            entry = self.read("restores/e1.json")
+            self.write("restores/e1.json", {**entry, "stage": {"switched": "reverted", "prepared": "dropped"}.get(entry["stage"], entry["stage"])})
+            marker.unlink()
+            return 0, None, False
+        self.assertFalse(builds)            # so that one that hangs on its disk is ended
+        self.kept = {"state": self.read(care.RESTORE_STATE), "pressed": (self.state / care.RESTORE).exists()}
+        if isinstance(self.outcome, tuple):         # refused before the app was closed
+            return self.outcome
+        self.agent = None
+        copy = words[2] if words[1] == "restore" else None
+        if self.outcome in ("done", "returned"):
+            self.entry("done" if self.outcome == "done" else "reverted", words[1], copy)
+            return (0, None, False) if self.outcome == "done" else (1, "restore_check_failed", False)
+        self.entry("switched", words[1], copy)
+        marker.write_text("restore-e1")
+        if self.outcome == "killed":
+            raise Killed
+        return {"stuck": (1, "insufficient_space", False), "ended": (-9, None, True)}[self.outcome]
+
+    def left(self):
+        """`(is the request still there, the outcome, its reason)`, and that nothing of it names a path."""
+        state = store_copy.read_json(self.state / care.RESTORE_STATE) or {}
+        self.assertNotIn("/", json.dumps(state))
+        return (self.state / care.RESTORE).exists(), state.get("outcome"), state.get("reason")
+
+    def restores(self):
+        return [words for words in self.said if words[0] == "store" and words[1] != "backup"]
+
+    def test_the_list(self):
+        for disk in (False, True):
+            with self.subTest(disk=disk):
+                if disk:
+                    self.chosen()
+                (self.state / care.RESTORE_COPIES).unlink()
+                self.press("list")
+                self.assertEqual(self.look(0), {"restore": "done"})
+                self.assertEqual(self.left(), (False, "done", None))
+                self.assertEqual(self.read(care.RESTORE_COPIES), {"format": 1, "id": "r1", "at": care.stamp(NOW), **self.found})
+                self.assertEqual(self.read(care.RESTORE_STATE), {"format": 1, "id": "r1", "kind": "list", "copy": None, "copyDate": None, "at": care.stamp(NOW),
+                                                                "ended": care.stamp(NOW), "outcome": "done", "reason": None, "switched": None, "generation": 1})
+                self.assertEqual((self.said, self.agent, (self.state / care.LOCK).exists()), ([], "pid = 7\n", disk))
+                (self.state / care.RESTORE_STATE).unlink()
+        self.assertNotIn(DISK, self.log.read_text())
+
+    def test_the_real_list(self):
+        """The child process itself, on the copies of an invented store: the newest first, and never a name that a person has given."""
+        install = Install(self)
+        for _ in range(2):
+            self.assertEqual(install.backup()[0], 0)
+        good = [copy["id"] for copy in store_copy.list_copies(install.backups)]
+        (install.backups / "20200101T000000-aaaaaa").mkdir()
+        named = install.backups / "Моя копия"
+        named.mkdir()
+        (named / store_copy.COPY_FILE).write_text("{")
+        with mock.patch.object(care, "touch", TOUCH):
+            listed = care.touch("copies", install.state)
+            self.assertEqual((listed["total"], [copy["id"] for copy in listed["copies"]]), (3, [*reversed(good), "20200101T000000-aaaaaa"]))
+            self.assertEqual(listed["copies"][2], {"id": "20200101T000000-aaaaaa", "date": "2020-01-01T00:00:00.000Z", "bytes": None, "missing": None,
+                                                   "complete": False, "problem": "copy_damaged"})
+            self.assertEqual({key: value for key, value in listed["copies"][0].items() if key not in ("id", "date")},
+                             {"bytes": mock.ANY, "missing": 0, "complete": True, "problem": None})
+            with mock.patch.object(care, "LISTED", 1), redirect_stdout(io.StringIO()) as said:
+                care.main(["touch", "copies", str(install.state)])
+            self.assertEqual((json.loads(said.getvalue())["total"], len(json.loads(said.getvalue())["copies"])), (3, 1))
+            install.backups.rename(install.base / "away")
+            install.backups.mkdir()                                 # the place of a disk that is away
+            self.assertEqual(care.touch("copies", install.state), {"cause": "copy_failed", "reason": "copies_away"})
+
+    def test_a_disk_that_gives_no_copy(self):
+        self.chosen()
+        former = self.read(care.RESTORE_COPIES)
+        for kind in ("list", "restore"):
+            for found, told in (({"cause": "disk_away"}, "disk_away"), ({"cause": "disk_silent"}, "disk_silent"),
+                                ({"cause": "copy_failed", "reason": "backup_folder_missing"}, "backup_folder_missing")):
+                with self.subTest(kind=kind, told=told):
+                    self.probes = [found]
+                    self.press(kind, name=f"{kind}-{told}".replace("_", "-"))
+                    self.look(0)
+                    self.assertEqual((self.left(), self.said, self.agent), ((False, "refused", told), [], "pid = 7\n"))
+        self.assertEqual(self.read(care.RESTORE_COPIES), former)        # and not an empty one
+        self.probes = [{"cause": "disk_away"}]
+        self.press("back")                  # that needs no copy
+        self.look(0)
+        self.assertEqual(self.left(), (False, "done", None))
+
+    def test_a_full_disk_and_one_that_is_read_only_still_give_their_copies(self):
+        self.chosen()
+        self.volumes = {"disk5s1": volume(UUID, "/Volumes/Архив 1")}        # and at another place
+        for cause in ("no_room", "disk_readonly"):
+            self.probes = [{"cause": cause}]
+            self.press(name=cause.replace("_", "-"))
+            self.look(0)
+            self.assertEqual(self.left(), (False, "done", None))
+            self.assertEqual(self.read("setup.json")["backups"], str(self.folder).replace(DISK, "Архив 1"))
+
+    def test_a_disk_that_is_pulled_out_meanwhile_is_not_a_damaged_copy(self):
+        for reason, after, told in (("copy_damaged", "disk_away", "disk_away"), ("copy_damaged", None, "copy_damaged"), ("copy_damaged", "no_room", "copy_damaged"),
+                                    ("graph_running", "disk_away", "graph_running")):
+            with self.subTest(reason=reason, after=after):
+                self.outcome, self.probes = (2, reason, False), [{"cause": None}, {"cause": after}]
+                self.press(name=f"{reason}-{after}".replace("_", "-"))
+                self.look(0)
+                self.assertEqual(self.left(), (False, "refused", told))
+
+    def test_a_restore(self):
+        self.chosen()
+        self.press()
+        self.assertEqual(self.look(0), {"restore": "done"})
+        self.assertEqual(self.said, [["store", "restore", COPY, "--auto", "--over-pages"]])
+        taken = {"format": 1, "id": "r1", "kind": "restore", "copy": COPY, "copyDate": COPIED, "at": care.stamp(NOW), "ended": None, "outcome": None, "reason": None,
+                 "switched": None}
+        self.assertEqual(self.kept, {"state": taken, "pressed": True})          # written down before it ran
+        switched = {"kind": "restore", "copyDate": COPIED, "at": care.stamp(NOW), "generation": 2, "from": [1]}
+        self.assertEqual(self.read(care.RESTORE_STATE), {**taken, "ended": care.stamp(NOW), "outcome": "done", "switched": switched, "generation": 1})      # no real command
+        self.assertEqual((self.left(), self.agent), ((False, "done", None), "pid = 8\n"))
+        self.assertEqual(self.read("care-own.json")["disk"]["uuid"], UUID)      # the chosen disk stays chosen
+        self.assertRegex(self.log.read_text(), r"RESTORE_TAKEN\] update=r1 kind=restore\n(.*\n)*.*RESTORE_ANSWERED\] update=r1 kind=restore outcome=done\n")
+        self.press("list", name="r2")       # the last switch goes from file to file
+        self.look(0)
+        self.assertEqual((self.read(care.RESTORE_STATE)["id"], self.read(care.RESTORE_STATE)["switched"]), ("r2", switched))
+
+    def test_the_way_back(self):
+        self.press("back")
+        self.look(0)
+        self.assertEqual((self.said, self.left()), ([["store", "back", "--auto", "--over-pages"]], (False, "done", None)))
+        self.assertEqual(self.read(care.RESTORE_STATE)["switched"], {"kind": "back", "copyDate": None, "at": care.stamp(NOW), "generation": 2, "from": [1]})
+
+    def test_a_way_back_that_is_undone_stays_open(self):
+        """The updater then calls the same former library by the number of the switch that was undone (`settle` in store_copy.py)."""
+        for outcome, ends in (("returned", "returned"), ("stuck", "stuck")):
+            with self.subTest(outcome=outcome):
+                switched = {"kind": "restore", "copyDate": COPIED, "at": care.stamp(NOW - HOUR), "generation": 2, "from": [1]}
+                self.write(care.RESTORE_STATE, {"format": 1, "id": "r0", "kind": "restore", "ended": care.stamp(NOW - HOUR), "switched": switched})
+                self.outcome, self.settles = outcome, False
+                self.press("back", name="b-" + outcome)
+                with mock.patch.object(self, "entry", lambda stage, command, copy: Restore.entry(self, stage, command, copy, generation=3, former=2)):
+                    self.look(0)
+                self.assertEqual((self.left()[1], self.read(care.RESTORE_STATE)["switched"]), (ends, {**switched, "from": [1, 3]}))
+                pointer = {**self.read("generation.json"), "generation": 2}
+                for former, open_ in ((1, True), (3, True), (4, False)):
+                    self.write("generation.json", {**pointer, "previous": {"generation": former, "roots": pointer["roots"]}})
+                    self.assertEqual(care._way_back(store_copy.Context(self.state, self.config.clone)), open_)
+
+    def test_a_refusal_before_the_closing(self):
+        for code, reason, told in ((2, "graph_running", "graph_running"), (2, "copy_damaged", "copy_damaged"), (2, "busy", "busy"), (2, None, "unexpected"), (-9, None, "interrupted")):
+            with self.subTest(told=told):
+                self.outcome = code, reason, False
+                self.press(name="r-" + told.replace("_", "-"))
+                self.look(0)
+                self.assertEqual((self.left(), self.agent), ((False, "refused", told), "pid = 7\n"))
+        self.outcome = -15, None, True          # it hung on its disk and was ended
+        self.press()
+        self.look(0)
+        self.assertEqual(self.left(), (False, "refused", "disk_silent"))
+        self.assertIsNone(self.read(care.RESTORE_STATE)["switched"])
+
+    def test_an_operation_that_is_open_is_not_touched(self):
+        (self.state / updater.MARKER).write_text("u1")
+        self.press()
+        self.look(0)
+        self.assertEqual((self.left(), self.said, self.agent), ((False, "refused", "update_incomplete"), [], "pid = 7\n"))
+
+    def test_a_restore_that_did_not_pass_its_check(self):
+        self.outcome = "returned"
+        self.press()
+        self.look(0)
+        self.assertEqual((self.left(), self.agent, len(self.said)), ((False, "returned", "restore_check_failed"), "pid = 8\n", 1))
+        self.assertIsNone(self.read(care.RESTORE_STATE)["switched"])        # the last switch that ended well
+
+    def test_a_switch_that_is_left_open_is_settled_and_else_the_restore_is_stuck(self):
+        self.outcome = "ended"
+        self.press()
+        self.look(0)
+        self.assertEqual((self.left(), [words[0] for words in self.said]), ((False, "returned", "disk_silent"), ["store", "recover"]))
+        self.settles, self.outcome, self.said = False, "stuck", []
+        self.press(name="r2")
+        self.look(0)
+        self.assertEqual((self.left(), [words[0] for words in self.said]), ((False, "stuck", "insufficient_space"), ["store", "recover"]))
+        self.assertIsNotNone(self.agent)
+        self.assertEqual(care.waits(self.config), care.NOT_RESTORED)
+        lock = updater.UpdaterLock(self.state)
+        self.assertTrue(lock.acquire("store"))
+        self.assertEqual(care.waits(self.config), care.RESTORING)
+        lock.release()
+
+    def test_the_launcher_that_settles_it_is_waited_for(self):
+        self.outcome, answers = "ended", [3, 3]
+        command = self.command
+
+        def busy(config, *words, **more):
+            return (answers.pop(), None, False) if words[0] == "recover" and answers else command(config, *words, **more)
+        self.press()
+        with mock.patch.object(care, "command", busy):
+            self.look(0)
+        self.assertEqual((self.left(), answers), ((False, "returned", "disk_silent"), []))
+
+    def test_what_a_killed_look_has_left_is_only_answered(self):
+        """At each point it can be cut at: never by running the request again."""
+        self.press("list")
+        with mock.patch.object(care, "touch", side_effect=Killed):
+            self.assertRaises(Killed, self.look, 0)
+        self.look(1)
+        self.assertEqual((self.left(), self.agent), ((False, "refused", "interrupted"), "pid = 7\n"))
+        for kind in ("restore", "back"):
+            copy = COPY if kind == "restore" else None
+            for stage, outcome, reason in ((None, "refused", "interrupted"), ("dropped", "refused", "interrupted"), ("reverted", "returned", "interrupted"), ("done", "done", None)):
+                with self.subTest(kind=kind, stage=stage):
+                    shutil.rmtree(self.state / "restores", ignore_errors=True)
+                    self.entry("done", kind, copy, NOW - 1, "before")               # none of these is the one of this request
+                    self.entry("done", "new-store", None, NOW + 9, "another")
+                    self.entry("done", "restore", COPY[:-1] + "d", NOW + 9, "other copy")
+                    self.said, self.agent = [], None
+                    self.press(kind, name=f"{kind}-{stage}")
+                    with mock.patch.object(care, "command", side_effect=Killed):
+                        self.assertRaises(Killed, self.look, 0)
+                    self.assertEqual(self.left(), (True, None, None))
+                    if stage:
+                        self.entry(stage, kind, copy, NOW + 5, generation=7)
+                    self.look(1)
+                    self.assertEqual((self.left(), self.said, self.agent), ((False, outcome, reason), [], "pid = 8\n"))
+                    self.assertEqual(self.read(care.RESTORE_STATE)["generation"], self.read("generation.json")["generation"])    # the page tells it only so long
+                    switched = self.read(care.RESTORE_STATE)["switched"]
+                    self.assertEqual(switched and switched["generation"], 7 if stage == "done" or kind == "back" else None)
+        self.outcome = "killed"             # its command too, with the switch open
+        self.press(name="r9")
+        self.assertRaises(Killed, self.look, 0)
+        self.look(1)
+        self.assertEqual((self.left(), [words[0] for words in self.said]), ((False, "returned", "interrupted"), ["store", "recover"]))
+
+    def test_a_command_whose_look_was_killed_goes_on(self):
+        """It is a process of its own. The next look leaves it alone, and the app and a wish too."""
+        self.chosen()
+        self.press()
+        with mock.patch.object(care, "command", side_effect=Killed):
+            self.assertRaises(Killed, self.look, 0)
+        self.agent, lock = None, updater.UpdaterLock(self.state)
+        self.ask(0)
+        self.assertTrue(lock.acquire("store"))
+        self.entry("switched")
+        (self.state / updater.MARKER).write_text("restore-e1")
+        care.look_on(self.config)           # and does not go round in a circle
+        self.assertEqual((self.left(), self.agent, self.said, (self.state / care.REQUEST).exists()), ((True, None, None), None, [], True))
+        lock.release()
+        self.entry("done")
+        (self.state / updater.MARKER).unlink()
+        self.look(1)
+        self.assertEqual((self.left(), self.agent, self.restores()), ((False, "done", None), "pid = 8\n", []))
+
+    def test_a_look_that_is_killed_after_the_end_changes_nothing_of_it(self):
+        self.press()
+        with mock.patch.object(care, "_forget_restore", side_effect=Killed):
+            self.assertRaises(Killed, self.look, 0)
+        ended = self.read(care.RESTORE_STATE)
+        self.look(1)
+        self.assertEqual((self.left(), self.read(care.RESTORE_STATE), len(self.said)), ((False, "done", None), ended, 1))
+
+    def test_a_request_that_nobody_took_in_time_is_refused(self):
+        for hours in (0.17, 30, -3):        # and one from a time still to come: the clock was set
+            with self.subTest(hours=hours):
+                self.press(name=f"r{hours}".replace(".", "-"))
+                self.assertEqual(self.look(hours), {})
+                self.assertEqual((self.left(), self.said, self.agent), ((False, "refused", "not_taken"), [], "pid = 7\n"))
+        self.press()
+        self.look(0.16)
+        self.assertEqual(self.left(), (False, "done", None))
+
+    def test_the_request_stays_until_the_app_runs(self):
+        self.press()
+        with mock.patch.object(self, "bootstrap", lambda: False):
+            care.look_on(self.config)           # and this does not go round in a circle
+            self.assertEqual((self.left(), self.agent), ((True, "done", None), None))
+        self.look(1)
+        self.assertEqual((self.left(), self.agent, len(self.said)), ((False, "done", None), "pid = 8\n", 1))
+
+    def test_a_request_that_is_none(self):
+        for asked in ({"id": "../x", "kind": "list"}, {"kind": "list"}, {"id": "r1", "kind": "delete"}, {"id": "r1", "kind": "restore", "copy": "../x"}, {"id": "r1", "kind": "restore"}):
+            self.write(care.RESTORE, {"at": care.stamp(NOW), **asked})
+            care.look_on(self.config)
+            self.assertEqual((self.left(), self.said), ((False, None, None), []))
+
+    def test_what_waits_beside_a_restore_is_done_at_once(self):
+        """An update comes first and a copy last. A wish is not lost, also the first one of an install."""
+        for disk in (None, self.disk()):
+            with self.subTest(first=bool(disk)):
+                self.said = []
+                if not disk:
+                    self.chosen()
+                self.ask(0, disk)
+                self.press(name="r-first" if disk else "r1")
+                care.look_on(self.config)
+                self.assertEqual([words[:2] for words in self.said if words[0] == "store"], [["store", "restore"], ["store", "backup"]])
+                self.assertEqual((self.left()[0], (self.state / care.REQUEST).exists(), self.read("care-own.json")["answer"]["copied"]), (False, False, True))
+        self.said = []
+
+        def command(config, *words, **more):            # both come while a copy is made
+            if words[:2] == ("store", "backup"):
+                self.press(name="r3")
+                self.write(care.UPDATE, {"id": "u1", "at": care.stamp(NOW), "commit": "c" * 40})
+            return self.command(config, *words, **more)
+        self.passed = 0
+        self.copied(NOW - 30 * HOUR)
+        self.ask(0)
+        with mock.patch.object(care, "command", command), mock.patch.object(care, "_run_update", lambda config, kept, disk: self.said.append(["update"]) or "not_ready"):
+            care.look_on(self.config)
+            self.assertEqual([words[0] for words in self.said], ["store", "update"])        # the programs may be others now: a later look goes on
+            care.look_on(self.config)
+        self.assertEqual((self.said[2][:2], self.left()), (["store", "restore"], (False, "done", None)))
+
+    def test_a_restore_ends_the_wait_for_macos(self):
+        self.ask(0, self.disk())
+        asked = []
+
+        def probe(folder, make=False):
+            asked.append(folder)
+            self.press()
+            return {"cause": "disk_silent"}
+        with mock.patch.object(care, "probe", probe), mock.patch.object(care, "ANSWER_WAIT_S", 1):
+            self.assertEqual(self.look(0)["cause"], "disk_silent")
+        self.assertEqual((len(asked), care.restore_waits(self.state)), (1, True))
 
 
 class Which(Case):
@@ -1773,6 +2136,88 @@ class Page(Case):
                 for words in (("choose", OTHER), ("copy",), ("list",)):
                     refused(code, *words)
 
+    def asks(self, *words):
+        """A press for the copies: what was refused, or the request that was written down."""
+        before = self.files()
+        code, printed = self.main(*words)
+        line = json.loads(printed)
+        self.assertEqual((printed.count("\n"), code, line["format"]), (1, int("refused" in line), 1))
+        if code == 1:
+            self.assertEqual({name: text for name, text in self.files().items() if name != care.REQUEST_LOCK},
+                             {name: text for name, text in before.items() if name != care.REQUEST_LOCK})
+            return line["refused"]
+        asked = self.read(care.RESTORE)
+        self.assertEqual((line["id"], asked["at"]), (asked["id"], care.stamp(NOW)))
+        return {key: value for key, value in asked.items() if key not in ("id", "at")}
+
+    def test_a_press_for_a_restore(self):
+        def taken(config, asked):
+            self.write(care.RESTORE_STATE, {"id": self.read(care.RESTORE)["id"], "ended": care.stamp(NOW), "switched": {"generation": 2, "from": [1]}})
+            return True
+        with mock.patch.object(care, "write_agent", taken):
+            self.assertEqual(self.asks("copies"), {"kind": "list"})
+            self.assertEqual(self.asks("restore", COPY), "copy_not_found")          # there is no list yet
+            self.write(care.RESTORE_COPIES, {"copies": [{"id": COPY}]})
+            self.assertEqual(self.asks("restore", COPY[:-1] + "d"), "copy_not_found")
+            self.assertEqual(self.asks("restore", COPY), {"kind": "restore", "copy": COPY})
+            self.assertEqual(self.asks("back"), "no_former_store")
+            pointer = {**self.read("generation.json"), "generation": 2}
+            for generation, former, way in ((2, 1, {"kind": "back"}), (2, 3, "no_former_store"), (4, 1, "no_former_store")):    # only as the last switch left it
+                self.write("generation.json", {**pointer, "generation": generation, "previous": {"generation": former, "roots": pointer["roots"]}})
+                self.assertEqual(self.asks("back"), way)
+            self.write("generation.json", {**pointer, "previous": {"generation": 1, "roots": pointer["roots"]}})
+            self.work = {"clients": 2, "graph": True}
+            self.assertEqual([self.asks("restore", COPY), self.asks("back"), self.asks("copies")], ["graph_running", "graph_running", {"kind": "list"}])
+            self.work = None                # it is asked again before it is closed
+            self.assertEqual(self.asks("back"), {"kind": "back"})
+            (self.state / updater.MARKER).write_text("u1")
+            self.assertEqual([self.asks("restore", COPY), self.asks("back"), self.asks("copies")], ["update_incomplete", "update_incomplete", {"kind": "list"}])
+            with mock.patch.object(care, "make_app", return_value=None):
+                self.assertEqual(self.asks("copies"), "app_failed")
+            with mock.patch.object(self, "_label", side_effect=updater.StepFailed("launch_label_unknown")):
+                self.assertEqual(self.asks("copies"), "launch_label_unknown")
+            for name, code in (("generation.json", "pointer_unreadable"), ("setup.json", "not_set_up")):
+                (self.state / name).unlink()
+                self.assertEqual([self.asks("copies"), self.asks("restore", COPY), self.asks("back")], [code] * 3)
+        self.assertIn("care.restore_press(", Path(updater.__file__).read_text())        # by this the page's server knows such a program
+
+    def test_a_press_on_a_full_disk_is_refused_with_its_cause(self):
+        """Not even the request can be written then. Without a line the page would blame the program and send the person to an update."""
+        def full(path, data):
+            raise OSError(errno.ENOSPC, "No space left on device", str(path))
+        pointer = self.read("generation.json")
+        self.write("generation.json", {**pointer, "generation": 2, "previous": {"generation": 1, "roots": pointer["roots"]}})
+        self.write(care.RESTORE_COPIES, {"copies": [{"id": COPY}]})
+        self.write(care.RESTORE_STATE, {"switched": {"generation": 2, "from": [1]}})
+        self.chosen()
+        for words in (("disk", "copies"), ("disk", "restore", COPY), ("disk", "back"), ("disk", "copy")):
+            with self.subTest(words=words), mock.patch.object(care.store_copy, "write_atomic", full), mock.patch.object(updater, "say") as said:
+                args = argparse.Namespace(command=words[0], rest=list(words[1:]), unencrypted=False)
+                self.assertEqual(updater.run_command(args, self.config), 1)
+                self.assertEqual([json.loads(call.args[0]) for call in said.call_args_list], [{"format": 1, "refused": "insufficient_space"}])
+
+    def test_one_request_at_a_time(self):
+        """Until it has its end. A look that was cut has left one without: the next look gives it, so the agent is started."""
+        with mock.patch.object(care, "_see_it_taken"):
+            self.write(care.RESTORE, {"id": "r1", "at": care.stamp(NOW), "kind": "list"})
+            self.assertEqual(self.asks("copies"), "busy")                   # no look has taken it yet
+            self.write(care.RESTORE_STATE, {"id": "r1", "ended": None})
+            self.ran = []
+            self.assertEqual(self.asks("copies"), "busy")
+            self.assertEqual(self.ran, [["/bin/launchctl", "kickstart", f"gui/{os.getuid()}/kw.test.backup"]])
+            self.write(care.RESTORE_STATE, {"id": "r1", "ended": care.stamp(NOW)})
+            self.assertEqual(self.asks("copies"), {"kind": "list"})
+            self.write(care.RESTORE, {"id": "r2", "at": care.stamp(NOW - 601), "kind": "list"})
+            self.assertEqual(self.asks("copies"), {"kind": "list"})         # an agent that was switched off: only a press starts it
+            (self.state / care.RESTORE).unlink()
+            self.write(care.UPDATE, {"id": "u1", "at": care.stamp(NOW), "commit": "c" * 40})
+            self.assertEqual(self.asks("copies"), "busy")
+            (self.state / "updates/u1").mkdir(parents=True)
+            self.write(care.UPDATE, {"id": "u1", "at": care.stamp(NOW - 5 * HOUR), "commit": "c" * 40})
+            self.assertEqual(self.asks("copies"), "busy")
+            self.write("updates/u1/journal.json", {"state": "done"})
+            self.assertEqual(self.asks("copies"), {"kind": "list"})
+
     def test_a_failure_has_no_line_and_is_in_the_log(self):
         self.chosen()
         with mock.patch.object(care, "write", side_effect=OSError(errno.ENOSPC, "x", "/Volumes/" + DISK)), redirect_stdout(io.StringIO()) as out:
@@ -1782,7 +2227,7 @@ class Page(Case):
 
     def test_words_it_does_not_know_open_no_window(self):
         with mock.patch.object(care, "disk_window", side_effect=AssertionError):
-            for words in (("lists",), ("choose",), ("choose", UUID, OTHER), ("copy", "now")):
+            for words in (("lists",), ("choose",), ("choose", UUID, OTHER), ("copy", "now"), ("copies", "now"), ("restore",), ("restore", COPY, COPY), ("back", COPY)):
                 code, printed = self.main(*words)
                 self.assertEqual((code, printed.startswith("The command does not know the words")), (2, True))
         with mock.patch.object(care, "disk_window", return_value=0) as window:

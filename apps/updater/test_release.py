@@ -414,6 +414,27 @@ class Press(GitHub):
             self.assertEqual(self.main("install", self.second), (1, {"format": 1, "refused": "busy"}))
         self.assertEqual((self.read(care.UPDATE), self.agents), (first, []))
 
+    def test_a_restore_that_was_asked_for_goes_first(self):
+        """The update would run before it, and the restore would then be too old to be taken. One that nobody took, and one whose look was cut, hold no
+        update back for ever."""
+        for kind, taken, ago, held in (("restore", False, 60, True), ("restore", False, 601, False), ("list", False, 60, True), ("restore", True, 60, True),
+                                       ("restore", True, 901, False), ("restore", "ended", 60, False)):
+            with self.subTest(kind=kind, taken=taken, ago=ago):
+                self.agents = []
+                self.write(care.RESTORE, {"id": "r1", "at": care.stamp(NOW - ago), "kind": kind, "copy": "c"})
+                self.write(care.RESTORE_STATE, {"id": "r1" if taken else "r0", "ended": care.stamp(NOW) if taken == "ended" else None})
+                before = files_of(self.state)
+                with mock.patch.object(care, "write_agent", self.look_takes):
+                    code, line = self.main("install", self.second)
+                if held:
+                    self.assertEqual((code, line, self.agents), (1, {"format": 1, "refused": "busy"}, []))
+                    self.assertEqual({name: text for name, text in files_of(self.state).items() if name != care.REQUEST_LOCK},
+                                     {name: text for name, text in before.items() if name != care.REQUEST_LOCK})
+                else:
+                    self.assertEqual((code, len(self.agents)), (0, 1))
+                    shutil.rmtree(self.state / "updates")
+                    os.unlink(self.state / care.UPDATE)
+
     def test_a_refusal_changes_nothing(self):
         def refused(code, commit=self.second):
             before = files_of(self.state)

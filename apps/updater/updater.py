@@ -1617,7 +1617,16 @@ def run_store_command(args, config: Config, lock: "UpdaterLock") -> int:
         hooks = store_copy.Hooks(config.state, config.clone, port, label)
         hooks.waits = waits = store_copy.Waits(talk, emit, port)
 
+        def in_the_way():       # what keeps the app from being closed; asked for by care.py, where nobody waits
+            import care
+            return care.in_the_way(config, ctx.roots, args.over_pages)
+
         def wait():
+            if args.auto and sub in ("restore", "back"):
+                begun = in_the_way()
+                if begun:
+                    raise store_copy.Refusal(begun)
+                return
             try:
                 if platform.client_count() != 0:
                     talk("close every Knowledge OS tab in every browser: the command goes on when they are closed")
@@ -1630,8 +1639,7 @@ def run_store_command(args, config: Config, lock: "UpdaterLock") -> int:
 
         if sub == "backup":
             if args.auto:
-                import care
-                hooks.last_look = lambda: care.in_the_way(config, ctx.roots, args.over_pages)
+                hooks.last_look = in_the_way
             return store_copy.run_backup(ctx, platform, hooks, emit, talk)[0]
         if sub == "restore":
             return store_copy.run_restore(ctx, platform, hooks, emit, copy_id, args.from_dir, args.to.absolute() if args.to else None, wait, talk, closing)[0]
@@ -1780,14 +1788,21 @@ class MacPlatform(Platform):
 
     def bootout(self) -> None:
         """Closes the app and returns when launchd has let the agent go. Until then the agent still looks loaded, and a start would find it
-        there, do nothing, and leave the app down."""
-        end = time.monotonic() + 90
-        while self._agent() is not None and time.monotonic() < end:
-            subprocess.run(["launchctl", "bootout", f"{self._domain()}/{self._label()}"], capture_output=True, check=False)
-            for _ in range(20):
+        there, do nothing, and leave the app down. So a Ctrl-C meanwhile counts only once the agent is gone."""
+        end, asked, cut = time.monotonic() + 90, 0.0, None
+        while time.monotonic() < end:
+            try:
                 if self._agent() is None:
-                    return
-                time.sleep(0.25)
+                    break
+                if time.monotonic() >= asked:          # asked again every 5 seconds
+                    asked = time.monotonic() + 5
+                    subprocess.run(["launchctl", "bootout", f"{self._domain()}/{self._label()}"], capture_output=True, check=False)
+                else:
+                    time.sleep(0.25)
+            except KeyboardInterrupt as error:
+                cut = error
+        if cut is not None:
+            raise cut
 
     def bootstrap(self) -> bool:
         """The agent is loaded and its program started: also one that is loaded and has ended by itself (a refused start ends with 0, and
@@ -2090,7 +2105,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--no-reload", action="store_true")
     parser.add_argument("--words", action="store_true")     # `status`: what «Состояние» says, in place of the record
     parser.add_argument("--unencrypted", action="store_true")       # `disk choose`: also a disk that whoever has it can read
-    parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)          # `store backup` and `update`, as care.py asks for them: nobody waits
+    parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)          # `store backup|restore|back` and `update`, as care.py asks for them: nobody waits
     parser.add_argument("--over-pages", action="store_true", help=argparse.SUPPRESS)    # and an open page does not hold it back
     args = parser.parse_args(argv)
     config = Config(clone=args.clone, state=args.state, plist=args.plist, reload_agent=not args.no_reload)
@@ -2103,7 +2118,18 @@ def main(argv: list[str]) -> int:
 
 
 def run_command(args, config: Config) -> int:
-    lock = UpdaterLock(config.state)
+    if args.command in ("disk", "release") and args.rest:
+        try:
+            return page_command(args, config)
+        except OSError as error:        # above all a full disk, on which no request can be written: the page's server waits for a line
+            import store_copy
+            say(json.dumps({"format": 1, "refused": store_copy.reason_of(error)[0]}))
+            return 1
+    return person_command(args, config)
+
+
+def page_command(args, config: Config) -> int:
+    """`disk <words>` and `release <words>`, as the page's server asks for them: one line of JSON."""
     if args.command == "disk":
         import care
         if args.rest == ["list"]:
@@ -2112,17 +2138,25 @@ def run_command(args, config: Config) -> int:
             return care.disk_choose(config, args.rest[1], args.unencrypted, say)
         if args.rest == ["copy"]:
             return care.disk_copy(config, say)
-        if args.rest:
-            say(plain("unknown_words", " ".join(args.rest)))
-            return 2
-        return care.disk_window(config, say)        # by this call `care._window_there` tells an updater that has the window
-    if args.command == "release":
+        if args.rest in (["copies"], ["back"]) or args.rest[:1] == ["restore"] and len(args.rest) == 2:
+            return care.restore_press(config, say, *args.rest)      # by this call the page's server tells an updater that has these three (RestoreCopy.ts)
+    else:
         import release
         if args.rest == ["look"]:
             return release.look(config, say)
         if args.rest[:1] == ["install"] and len(args.rest) == 2:
             return release.install(config, args.rest[1], say)       # by this call the page's server tells an updater that has these two (AppUpdate.ts)
-        say(plain("unknown_words", " ".join(args.rest)))
+    say(plain("unknown_words", " ".join(args.rest)))
+    return 2
+
+
+def person_command(args, config: Config) -> int:
+    lock = UpdaterLock(config.state)
+    if args.command == "disk":
+        import care
+        return care.disk_window(config, say)        # by this call `care._window_there` tells an updater that has the window
+    if args.command == "release":
+        say(plain("unknown_words", ""))
         return 2
     if args.command in ("setup", "store"):
         return run_store_command(args, config, lock)
@@ -2170,7 +2204,11 @@ def run_command(args, config: Config) -> int:
             show_status()
         settled = None
         if incomplete(config):
-            settled = recover_locked()
+            try:
+                settled = recover_locked()
+            except OSError as error:        # as on a full disk: of a restore `care.waits` says then what to do
+                event(10, "recover", "RECOVERY_NOT_SETTLED", marked(config) or "-", reason=type(error).__name__)
+                settled = "not_settled"
             if not args.words:
                 print(settled)
         if (config.state / "setup.json").exists() and settled != "busy" and lock.acquire("recover"):

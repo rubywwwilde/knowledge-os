@@ -42,7 +42,7 @@ NEW = ".new-"               # a package that is being built. One that a cut has 
 FETCH_LIMIT_S = 1200        # the first look may fetch some years of work; the page's server ends a look after 30 minutes
 GIT_LIMIT_S = 120
 PRESS_WAIT_S = 10           # a press waits so long for a look that is at work; the page's server waits a minute for the answer
-HANDS_OFF_S = 900           # an update that was asked for and taken this lately may still be on its way to the updater's lock
+HANDS_OFF_S = 900           # an update or a restore that was asked for and taken this lately may still be on its way to the updater's lock
 
 # What the update button does not renew, by file: the text in it that names what a person puts in place by hand (docs/install.md); None: the whole file.
 BY_HAND = {
@@ -257,6 +257,13 @@ def _pressed(state: Path) -> bool:
     return care.update_pending(state, time.time(), care.REQUEST_LIVES_S if care.update_waits(state) else HANDS_OFF_S)
 
 
+def _restoring(state: Path) -> bool:
+    """The same for a restore that the page has asked for: the update would run first, and the restore would be given up as one that nobody took.
+    One whose look was cut holds nothing back after `HANDS_OFF_S`: the next look only says how it has ended."""
+    now = time.time()
+    return care.restore_pending(state, now) and care.hours_since(care.read(state, care.RESTORE).get("at"), now) * 3600 <= HANDS_OFF_S
+
+
 @care._failure_logged()
 def look(config, say=print) -> int:
     ctx = store_copy.Context(config.state, config.clone)
@@ -351,7 +358,7 @@ def install(config, wanted: str, say=print) -> int:
                 # A press that no look has taken gives way to this one: nothing is at work, and only a press loads and starts an agent that was
                 # switched off. A look takes its press under this lock too.
                 with care._one_by_one(state):
-                    if _pressed(state) and not care.update_waits(state):
+                    if _pressed(state) and not care.update_waits(state) or _restoring(state):
                         refused = "busy"
                     else:
                         care.write(state, care.UPDATE, asked)
