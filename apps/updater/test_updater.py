@@ -1224,6 +1224,46 @@ class BoundDirectoryKills(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in live.iterdir()), ["index.html", "m.css", "n.js"])
 
 
+class Unwatched(Base):
+    """`update --auto`: the button of the page has asked for it, and nobody sits before this run (SPEC-360)."""
+
+    def test_it_waits_for_no_page_and_looks_once_more_before_it_closes_the_app(self):
+        self.platform.clients, seen = [3], []
+
+        def last_look():
+            seen.append(list(self.platform.calls))
+            return begun
+        for begun, end in (("graph_running", "abandoned"), (None, "done")):
+            self.platform.calls = []
+            self.assertEqual(run_update(self.package(), self.config, self.platform, f"u-{end}", last_look), end)
+            self.assertEqual((seen.pop(), "notify" in self.platform.calls, self.platform.paused), (["pause"], False, False))       # nothing can begin after it
+            self.assertEqual("bootout" in self.platform.calls, end == "done")
+            self.assertFalse((self.state / updater.MARKER).exists())
+        journal = json.loads((self.state / "updates/u-abandoned/journal.json").read_text())
+        self.assertEqual((journal["history"][-1][1:], self.head()), (["abandoned", "graph_running"], self.second))
+
+    def test_no_window_and_no_notice(self):
+        """Each case that a window decides is a refusal with its code, before anything has changed."""
+        plist = Path(self.tmp.name) / "agent.plist"
+        plist.write_text("<plist/>")
+        platform = updater.QuietPlatform(Config(clone=self.clone, state=self.state, plist=plist))
+        shown = []
+        with mock.patch.object(updater.MacPlatform, "_osascript", lambda *given: shown.append(given)), mock.patch.object(updater.subprocess, "run", lambda *given, **more: shown.append(given)):
+            self.assertTrue(platform.confirm(updater.PLAN, "text"))
+            self.assertFalse(platform.accept_losses("Lost files", "text") or platform.confirm("Rollback", "text"))
+            platform.notify("Update refused", "text")
+            platform.open_folder(self.state)
+            with self.assertRaises(Refused) as caught:          # the one-time step of an installation without a launcher
+                updater.confirm_launcher(platform.config, platform)
+        self.assertEqual((caught.exception.reason, shown), ("launch_change_declined", []))
+
+    def test_the_build_asks_nothing(self):
+        """pnpm has no Terminal to ask in, and then ends in place of renewing its folder, unless it is told that nobody is there."""
+        platform = updater.QuietPlatform(self.config)
+        platform.run_install((("/bin/sh", "-c", 'echo "$CI $KWIZ_DOWNLOADS" > said'),), self.clone, {"KWIZ_DOWNLOADS": "there"})
+        self.assertEqual((self.clone / "said").read_text(), "1 there\n")
+
+
 class LauncherStepAfterTheGate(Base):
     """F7: the one-time launcher step never restarts the app before the tab gate."""
 

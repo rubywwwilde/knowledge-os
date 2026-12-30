@@ -7,6 +7,7 @@ import type { TypeId } from "./schema.ts"
 import { A, type RouteSectionProps, useLocation } from "@solidjs/router"
 import { Brain, ChevronRight, Cpu, Inbox, LibraryBig, Pickaxe, Search, Waypoints, X } from "lucide-solid"
 import { createEffect, createResource, createSignal, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
+import { AppUpdateNotice } from "./appUpdate.tsx"
 import { inboxSummary, usePendingCount } from "./inbox.ts"
 import { DismissAlert } from "./commands/screen/index.ts"
 import { CopyNotice } from "./copyNotice.tsx"
@@ -280,7 +281,11 @@ export function Layout(props: RouteSectionProps) {
         <header class="kos-bar">
           <Breadcrumb />
         </header>
-        <CopyNotice />
+        {/* Both can be there at once. Together they leave the page half of the height, and scroll beyond that. */}
+        <div class="max-h-[50dvh] flex-none overflow-y-auto">
+          <AppUpdateNotice inMemory={lakeInMemory()} />
+          <CopyNotice />
+        </div>
         <div class="kos-scroll" ref={scroller}>
           <main class="kos-page">
             <LakeGate>{props.children}</LakeGate>

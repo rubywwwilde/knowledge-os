@@ -40,6 +40,7 @@ JOURNAL = "journal.json"
 MANIFEST = "manifest.json"
 DEFAULT_LOG = "~/Library/Logs/Knowledge OS/updater.log"
 TOOLS = ("node", "pnpm", "uv")   # the programs that build a version
+PLAN = "Update plan"             # the title of the window with it
 USUAL_TOOL_FOLDERS = ("/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin")
 NO_NETWORK = re.compile(r"\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|performing the request)\b")   # as Node and Corepack say it
 logger = logging.getLogger("kwiz.updater")
@@ -1198,8 +1199,10 @@ def _require_snapshot_receipt(snapshot: dict, *, restoring: bool = False) -> Non
         raise StepFailed("snapshot_unverified")
 
 
-def run_update(package: Path, config: Config, platform: Platform, update_id: str | None = None) -> str:
-    """Returns the last state. A refusal raises `Refused` before any change; the other ends are states."""
+def run_update(package: Path, config: Config, platform: Platform, update_id: str | None = None, last_look=None) -> str:
+    """Returns the last state. A refusal raises `Refused` before any change; the other ends are states. `last_look`, of an update that nobody
+    waits for: what keeps the app from being closed, or None. It is asked in place of the wait for open pages, right before the app is closed and
+    with the intake paused already, so that nothing can begin after it."""
     update_id = update_id or str(uuid.uuid4())
     journal = Journal(config, update_id)
     git = Git(config.clone)
@@ -1225,7 +1228,7 @@ def run_update(package: Path, config: Config, platform: Platform, update_id: str
                 raise refuse_tool("tool_missing", ", ".join(missing), update_id, ", ".join(missing.values()))
             event(9, "run_update", "PLAN_READY", update_id, migrations=len(manifest["migrations"]),
                   schema_change=schema_changed(manifest), downloads=len(manifest["downloads"]))
-            if not platform.confirm("Update plan", text):
+            if not platform.confirm(PLAN, text):
                 raise Refused("declined")
             event(9, "run_update", "UPDATE_CONFIRMED", update_id)
             if losses:
@@ -1242,15 +1245,19 @@ def run_update(package: Path, config: Config, platform: Platform, update_id: str
             event(9, "run_update", "PACKAGE_REFUSED", update_id, reason=refusal.reason)
             raise
         for name in ("verified", "planned", "confirmed"):
-            journal.move(name)
+            journal.move(name, commit=manifest["commit"])       # which version this was, for the page (AppUpdate.ts). `checkout` comes later and is for the way back
         journal.save(previous_commit=git.head(), previous_release=_read_json(release_file(config)))
         graph_before = platform.graph_reasons() if _ordinary(config) else {}
         for program in journal.path.parent.glob("*.py"):
             flush_to_device(program)         # the command file has only copied them, and a recovery after a cut runs from them
         journal.move("quiescing")
         try:
-            wait_for_clients(config, platform, update_id)
+            if last_look is None:
+                wait_for_clients(config, platform, update_id)
             platform.pause_work()
+            begun = last_look() if last_look else None
+            if begun:
+                raise StepFailed(begun)
             platform.bootout()
             deadline = time.monotonic() + 60
             while not platform.processes_gone():
@@ -2021,6 +2028,26 @@ class MacPlatform(Platform):
         return int(done.stdout.strip() or 0) if done.returncode == 0 else 0
 
 
+class QuietPlatform(MacPlatform):
+    """`update --auto`: nobody would see a window or a notice, and none may wait for an answer. The button on the page has confirmed the plan it named;
+    whatever else a window would ask is answered with no, and the update refuses with its code."""
+
+    def confirm(self, title: str, text: str) -> bool:
+        return title == PLAN
+
+    def accept_losses(self, title: str, text: str) -> bool:
+        return False
+
+    def notify(self, title: str, text: str) -> None:
+        pass
+
+    def open_folder(self, folder: Path) -> None:
+        pass
+
+    def run_install(self, commands, cwd: Path, env: dict | None = None) -> None:
+        super().run_install(commands, cwd, {**(env or {}), "CI": "1"})      # else pnpm, without a Terminal to ask in, does not replace its folder
+
+
 def daily_copies(config: Config, agent: bool) -> None:
     """At the end of a run: the files a person opens, where one is missing, and with `agent` the LaunchAgent of the daily copy when a disk is
     chosen. Not while an operation is open: it is not known yet which version stays. Nothing here changes how the command ended."""
@@ -2048,7 +2075,7 @@ def main(argv: list[str]) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(prog="updater")
-    parser.add_argument("command", choices=("update", "status", "recover", "restore", "setup", "store", "disk"))
+    parser.add_argument("command", choices=("update", "status", "recover", "restore", "setup", "store", "disk", "release"))
     parser.add_argument("rest", nargs="*")
     parser.add_argument("--backups", type=Path)
     parser.add_argument("--folder", type=Path)
@@ -2063,13 +2090,14 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--no-reload", action="store_true")
     parser.add_argument("--words", action="store_true")     # `status`: what «Состояние» says, in place of the record
     parser.add_argument("--unencrypted", action="store_true")       # `disk choose`: also a disk that whoever has it can read
-    parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)          # `store backup`, as care.py asks for it: nobody waits
+    parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)          # `store backup` and `update`, as care.py asks for them: nobody waits
     parser.add_argument("--over-pages", action="store_true", help=argparse.SUPPRESS)    # and an open page does not hold it back
     args = parser.parse_args(argv)
     config = Config(clone=args.clone, state=args.state, plist=args.plist, reload_agent=not args.no_reload)
-    configure_log(args.log, stream=args.command != "disk" and not args.words)       # a person reads these two
+    configure_log(args.log, stream=args.command not in ("disk", "release") and not args.words)      # a person or the page's server reads these
     code = run_command(args, config)
-    if args.command != "disk" or not args.rest:     # the page's server may end `disk list` right after its line, so nothing is written after it
+    # The page's server may end `disk list` right after its line, so nothing is written after it.
+    if args.command != "release" and (args.command != "disk" or not args.rest):
         daily_copies(config, agent=args.command in ("setup", "update"))
     return code
 
@@ -2088,6 +2116,14 @@ def run_command(args, config: Config) -> int:
             say(plain("unknown_words", " ".join(args.rest)))
             return 2
         return care.disk_window(config, say)        # by this call `care._window_there` tells an updater that has the window
+    if args.command == "release":
+        import release
+        if args.rest == ["look"]:
+            return release.look(config, say)
+        if args.rest[:1] == ["install"] and len(args.rest) == 2:
+            return release.install(config, args.rest[1], say)       # by this call the page's server tells an updater that has these two (AppUpdate.ts)
+        say(plain("unknown_words", " ".join(args.rest)))
+        return 2
     if args.command in ("setup", "store"):
         return run_store_command(args, config, lock)
 
@@ -2177,7 +2213,7 @@ def run_command(args, config: Config) -> int:
         return 4
     try:
         write_commands(config)
-        platform = MacPlatform(config)
+        platform = QuietPlatform(config) if args.auto else MacPlatform(config)
         if incomplete(config):
             recover(config, platform)
         if incomplete(config):
@@ -2197,8 +2233,12 @@ def run_command(args, config: Config) -> int:
                 say(plain("package_empty", str(args.package)))
                 platform.open_folder(args.package)
                 return 2
-            before = _read_json(config.state / "last-copy.json")
-            outcome = run_update(args.package, config, platform, args.update_id)
+            before, last_look = _read_json(config.state / "last-copy.json"), None
+            if args.auto:
+                import care
+                import store_copy
+                last_look = lambda: care.in_the_way(config, store_copy.Context(config.state, config.clone).roots, args.over_pages)   # noqa: E731
+            outcome = run_update(args.package, config, platform, args.update_id, last_look)
             say(outcome)
             if _ordinary(config) and _read_json(config.state / "last-copy.json") != before:      # an earlier copy says nothing of the file as it is now
                 import store_copy

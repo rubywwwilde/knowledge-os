@@ -24,6 +24,7 @@ import { Cause, Clock, Config, ConfigProvider, Context, DateTime, Effect, Exit, 
 import { HttpMiddleware, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { randomInt, randomUUID } from "node:crypto"
 import * as fs from "node:fs/promises"
+import { AppUpdateRoutes } from "./AppUpdate.ts"
 import { BlobStore, blobDir } from "./BlobStore.ts"
 import { acceptsBrowserWrite, browserReplica, fromBrowser, protectedReplica } from "./BrowserReplica.ts"
 import { ContentRoutes } from "./Content.ts"
@@ -117,7 +118,7 @@ const StorageLive = StorageWatch.layer().pipe(Layer.provide(PipelineLive), Layer
 // `layerHttpServices`, never from a layer that would listen again. The services stay in what the stack gives, so a
 // request of the workspace runs with them.
 export const app = Layer.mergeAll(
-  McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, EnrichAgainRoutes, ModelsRoutes, OperationsRoutes, CopyDiskRoutes, StorageRoutes, SearchRoutes, GraphRunRoutes,
+  McpRoutes, SyncRoutes, ContentRoutes, FolderRoutes, UploadRoutes, ProcessingRoutes, EnrichAgainRoutes, ModelsRoutes, OperationsRoutes, CopyDiskRoutes, AppUpdateRoutes, StorageRoutes, SearchRoutes, GraphRunRoutes,
   GraphInboxRoutes, WebApp.layerConfig
 ).pipe(
   Layer.provideMerge(NodeHttpServer.layerHttpServices),

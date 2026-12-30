@@ -1,6 +1,7 @@
 """The daily copy (SPEC-357, Part 1). launchctl, osascript, diskutil, codesign, the clock, the app and the home folder are stand-ins."""
 
 import errno
+import fcntl
 import io
 import json
 import logging
@@ -66,7 +67,7 @@ class Case(unittest.TestCase):
         for patch in (mock.patch.dict(os.environ, {"HOME": str(self.home), "KWIZ_UPDATER_LOG": str(log)}),
                       mock.patch.object(care, "run", self.run_program), mock.patch.object(care, "probe", self.probe),
                       mock.patch.object(care, "_volumes", lambda: self.volumes),
-                      mock.patch.object(care, "at_work", lambda config, roots: self.work), mock.patch.object(care, "command", self.command),
+                      mock.patch.object(care, "at_work", lambda config, roots, wait=0: self.work), mock.patch.object(care, "command", self.command),
                       mock.patch.object(updater, "MacPlatform", lambda config: self), mock.patch.object(care.time, "sleep", lambda seconds: None),
                       mock.patch.object(care.time, "time", lambda: NOW + self.passed)):
             patch.start()
@@ -96,9 +97,11 @@ class Case(unittest.TestCase):
         self.probed = (str(folder), make)
         return self.probes.pop(0) if len(self.probes) > 1 else self.probes[0]
 
-    def command(self, config, *words, program=None):
-        """`store backup`, `setup` and `recover` as the updater ends them; a copy that begins has closed the app."""
+    def command(self, config, *words, program=None, builds=False):
+        """`store backup`, `setup`, `update` and `recover` as the updater ends them; a copy that begins has closed the app."""
         self.said.append([str(word) for word in (*words, *([program] if program else []))])
+        if words[0] == "update":
+            return self.updates(program.parent, builds)
         if words[0] == "recover":
             self.agent = None
             return self.recovers()
@@ -173,6 +176,9 @@ class Look(Case):
         self.assertNotIn("Архив", self.log.read_text())
 
     def test_nothing_is_copied_before_a_disk_is_chosen(self):
+        self.assertEqual(self.look(100), {})        # the agent may be there for the updates alone. Nothing is said, and nothing stays by which the
+        self.assertEqual([self.notices(), self.said, *self.state.glob("care*.json"), *self.state.glob(care.LOCK)], [[], []])        # server knows a schedule
+        self.write("care.json", {"format": 1, "lookedAt": care.stamp(NOW), "cause": None})
         after = self.look(100)
         self.assertEqual((after["cause"], after["reason"]), ("copy_failed", "disk_not_chosen"))       # also when care-own.json was lost
         self.assertEqual((self.said, hasattr(self, "probed")), ([], False))
@@ -829,6 +835,253 @@ class Look(Case):
         self.assertEqual((self.copies(), self.notices()), (1, []))
 
 
+class Update(Case):
+    """The button "Update now" of the page (SPEC-360): `update-request.json`, run by the agent's look."""
+
+    def setUp(self):
+        super().setUp()
+        for name in care.UPDATE_PROGRAMS:
+            (self.state / "commands" / name).write_text("of the installed version")
+        self.write("launcher-config.json", {"clone": str(self.config.clone), "plist": str(self.plist)})
+        self.runs, self.end = [], ("done", 0, None)
+
+    def press(self, hours=0, name="u1"):
+        self.write(care.UPDATE, {"id": name, "at": care.stamp(NOW + hours * HOUR), "commit": "c" * 40})
+
+    def forget(self):
+        shutil.rmtree(self.state / "updates", ignore_errors=True)
+        (self.state / care.UPDATE_ANSWER).unlink(missing_ok=True)
+
+    def journal(self, kept, state, reason="ok", marked=False, **more):
+        kept.mkdir(parents=True, exist_ok=True)
+        (kept / updater.JOURNAL).write_text(json.dumps({"update_id": kept.name, "state": state, "history": [["", state, reason]], **more}))
+        (self.state / updater.MARKER).write_text(kept.name) if marked else (self.state / updater.MARKER).unlink(missing_ok=True)
+
+    def updates(self, kept, builds):
+        """What `updater.py update` leaves: `self.end` is the last state of its journal, its exit code and the code of its sentence."""
+        self.runs.append({"id": kept.name, "programs": sorted(path.name for path in kept.iterdir()), "builds": builds, "pressed": (self.state / care.UPDATE).exists(),
+                          "schedule": (self.state / care.LOCK).exists()})
+        state, code, reason = self.end
+        if state:
+            self.agent = None
+            self.journal(kept, state, reason or "ok", marked=state not in updater.TERMINAL)
+        return code, reason, False
+
+    def recovers(self):
+        self.journal(self.state / "updates" / "u1", "rolled_back", "interrupted")
+        return 0, None, False
+
+    def answer(self):
+        return self.read(care.UPDATE_ANSWER)["reason"] if (self.state / care.UPDATE_ANSWER).exists() else None
+
+    def left(self):
+        """`(is the press still there, its answer, the state of its journal)`"""
+        journal = store_copy.read_json(self.state / "updates" / "u1" / updater.JOURNAL)
+        return (self.state / care.UPDATE).exists(), self.answer(), journal and journal["state"]
+
+    def test_a_press_is_run_before_anything_else_and_once(self):
+        """Also where no disk was chosen, where a copy is due, and beside a wish for a copy, which waits for the next look."""
+        for disk in (False, True):
+            with self.subTest(disk=disk):
+                self.runs, self.said, self.agent = [], [], "pid = 7\n"
+                if disk:
+                    self.chosen()
+                    self.copied(NOW - 30 * HOUR)
+                    self.ask(0)
+                self.forget()
+                self.press()
+                with mock.patch.object(care.time, "time", lambda: NOW):
+                    self.assertEqual(care.main(["look", "--state", str(self.state)]), 0)
+                # While it runs too, the page's server knows of a schedule of copies only where there is one (StorageHealth.ts).
+                self.assertEqual(self.runs, [{"id": "u1", "programs": sorted(care.UPDATE_PROGRAMS), "builds": True, "pressed": True, "schedule": disk}])
+                self.assertEqual(self.said, [["update", "--package", str(self.state / "release/package"), "--update-id", "u1", "--auto", "--over-pages",
+                                              str(self.state / "updates/u1/updater.py")]])
+                self.assertEqual((self.left(), self.agent), ((False, None, "done"), "pid = 8\n"))
+                self.assertEqual(((self.state / care.LOCK).exists(), (self.state / care.REQUEST).exists(), (self.state / "care.json").exists()), (disk, disk, False))
+        self.press()        # a second press with the name of the first
+        self.look(0)
+        self.assertEqual((len(self.runs), self.left()), (1, (False, None, "done")))
+        self.assertEqual(self.copies(), 1)
+
+    def test_a_refusal_before_the_journal_is_the_answer(self):
+        for (code, reason), told in (((2, "originals_lost"), "originals_lost"), ((4, "store_running"), "busy"), ((-9, None), "interrupted"), ((1, None), "unexpected")):
+            with self.subTest(told=told):
+                self.forget()
+                self.end = None, code, reason
+                self.press()
+                self.assertEqual(self.look(0), {})
+                self.assertEqual((self.left(), self.read(care.UPDATE_ANSWER)["id"], self.agent), ((False, told, None), "u1", "pid = 7\n"))
+        (self.state / "commands" / "store_copy.py").unlink()
+        self.runs = []
+        self.press(name="u2")
+        self.look(0)
+        self.assertEqual((self.left(), self.runs), ((False, "io_error", None), []))
+
+    def test_a_press_that_nobody_took_in_time_is_refused(self):
+        for hours in (0.17, 30, -3):        # and one from a time still to come: the clock was set
+            with self.subTest(hours=hours):
+                self.press()
+                self.look(hours)
+                self.assertEqual((self.left(), self.runs), ((False, "not_taken", None), []))
+                (self.state / care.UPDATE_ANSWER).unlink()
+        self.press()
+        self.look(0.16)
+        self.assertEqual(len(self.runs), 1)
+
+    def test_a_press_that_another_one_replaces_before_it_is_taken(self):
+        """The next look runs the later one, and the earlier is never run beside it."""
+        real = care._run_update
+
+        def replaced(config, kept, disk):
+            self.press(name="u2")
+            return real(config, kept, disk)
+        self.press()
+        with mock.patch.object(care, "_run_update", replaced):
+            self.assertEqual(self.look(0), {})
+        self.assertEqual((self.runs, (self.state / "updates").exists(), self.read(care.UPDATE)["id"], self.answer()), ([], False, "u2", None))
+        self.look(0)
+        self.assertEqual(([run["id"] for run in self.runs], (self.state / care.UPDATE).exists()), (["u2"], False))
+
+    def test_what_a_killed_look_has_left_is_only_answered(self):
+        updates = self.state / "updates"
+        self.press()
+        with mock.patch.object(care.shutil, "copyfile", side_effect=Killed):
+            self.assertRaises(Killed, self.look, 0)
+        self.look(0.1)
+        self.assertEqual((self.left(), self.runs), ((False, "interrupted", None), []))
+        for state, marked, after in (("verified", False, "abandoned"), ("abandoned", False, "abandoned"), ("done", False, "done"), ("rollback_failed", True, "rollback_failed")):
+            with self.subTest(state=state):
+                self.forget()
+                self.agent = None
+                self.journal(updates / "u1", state, marked=marked)
+                self.press()
+                self.look(0.1)
+                self.assertEqual((self.left(), self.agent, self.runs), ((False, None, after), "pid = 8\n", []))
+        self.forget()
+        self.journal(updates / "u1", "installing", marked=True)     # the launcher takes that one back when it is started
+        self.press()
+        self.agent = None
+        self.look(0.1)
+        self.assertEqual((self.left(), self.agent), ((True, None, "installing"), "pid = 8\n"))
+        self.recovers()
+        self.look(30)
+        self.assertEqual((self.left(), self.runs), ((False, None, "rolled_back"), []))
+
+    def test_an_update_whose_look_was_killed_goes_on(self):
+        """It is a process of its own. The next look leaves it alone, and the app too."""
+        self.press()
+        (self.state / "updates" / "u1").mkdir(parents=True)
+        self.agent, lock = None, updater.UpdaterLock(self.state)
+        self.assertTrue(lock.acquire("update"))
+        self.assertEqual(self.look(1), {})
+        self.assertEqual((self.left(), self.agent, self.said), ((True, None, None), None, []))
+        lock.release()
+        self.journal(self.state / "updates" / "u1", "done")
+        self.look(2)
+        self.assertEqual((self.left(), self.agent), ((False, None, "done"), "pid = 8\n"))
+
+    def test_an_updater_that_was_killed_is_settled_at_once(self):
+        """Nobody else would while the app runs: its launcher looks at the start alone."""
+        self.end = "checking", -9, None
+        self.press()
+        self.look(0)
+        self.assertEqual([words[0] for words in self.said], ["update", "recover"])
+        self.assertEqual((self.left(), self.agent), ((False, None, "rolled_back"), "pid = 8\n"))
+        self.forget()
+        self.said, self.end = [], ("rollback_failed", 1, None)
+        self.press()
+        self.look(0)
+        self.assertEqual([words[0] for words in self.said], ["update"])         # that one waits for a person
+
+    def test_the_press_stays_until_the_app_runs(self):
+        self.press()
+        with mock.patch.object(self, "bootstrap", lambda: False):
+            self.look(0)
+            self.assertEqual((self.left(), self.agent), ((True, None, "done"), None))
+            care.look_on(self.config)           # and this does not go round in a circle
+        self.look(1)
+        self.assertEqual((self.left(), self.agent, len(self.runs)), ((False, None, "done"), "pid = 8\n", 1))
+
+    def test_a_disk_of_the_copies_that_takes_none(self):
+        """The updater's own words where it has them: the page explains those."""
+        self.chosen()
+        for found, told in (({"cause": "disk_away"}, "backup_folder_missing"), ({"cause": "no_room"}, "insufficient_space"), ({"cause": "disk_refused"}, "disk_refused"),
+                            ({"cause": "copy_failed", "reason": "backup_folder_unsuitable"}, "backup_folder_unsuitable")):
+            with self.subTest(told=told):
+                self.forget()
+                self.probes = [found]
+                self.press()
+                self.look(0)
+                self.assertEqual((self.left(), self.runs), ((False, told, None), []))
+        self.forget()
+        self.probes, self.volumes = [{"cause": None}], {"disk5s1": volume(UUID, "/Volumes/Архив 1")}
+        self.press()
+        self.look(0)
+        self.assertEqual((self.read("setup.json")["backups"], len(self.runs)), (str(self.folder).replace(DISK, "Архив 1"), 1))
+        self.chosen(ready=False)            # that disk has no copy yet: the updater writes to the former folder
+        self.write("setup.json", {**self.read("setup.json"), "backups": str(self.home / "own copies")})
+        self.press(name="u2")
+        self.look(0)
+        self.assertEqual((self.probed, len(self.runs)), ((str(self.home / "own copies"), False), 2))
+
+    def test_a_name_that_is_no_name_of_a_folder(self):
+        for name in ("../../x", "", None, 5):
+            self.write(care.UPDATE, {"id": name, "at": care.stamp(NOW)})
+            care.look_on(self.config)
+            self.assertEqual((self.left()[0], self.runs, self.answer()), (False, [], None))
+
+    def test_a_press_while_a_look_is_at_work(self):
+        """That look goes on with it. One that waits for macOS's answer stops waiting."""
+        self.chosen()
+        self.copied(NOW - 30 * HOUR)
+        self.clock = NOW
+
+        def command(config, *words, **more):
+            if words[0] == "store":
+                self.press()
+            return self.command(config, *words, **more)
+        with mock.patch.object(care, "command", command):
+            care.look_on(self.config)
+        self.assertEqual([words[0] for words in self.said], ["store", "update"])
+        self.forget()
+        self.ask(0, self.disk())
+        self.said, asked = [], []
+
+        def probe(folder, make=False):
+            asked.append(folder)
+            self.press()
+            return {"cause": "disk_silent"}
+        with mock.patch.object(care, "probe", probe), mock.patch.object(care, "ANSWER_WAIT_S", 1):
+            self.assertEqual(self.look(0)["cause"], "disk_silent")
+        self.assertEqual((len(asked), care.update_waits(self.state)), (1, True))
+
+    def test_one_look_at_a_time_with_a_disk_and_without(self):
+        """`care.lock` is held where copies are made: the page's server sees by it that a look is at work (CopyDisk.ts). Elsewhere it is not even there."""
+        (self.state / care.LOCK).touch()        # the window of an earlier version left it
+        for disk in (False, True):
+            with self.subTest(disk=disk):
+                if disk:
+                    self.chosen()
+                with care.alone(self.state) as mine, care.alone(self.state) as second:
+                    self.assertEqual((mine, second, (self.state / care.LOCK).exists()), (True, False, disk))
+                    if disk:
+                        with open(self.state / care.LOCK) as server:
+                            self.assertRaises(OSError, fcntl.flock, server, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                with care.alone(self.state) as later:
+                    self.assertTrue(later)
+
+    def test_a_first_wish_that_comes_when_the_look_has_begun(self):
+        """That look has not taken `care.lock`, so it leaves the wish to the next one, which has."""
+        def take_update(*given):
+            self.ask(0, self.disk())
+            return False
+        with mock.patch.object(care, "take_update", take_update):
+            self.assertEqual(self.look(0), {})
+        self.assertEqual(((self.state / care.REQUEST).exists(), self.said), (True, []))
+        self.look(0)
+        self.assertEqual(((self.state / care.REQUEST).exists(), self.copies()), (False, 1))
+
+
 class Which(Case):
     """The disk is known by the UUID of its volume, and never by its name or place."""
 
@@ -1056,6 +1309,8 @@ class Command(unittest.TestCase):
             program.write_text("import time\ntime.sleep(60)\n")
             with mock.patch.multiple(care, STUCK_S=0.6, WATCH_S=0.2):
                 self.assertEqual(care.command(config, "store", "backup"), (-15, None, True))
+                program.write_text("import time\ntime.sleep(2)\n")       # an update waits like this while pnpm and uv build
+                self.assertEqual(care.command(config, "update", builds=True), (0, None, False))
 
 
 class Words(Case):

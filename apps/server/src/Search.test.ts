@@ -530,7 +530,7 @@ describe("the child under the supervisor", () => {
       .filter((name) => /from\s+["'](?:node:)?child_process["']|require\(["'](?:node:)?child_process["']\)|import\(["'](?:node:)?child_process["']\)/
         .test(readFileSync(new URL(name, directory), "utf8")))
     const withUv = ["GraphInbox.ts", "GraphRun.ts", "PipelineProcess.ts"]
-    assert.deepStrictEqual(importers.sort(), ["CopyDisk.ts", "DiskImages.ts", "FolderWatchAccess.ts", "Shutdown.ts", ...withUv].sort())
+    assert.deepStrictEqual(importers.sort(), ["DiskImages.ts", "FolderWatchAccess.ts", "Shutdown.ts", "UpdaterProgram.ts", ...withUv].sort())
     for (const name of importers.filter((name) => !withUv.includes(name))) {
       assert.notMatch(readFileSync(new URL(name, directory), "utf8"), /\buvx?\b/, name)
     }

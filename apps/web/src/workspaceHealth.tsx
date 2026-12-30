@@ -1,5 +1,6 @@
 import { browserFetch } from "./replica.ts"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { AppUpdateSection } from "./appUpdate.tsx"
 import { lostSentence } from "./copyAge.ts"
 import { CopyDisk } from "./copyDisk.tsx"
 import { copyHealthSeen } from "./copyNotice.tsx"
@@ -109,6 +110,7 @@ export function HealthPanel(props: { readonly health: Health; readonly changed: 
       <p class="kos-hint">Source · {words(backup().source)}. Freshness {words(backup().freshness)} · {words(backup().freshnessReason)}.
         Restorability {words(backup().restorability)} · {words(backup().restoreReason)}.</p>
     </details>
+    <AppUpdateSection />
     <small>Read ID · {h().operationId}</small>
   </section>
 }

@@ -24,6 +24,8 @@ import store_copy as sc  # noqa: E402
 import updater  # noqa: E402
 from test_store_copy import Install, stub_osascript, tree_digest, two_commits, wait_for, without_git  # noqa: E402
 
+WRITE_AGENT = care.write_agent        # the real one: `DailyCopies` has a stand-in for it
+
 
 class Room(unittest.TestCase):
     def test_the_plan_needs_room_for_a_copy_and_a_second_store(self):
@@ -391,6 +393,34 @@ class DailyCopies(unittest.TestCase):
             self.main("store", "backup", "--auto")
         self.assertEqual(seen, [None, "tab_open", None, "graph_running", "app_not_running"])
 
+    def test_the_button_of_the_page_has_a_last_look_and_a_person_at_the_terminal_has_none(self):
+        seen, work = [], {"clients": 1, "graph": False}
+        package = self.install.base / "package"
+        package.mkdir()
+        (package / "file").write_text("x")
+
+        def update(package, config, platform, update_id, last_look):
+            seen.append((isinstance(platform, mock.Mock), last_look and last_look()))
+            return "done"
+        with mock.patch.object(updater, "run_update", update), mock.patch.object(updater, "QuietPlatform", lambda config: "quiet"), \
+                mock.patch.object(care, "at_work", lambda config, roots: work):
+            for words in ((), ("--auto",), ("--auto", "--over-pages")):
+                self.assertEqual(self.main("update", "--package", str(package), *words)[0], 0)
+            work["graph"] = True
+            self.main("update", "--package", str(package), "--auto", "--over-pages")
+            work = None
+            self.main("update", "--package", str(package), "--auto", "--over-pages")
+        self.assertEqual(seen, [(True, None), (False, "tab_open"), (False, None), (False, "graph_running"), (False, "app_not_running")])
+
+    def test_an_agent_whose_look_runs_the_update_is_left_alone(self):
+        """The update ends with the files of the daily copy, and the look that has started it holds their lock: nothing waits for it, nothing fails."""
+        care.write(self.state, care.OWN, {"disk": {"uuid": "A", "name": "x", "folder": "/Volumes/x/a/b", "ready": True}})
+        with mock.patch.object(care, "write_agent", WRITE_AGENT), mock.patch.object(care, "run", side_effect=AssertionError("launchctl")), care.alone(self.state):
+            began = time.monotonic()
+            updater.daily_copies(self.config, agent=True)
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual(self.visible(), set(care.VISIBLE))
+
     def test_every_run_leaves_the_files_a_person_opens(self):
         for words in (("setup", "--backups", str(self.install.backups)), ("status",), ("store", "back"), ("recover",)):
             with self.subTest(words=words):
@@ -463,6 +493,9 @@ class DailyCopies(unittest.TestCase):
         conf = self.commands / "update.conf"
         conf.write_text(conf.read_text().replace(sys.executable, str(python)))
         shutil.copy(Path(updater.__file__).with_name("Restore.command"), self.commands)         # nothing lays it there: a person has done it by hand
+        self.assertTrue({"release.py", "care.py"} <= set(sc.command_files(Path(updater.__file__).parent)))        # what every updater since 1.0.0 lays there
+        done = subprocess.run([str(self.commands / "Update.command")], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+        self.assertTrue(set(care.UPDATE_PROGRAMS) <= set(done.stdout.split()), done)            # the button of the page takes the same ones
         for name, words in (("Update.command", []), ("Restore.command", []), ("Status.command", ["--words"])):
             for there in (True, False):          # an update that went back to a version without it can leave it so
                 if not there:

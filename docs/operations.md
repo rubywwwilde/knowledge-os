@@ -93,7 +93,14 @@ It stops only the jobs of its provider. Notes, new files and search by words go 
 
 ## Updating
 
-**Where the files of a new version go.** Put them into the folder `package` inside `<state folder>/commands`, which `setup` made, and double-click
+**On the page.** Knowledge OS looks for a newer version once a day and gets it ready. Every page on this Mac then says so. Press **Update now** and keep the page
+open: the app closes, makes a copy of the library, builds and checks the new version, and opens again by itself, usually within 5 to 15 minutes. An
+open page does not hold it back; a running graph does. **Models → Updates** shows the installed version and when it was last checked for a newer one, and has
+**Check now**. `"look_for_updates": false` in `<state folder>/ops.json` stops the daily look; **Check now** still works. The look asks GitHub, and sends nothing
+about this installation. macOS may say once that Knowledge OS can run in the background: leave it switched on, the update runs there. A version that needs
+something put in place by hand has no button: the page links to its description.
+
+**From files.** The second way, for a version that came as files. Put them into the folder `package` inside `<state folder>/commands`, which `setup` made, and double-click
 **Update** in `commands`. With nothing in `package`, **Update** says so, opens the folder in Finder and changes nothing. Put the files themselves
 there, not the folder they came in, and take the files of an earlier version out first. Files whose version is already installed are refused
 (`already_installed`), so leaving them there does no harm. (An install with a protected profile has its own update folder: use the **Update** in it.)
@@ -118,28 +125,33 @@ there, not the folder they came in, and take the files of an earlier version out
 | `tool_missing`, `tool_broken` | Put the folder `KWIZ Releases` back as it was, or install the program it names again at the same place |
 | `tool_download` and every code that begins with `download_` | Check the network |
 | `tool_unsuitable` | The new version needs another Node or uv than this install has. Keep the installed version and send the updater's log to whoever gave you the new one |
+| `not_taken` | Nobody ran the update for 10 minutes after **Update now**. Check that Knowledge OS is switched on in System Settings › General › Login Items, then press again |
+| `not_ready`, `by_hand` | The page's version is for another installed one, or needs a step by hand. Press **Check now**, or open the release |
+| `graph_running`, `app_not_running` | The graph began after **Update now**, or the app did not say whether it runs. The app was not closed. Press again when the graph has ended |
+| `disk_refused`, `disk_silent`, `disk_rights`, `disk_readonly` | The disk with the copies takes none: [the table there](#why-no-copy-is-made) says what to do |
+| `launch_change_declined` | Use **Update** with files once: it asks whether it may change how the app is started |
 | `git_missing` | Run `xcode-select --install` and wait for its end |
 | `insufficient_space` | Free space on the disk with the data and on the disk with the copies |
 | `store_missing`, `backup_folder_missing` | Connect the disk with the data, or the disk with the copies |
 | `history_missing` | Give access to the file that **Status** names |
-| `originals_lost` | You pressed **Stop**: bring the files back, or go on without them |
+| `originals_lost` | You pressed **Stop**, or the update was started on the page, which never goes on without them: bring the files back, or use **Update** with files and go on without them |
 | `snapshot_incomplete` | The copy lacks files that nobody knew were lost, or a database cannot be read. Do what the lines below it say |
 | `clients_still_open` | Close every page of the app in every browser |
 | `processes_remain` | The app did not close within a minute. Restart the Mac, then start the update again |
 | `update_incomplete`, `intake_paused` | An earlier update or restore has not ended. Double-click **Status** |
 | Another code | Do what the printed sentence says. `snapshot_failed`: run `store backup` to see why. `snapshot_unverified`: check the backup disk. A code that begins with `install`: check the network and the free space. `check_failed`: keep using the installed version and send the updater's log to whoever helps you |
 
-A window shows what changes, the risks, the migrations, the space it needs
+With files, a window shows what changes, the risks, the migrations, the space it needs
 and how long the app will be unavailable (including the search rebuild). It asks you to close every browser tab of the app and waits until
-they are closed. It takes a backup first and verifies it; with no verified backup nothing changes. If the new version does not
-pass its check, the update returns the previous code and the data by itself and the Update window says so. Double-click **Status**
+they are closed. **Update now** opens no window, and the page says how it ended. Both ways take a backup first and verify it; with no verified backup nothing changes. If the new version does not
+pass its check, the update returns the previous code and the data by itself and says so. Double-click **Status**
 to see the last update, an update that was interrupted, or why the app stopped.
 
 If the new version was started and then failed its check, the data comes back from the copy into **new folders** (`knowledge-os-g<N>` beside the
 present ones). The former folders stay as they were left, and **Update** and **Status** name them; delete them by hand when you are sure. If it failed before
 its first start, the folders in use stay in use, and the disk with the copies is not needed for the way back.
 
-What happens to text typed meanwhile is different for the first update to this release ([install.md](install.md#update)). From the next one on, what you type in an open page while a new version is checked waits in that browser and usually arrives by itself within half a minute after the app is back. If the new version had already added something of its own, it does not arrive, and the page says that the server's history was replaced. Then press **Load restored history** once in that browser. It asks before it deletes that browser's copy, which may be the only place that has changes the restored data lacks: copy what you need first, then confirm. A change that the previous version can't read stays in that browser: the page says that it met a change of a newer version and stops syncing. Reload it when the newer version is running, and the change is sent. If the page says that some of the last changes made on it are not saved in this browser, copy them first: they are lost when you reload, and the browser asks before that.
+What happens to text typed meanwhile is different for the first update to this release ([install.md](install.md#update)). From the next one on, what you type in an open page while a new version is checked waits in that browser and usually arrives by itself within half a minute after the app is back. If the new version had already added something of its own, it does not arrive, and the page says that the server's history was replaced. Then press **Load restored history** once in that browser. It asks before it deletes that browser's copy, which may be the only place that has changes the restored data lacks: copy what you need first, then confirm. A change that the previous version can't read stays in that browser: the page says that it met a change of a newer version and stops syncing. Reload it when the newer version is running, and the change is sent. If the page says that some of the last changes made on it are not saved in this browser, copy them first: they are lost when you reload, and the browser asks before that. **Update now** does not wait until the other pages are closed, so finish what you type there first.
 
 ### What an update makes again
 
@@ -222,7 +234,7 @@ After `setup` ([install.md](install.md), "First start, in order") the folder `<s
 
 Closing the Terminal window does not cut `store` or **Update** on an install that was set up: they go on to their end. Ctrl-C, a failed check and a full disk put the former store back at once. If the Mac lost power, or the program was killed, the app does it by itself within seconds or at the next start, and starts on the former store. After a cut `store` command, what you typed in an open page meanwhile waits in that browser and goes to the former store. If the new store recorded something of its own before that, a notice appears, **Status** names the folders, and `store back` opens that store. After a cut **Update** that had started the new version, the data comes back from the copy as [Updating](#updating) describes, and `store back` does not apply. **Status** also starts an app that a killed command left closed.
 
-After a cut **Update** nothing has to be opened. With an external disk chosen for the copies, keep it connected: macOS does not let the program that starts the app read such a disk, so Knowledge OS, which makes the daily copies there, puts the copy back. That takes a minute or two, longer with a large library. Then the app is back in the earlier version, with the library as it was before the update; open **Обновление** again to update.
+After a cut **Update** nothing has to be opened. With an external disk chosen for the copies, keep it connected: macOS does not let the program that starts the app read such a disk, so Knowledge OS, which makes the daily copies there, puts the copy back. That takes a minute or two, longer with a large library. Then the app is back in the earlier version, with the library as it was before the update; press **Update now** again, or open **Обновление**.
 
 ### A disk that is away, full or closed
 
@@ -290,6 +302,8 @@ The page says the reason in words. The answer of `GET /configuration/models` has
 | `NOTE_GIVEN_BACK` | A new reading or description failed, and the earlier note is back | **Retry now**, once the reason is corrected |
 | `MIGRATE_EXIT` | The store of a workspace was not brought to the new form. With the pipeline on, `STARTUP_FAILED` follows with the reason and the app tries again by itself | If it stays, give the line to whoever helps you |
 | `Folder watch made no pass over the watched folder: …`, `Folder watch is held up: …` | The folder does not open, or the watch waits for the disk or its turn | Answer macOS on the server's Mac, or check the disk it names. The watch goes on by itself |
+| `RELEASE_LOOKED` of importance 10 | The look for a newer version failed; `reason` says why: `offline` (no network), `github` or `metadata` (GitHub's answer), `git_missing`, `prepare_failed` | Press **Check now** later. If it stays, give the line to whoever helps you |
+| `UPDATE_REFUSED` | An update did not begin; `reason` is a code of [Updating](#updating) | As the table there says |
 | `ORIGINALS_LOST`, `TOOL_REFUSED` | An update found lost originals, or a program it cannot build with | [Updating](#updating) |
 | `CARE_LOOKED` of importance 10 | A daily copy failed; `reason` says why | The table above |
 | `CARE_FAILED`, `LOOK_FAILED`, `LOOK_NOT_STARTED`, `APP_FAILED`, `AGENT_NOT_LOADED` | The daily copy could not look or start | Press **Make a copy now** in **Models → Storage and backup** once. If it stays, give the line to whoever helps you |

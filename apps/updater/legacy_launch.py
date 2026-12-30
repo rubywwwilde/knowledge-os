@@ -62,7 +62,7 @@ def preflight(ctx):
         raise RuntimeError("invalid_local_models_policy")
     if not (apps / "web/dist/index.html").is_file():
         raise RuntimeError("web_build_missing")
-    required = ("launcher.py", "updater.py", "ops.py", "store_copy.py", "care.py", "Update.command", "Status.command", "store")
+    required = ("launcher.py", "updater.py", "ops.py", "store_copy.py", "care.py", "release.py", "Update.command", "Status.command", "store")
     if not all((apps / "updater" / name).is_file() for name in required):
         raise RuntimeError("updater_files_missing")
     _external_paths(ctx)

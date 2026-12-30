@@ -474,6 +474,16 @@ The endpoint refuses requests that carry an `Origin` header, so command-line and
 
 The front page has a line for agents, hidden from people, that points to `/mcp` and to `/llms.txt` (`apps/web/public/llms.txt`), which says how to connect. In the MAR-155 runs, against a local copy over plain HTTP, Claude Code fetching the address with its shell followed these to the endpoint. Claude Code's WebFetch and other clients' fetch tools are not checked on an installed copy's HTTPS address.
 
+## A release that the page installs
+
+Every installation that `setup` made asks GitHub once a day for the latest release, and offers it when the installed commit is an ancestor of it. So whoever makes a release:
+
+1. Puts a tag `v<major>.<minor>.<patch>`, without a suffix or leading zeros, on a commit of `main`, and pushes both. `main` is never rewritten: an installation on a commit that left it is offered nothing.
+2. Runs `gh release create <tag> --generate-notes`. A draft or a prerelease is offered to nobody. The page links to the notes, so what a person has to know before the update stands in their first lines: the package that an installation builds for itself has no `--risk`.
+3. Checks on an installation of the release before it that **Check now** offers the new one and **Update now** installs it.
+
+The button does not install a release that needs something put in place by hand: another Harness image, another Docling or Granite runtime, or other weights for them. The page then gives only the link. `BY_HAND` in `apps/updater/release.py` names the files where these are pinned; the installed version decides by its own list, so a new kind of such a step has to stand there one release earlier. A release built with a Node or uv that the installed tools can't replace is refused at the press (`tool_unsuitable`): those go by `KWIZ.command`.
+
 ## Operations without Terminal (SPEC-324)
 
 The person who runs the copy has [the operations guide](operations.md). For whoever builds a package and installs the updater:
@@ -489,7 +499,12 @@ The person who runs the copy has [the operations guide](operations.md). For whoe
   files of `commands` with the launcher; the former ones stay in `<state>/updates/<update ID>/former-commands`, and a rollback returns them. The first package that carries the launcher asks, once, to change the LaunchAgent's
   `ProgramArguments` (the launcher calls the server) and `KeepAlive` (`{SuccessfulExit: false}`: a graceful stop or a server that stopped
   itself for a repeating failure is not restarted). Every other key stays as it was; the old plist is kept beside it as `*.before-launcher`.
-- They copy `care.py` too, the daily copy ([operations.md](operations.md#copies-by-themselves)). Every run of the updater on an install that was set up ends by making the files that are missing in `~/Knowledge OS`; `setup` and Update also bring the LaunchAgent `<label>.backup` up to date when a disk is chosen. After an update whose updater is of an earlier version the launcher makes the files (`care.py refresh`). `updater.py disk` is the window «Копия на диск», `updater.py status --words` is «Состояние».
+- **Update now** on the page (SPEC-360) runs the same update. The server starts `updater.py release look` once a day, which gets the latest release ready in
+  `<state>/release` (a git repository of its own, the package, and `look.json`), and `updater.py release install <commit>` for a press, which writes
+  `<state>/update-request.json`. The agent `<label>.backup` takes it (`take_update` in `care.py`), also where no disk was chosen for the copies: it runs
+  `updater.py update --auto --over-pages` from `<state>/updates/<update ID>/`, with no window and without waiting for open pages. How it ended is in the journal
+  there, or, when it was refused before that, in `<state>/update-answer.json`.
+- `Update.command` copies `release.py` and `care.py` too; `care.py` is the daily copy ([operations.md](operations.md#copies-by-themselves)). Every run of the updater on an install that was set up ends by making the files that are missing in `~/Knowledge OS`; `setup` and Update also bring the LaunchAgent `<label>.backup` up to date when a disk is chosen. After an update whose updater is of an earlier version the launcher makes the files (`care.py refresh`). `updater.py disk` is the window «Копия на диск», `updater.py status --words` is «Состояние».
 - While `<state>/update-incomplete` exists and no updater is running, the launcher refuses to start the server, runs recovery and
   starts the server after it. An updater, a recovery and a "Status" run take one lock (`<state>/updater.lock`, a file lock the system
   drops with the process): a second update is refused; the launcher that the updater itself started with `launchctl bootstrap`

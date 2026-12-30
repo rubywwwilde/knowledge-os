@@ -18,6 +18,8 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
+import build_package
+import care
 import legacy_upgrade
 import ops
 import store_copy as sc
@@ -26,7 +28,7 @@ from test_store_copy import Install, stub_osascript, two_commits, wait_for
 from test_updater import Base, Fake
 
 HERE = Path(updater.__file__).parent
-PROGRAMS = ("updater.py", "launcher.py", "ops.py", "store_copy.py", "care.py")
+PROGRAMS = ("updater.py", "launcher.py", "ops.py", "store_copy.py", "care.py", "release.py")
 
 
 @contextlib.contextmanager
@@ -351,6 +353,172 @@ class Waiting(CutUpdate):
         self.assertEqual(self.lines(self.asked), [])
         mark.write_bytes(content)
         wait_for(lambda: self.lines(self.asked))
+
+
+MACHINE = """
+import care, ops, store_copy
+store_copy.named_schemas = lambda clone: json.loads(Path(os.environ["SHAPES"]).read_text())
+care.at_work = lambda config, roots: {"clients": 2, "graph": os.environ["GRAPH"] == "runs"}
+
+class QuietPlatform(QuietPlatform):         # launchd, the build and the check of the new version are stand-ins
+    def step(self, name):
+        if "update" in sys.argv:
+            with open(os.environ["STEPS"], "a") as told:
+                told.write(name + "\\n")
+            if name == os.environ["KILL_AT"]:
+                os.kill(os.getpid(), signal.SIGKILL)
+    def _agent(self): return "pid = 7" if os.path.exists(os.environ["LOADED"]) else None
+    def pause_work(self): super().pause_work(); self.step("pause")
+    def bootout(self): Path(os.environ["LOADED"]).unlink(missing_ok=True); self.step("close")
+    def bootstrap(self): Path(os.environ["LOADED"]).touch(); self.step("open"); return True
+    def missing_tools(self): return {}
+    def check_tools(self, *given): self.step("tools")
+    def graph_reasons(self): self.step("journal"); return {}
+    def snapshot(self): done = ops.Ops(self.config.state).snapshot(); self.step("copy"); return done
+    def verify_snapshot(self, snapshot): return True
+    def restore_snapshot(self, snapshot, allow): return ops.Ops(self.config.state).restore(snapshot["id"], snapshot["digest"], allow)
+    def run_install(self, *given): self.step("build")
+    def post_check(self, snapshot): self.step("check"); return os.environ["CHECK"] == "ok", "check_failed"
+
+MacPlatform = QuietPlatform
+
+
+if __name__ == "__main__":"""
+
+
+class Pressed(CutUpdate):
+    """The update of the page's button (SPEC-360), from the agent's look to its end, by the programs of the small folder. Killed at each step."""
+
+    def setUp(self):
+        self.installed()
+
+    def installed(self):
+        self.install = install = Install(self)
+        self.first, self.second = two_commits(install.clone)
+        for words in (["checkout", "-q", "--detach", self.first], ["update-ref", "refs/heads/main", self.first]):
+            subprocess.run(["git", "-C", str(install.clone), *words], check=True)
+        self.config = updater.Config(clone=install.clone, state=install.state, plist=install.plist)
+        self.journal, commands = updater.Journal(self.config, "u1"), install.state / "commands"
+        self.kept = self.journal.path.parent
+        sc.write_command_folder(HERE, commands, self.config)
+        program = (commands / "updater.py").read_text()
+        (commands / "updater.py").write_text(MACHINE.join(program.rsplit('\nif __name__ == "__main__":', 1)))
+        for name, text in (("ops.json", {"clone": str(install.clone), "profile": ""}), ("launcher-config.json", {"clone": str(install.clone), "plist": str(install.plist)})):
+            (install.state / name).write_text(json.dumps(text))
+        for name in ("launcher.py", "store_copy.py", "launcher-installed"):
+            (install.state / name).write_text((HERE / name).read_text() if name.endswith(".py") else "setup")
+        build_package.build(install.clone, self.second, self.first, install.state / "release" / "package", schemas_before={}, schemas_after={})
+        self.steps, self.loaded = install.base / "steps", install.base / "loaded"
+        self.loaded.touch()
+        shapes = install.base / "shapes"
+        shapes.write_text(json.dumps(sc.named_schemas(install.clone)))
+        machine = mock.Mock(**{"_agent.side_effect": lambda: "pid = 7" if self.loaded.exists() else None, "bootstrap.side_effect": lambda: self.loaded.touch() or True})
+        for patch in (mock.patch.dict(os.environ, {"STEPS": str(self.steps), "LOADED": str(self.loaded), "SHAPES": str(shapes), "GRAPH": "", "CHECK": "ok", "KILL_AT": "",
+                                                   "PATH": f"{stub_osascript(install.base)}:{os.environ['PATH']}"}),
+                      mock.patch.object(care.updater, "MacPlatform", lambda config: machine)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def press(self):
+        care.write(self.install.state, care.UPDATE, {"id": "u1", "at": care.stamp(time.time()), "commit": self.second})
+
+    def look(self):
+        return care.look(self.config, time.time())
+
+    def told(self):
+        """`(is the press still there, its answer, the end in its journal, why)`"""
+        journal = sc.read_json(self.journal.path) or {"state": None, "history": [[None, None, None]]}
+        return ((self.install.state / care.UPDATE).exists(), care.read(self.install.state, care.UPDATE_ANSWER).get("reason"), journal["state"],
+                journal["history"][-1][2] if journal["state"] != "done" else None)
+
+    def whole(self, commit):
+        """The app runs on this commit, and nothing is left open."""
+        self.assertEqual(updater.Git(self.install.clone).head(), commit)
+        self.assertEqual([name for name in (updater.MARKER, "intake-paused") if (self.install.state / name).exists()], [])
+        self.assertTrue(self.loaded.exists())
+        self.assertEqual(sc.last_copy_losses(self.install.state), [])
+
+    def test_the_whole_way(self):
+        self.press()
+        self.assertEqual(self.look(), {})
+        self.assertEqual(self.steps.read_text().split(), ["tools", "journal", "pause", "close", "copy", "build", "open", "check"])
+        self.assertEqual(self.told(), (False, None, "done", None))
+        self.whole(self.second)
+        self.assertEqual({path.name for path in self.kept.glob("*.py")}, set(PROGRAMS))
+        self.assertFalse((self.install.base / "home/Library/LaunchAgents").exists())        # the update asks for no schedule of copies: no disk was chosen
+
+    def test_a_version_that_fails_its_check_goes_back(self):
+        os.environ["CHECK"] = "fails"
+        self.press()
+        self.look()
+        self.assertEqual(self.told(), (False, None, "rolled_back", "check_failed"))
+        self.whole(self.first)
+
+    def test_a_graph_that_began_after_the_press(self):
+        """Refused right before the app would be closed. Two open pages do not hold the update back."""
+        os.environ["GRAPH"] = "runs"
+        self.press()
+        self.look()
+        self.assertEqual((self.told(), self.steps.read_text().split()), ((False, None, "abandoned", "graph_running"), ["tools", "journal", "pause", "open"]))
+        self.whole(self.first)
+
+    def test_what_a_window_would_ask_is_refused_with_its_code(self):
+        """Read by the look out of what the updater says last. Nothing was changed, and the app was not closed."""
+        next(path for path in Path(self.install.roots["blob"]).iterdir() if len(path.name) == 64).unlink()
+        self.press()
+        self.look()
+        self.assertEqual((self.told(), self.steps.exists()), ((False, "originals_lost", None, None), False))
+        self.whole(self.first)
+        self.installed()
+        (self.install.state / "launcher-installed").unlink()        # the one-time step would change how the app is started
+        self.press()
+        self.look()
+        self.assertEqual((self.told(), self.steps.exists()), ((False, "launch_change_declined", None, None), False))
+        self.whole(self.first)
+
+    def test_an_updater_that_is_killed_at_any_step(self):
+        ends = {"tools": ("interrupted", None, None), "journal": (None, "abandoned", "interrupted"), "pause": (None, "abandoned", "interrupted_before_install"),
+                "close": (None, "abandoned", "interrupted_before_install"), "copy": (None, "abandoned", "interrupted_before_install"),
+                "build": (None, "rolled_back", "interrupted"), "open": (None, "rolled_back", "interrupted"), "check": (None, "rolled_back", "interrupted")}
+        for step, end in ends.items():
+            with self.subTest(step=step):
+                self.installed()
+                os.environ["KILL_AT"] = step
+                self.press()
+                self.look()
+                self.assertEqual(self.told(), (False, *end))
+                if step != "tools":         # the page tells of which version this is the end, also before its code was put in place
+                    self.assertEqual(sc.read_json(self.journal.path)["commit"], self.second)
+                self.whole(self.first)
+                self.look()
+                self.assertEqual(self.steps.read_text().split().count("tools"), 1)      # it is never run twice
+
+    def test_the_power_goes_at_any_step(self):
+        """The look is gone too. The launcher settles the update at the next start, and the next look finds the end."""
+        class Off(BaseException):
+            pass
+
+        def command(*given, **more):
+            real(*given, **more)
+            raise Off
+        real = care.command
+        for step, end in {"tools": ("interrupted", None, None), "journal": (None, "abandoned", "interrupted"), "copy": (None, "abandoned", "interrupted_before_install"),
+                          "check": (None, "rolled_back", "interrupted"), "": (None, "done", None)}.items():
+            with self.subTest(step=step):
+                self.installed()
+                os.environ["KILL_AT"] = step
+                self.press()
+                with mock.patch.object(care, "command", command):
+                    self.assertRaises(Off, self.look)
+                self.assertTrue((self.install.state / care.UPDATE).exists())
+                if updater.incomplete(self.config):
+                    self.look()             # before the launcher has come to it: the press stays
+                    self.assertTrue((self.install.state / care.UPDATE).exists())
+                    self.recover()
+                self.look()
+                self.assertEqual(self.told(), (False, *end))
+                self.whole(self.first if step else self.second)
+                self.assertEqual(self.steps.read_text().split().count("tools"), 1)
 
 
 if __name__ == "__main__":

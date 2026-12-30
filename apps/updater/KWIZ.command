@@ -40,7 +40,7 @@ REQUIRED = (
     *("apps/updater/" + name for name in (
         *COMMANDS, "legacy_upgrade.py", "legacy_launch.py", "legacy_store.py",
         "discovery.py", "discovery_mcp.py", "upgrade_picker.py", "picker_ui.py", "graph_setup.py", "launcher.py",
-        "ops.py", "store_copy.py", "care.py", "updater.py")),
+        "ops.py", "store_copy.py", "care.py", "release.py", "updater.py")),
 )
 
 # Upstream SHASUMS256.txt, PyPI wheel digests and npm dist.integrity.

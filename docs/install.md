@@ -769,6 +769,8 @@ On success, the `UPGRADE_COMPLETED` event lists the release, the verified legacy
 
 [deployment.md](deployment.md), "Update", then the parts below that changed.
 
+An installation of 1.0.2 or later finds the next versions by itself: press **Update now** on its page ([operations.md](operations.md#updating)). To get there from an earlier one, use **Update** with the files of the new version, or `KWIZ.command`.
+
 With the **Update** command ([operations.md](operations.md)), an open browser tab of the app holds the update: it waits for up to an hour, and goes on by itself when every tab is closed.
 
 Files read by the earlier version keep their text. If this version reads or describes them better, the Models page says under Operations how many; press **Renew these files** when the models may be busy. After the update from the pilot that is every finished file; after the update from the November version there are none, because its files are converted at the first start. Set up the models first: files whose text came from a model that is not set up are left as they are.

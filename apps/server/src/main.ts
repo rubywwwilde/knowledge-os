@@ -3,6 +3,7 @@ import { Config, Effect, Layer } from "effect"
 import { createServer } from "node:http"
 import { Cause, Exit } from "effect"
 import { defaultTeardown } from "effect/Runtime"
+import { UpdateSchedule } from "./AppUpdate.ts"
 import { retrySettingsFrom } from "./FailureClasses.ts"
 import { killEveryChild } from "./PipelineProcess.ts"
 import { attachShutdown, gracefulCode, limitExit, shutdownFinished } from "./Shutdown.ts"
@@ -31,7 +32,11 @@ const ServerLive = Layer.unwrap(Effect.map(setup(process.env), (checkInput) => W
     port: Config.Port("PORT").pipe(Config.withDefault(8100))
   }),
   checkInput
-))).pipe(Layer.provide(NodeServices.layer))
+))).pipe(
+  // One look a day for a newer version, for the whole server and not for each workspace (SPEC-360).
+  Layer.merge(UpdateSchedule),
+  Layer.provide(NodeServices.layer)
+)
 
 // Before the start, during which a file call can hang too.
 limitExit()

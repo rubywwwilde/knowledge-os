@@ -58,3 +58,9 @@
 .kos-copy-disks li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; padding: 6px 0; border-top: 1px solid var(--line); }
 .kos-copy-disk-name { font-weight: 500; }
 .kos-copy-disk .kos-hint { color: var(--muted); }
+
+/* The updates (appUpdate.tsx). */
+.kos-updates { margin: 8px 0; }
+.kos-updates p { margin: 6px 0; }
+.kos-updates .kos-hint { color: var(--muted); }
+.kos-updates-step { display: flex; flex-direction: column; gap: 4px; }
