@@ -147,6 +147,8 @@ def test_receipt_gaps_cannot_create_dispatches_or_change_results(monkeypatch, fa
                 ask()
     assert vision_trace.current.get() is None and "sensitive" not in str(rows)
     assert len(calls) == (0 if fault == "denied" else 1)
+    if calls:      # the file's figure follows its calls: one whose cost nobody named, whatever became of the receipt
+        assert rows.pop() == dict(block="PICTURE_CALLS_COUNTED", count=1, cost_usd="0.020000", uncertain=1)
     assert rows[-1]["dispatch_count"] == (1 if fault == "cut" else 0)
     if fault in ("denied", "cut"):
         assert rows[-1]["provider_outcome"] == ("cut" if fault == "cut" else "refused")

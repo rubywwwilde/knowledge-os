@@ -34,7 +34,8 @@ def original(kind, lines):
     return png.getvalue(), source.getvalue()
 
 
-def convert(tmp_path, monkeypatch, kind, local, scan, printed):
+def convert(tmp_path, monkeypatch, kind, local, scan, printed, headings=0):
+    """The first `headings` rows of the local reading are headings."""
     folder = receipts(tmp_path)
     png, source = original(kind, printed)
     path, digest = written(tmp_path, "scan." + ("pdf" if kind == "pdf" else "png"), source)
@@ -55,8 +56,8 @@ def convert(tmp_path, monkeypatch, kind, local, scan, printed):
     def worker(trial, form, raw, **options):
         result = worker_reply(raw) if kind == "image" else {
             "versions": VERSIONS, "metrics": {"transport_sha256": sha256(raw).hexdigest()}}
-        rows = [{"id": f"#/texts/{i}", "kind": "paragraph", "text": line, "location": box(10+i*25, 32+i*25)}
-                for i, line in enumerate(local)]
+        rows = [{"id": f"#/texts/{i}", "kind": "heading" if i < headings else "paragraph", "text": line,
+                 "location": box(10+i*25, 32+i*25)} for i, line in enumerate(local)]
         if kind == "pdf":
             rows.insert(0, {"id": "full-page-scan:1", "kind": "picture", "supplement": True,
                             "image": base64.b64encode(png).decode(), "location": box(0, 842)})
@@ -154,6 +155,53 @@ def test_alternatives_stay_separate(tmp_path, monkeypatch, local, scan, pairs, i
         rows = [r for r in report["items"] if origin in r["location"].get("origins", [])]
         assert [body[row["start_byte"]:row["end_byte"]].decode() for row in rows] == expected
     assert decisions[0]["retained"] == len(local) + len(scan) - pairs
+
+
+@pytest.mark.parametrize("printed", [
+    ["Report on the stores", "of the northern yard", "Ropes arrive on Monday"],
+    ["Есеп *қойма*", "туралы", "2 бөлім", "Ropes arrive on Monday"],
+    ["Report on the stores", "of the northern yard"],      # a title page: nothing but the heading
+], ids=["two-lines", "three-lines", "title-page"])
+def test_a_heading_printed_on_several_lines_is_in_the_note_once(tmp_path, monkeypatch, printed, isolated_route):  # noqa: F811
+    lines = [line for line in printed if line != "Ropes arrive on Monday"]
+    heading, rest = " ".join(lines), printed[len(lines):]
+    body, eligible, report, decisions = convert(
+        tmp_path, monkeypatch, "pdf", [heading, *rest], "\n".join(printed), printed, headings=1)
+    for text in (heading, *rest):
+        assert body.decode().count(escape_block(text)) == eligible.count(escape_block(text)) == 1
+    assert "Uncertain alignment" not in body.decode() and decisions[0]["uncertain"] == 0
+    assert decisions[0]["paired_scan"] == decisions[0]["scan_lines"] == len(printed)
+    row, = [row for row in report["items"] if row["kind"] == "heading" and row["location"].get("origins")]
+    assert row["location"]["origins"] == ["ocr", "page_model"] and row["location"]["bbox"]["t"] == 10
+    assert body[row["start_byte"]:row["end_byte"]].decode() == f"# {escape_block(heading)}"
+
+
+@pytest.mark.parametrize("text, scan", [
+    ("Stores of the yard", ["Stores of the", "northern yard"]),      # the readings differ
+    ("Stores of the yard", ["Stores of the"]),                       # a line is missing in one of them
+    ("Stores of the", ["Stores of the yard", "Ropes"]),
+    ("Stores", ["Stores Ropes"]),                                    # one reading joins the heading and the text below it
+    ("Stores\nRopes", ["Stores Ropes and bells"]),
+    ("Stores of\nthe yard", ["the yard", "Stores of"]),
+])
+def test_a_heading_that_the_readings_give_differently_stays_in_both(text, scan):
+    from memory_os.converters import scan_merge
+    rows = [{"id": "h", "kind": "heading", "text": text, "location": {"page": 1, "bbox": {}}},
+            {"id": "p", "kind": "paragraph", "text": "Ropes", "location": {"page": 1}}]
+    facts = []
+    merged = scan_merge.reconcile(rows, "\n".join(scan), {"page": 1}, "p", "ocr", facts)
+    texts = [row["text"] for row in merged]
+    assert text in texts and all(line in texts for line in scan)
+    assert any(line.startswith("Uncertain alignment") for line in texts) and facts[0]["uncertain"] > 0
+
+
+def test_a_heading_kept_on_two_lines_by_both_readings_leaves_nothing_uncertain():
+    from memory_os.converters import scan_merge
+    facts = []
+    merged = scan_merge.reconcile([{"id": "h", "kind": "heading", "text": "Stores of\nthe yard", "location": {"page": 1}}],
+                                  "Stores of the yard", {"page": 1}, "p", "ocr", facts)
+    assert [row["text"] for row in merged] == ["Stores of the yard"] and facts[0]["uncertain"] == 0
+    assert (facts[0]["local_lines"], facts[0]["paired_local"], facts[0]["paired_scan"]) == (2, 2, 1)
 
 
 def test_cell_and_independent_region_are_not_plain_lines():

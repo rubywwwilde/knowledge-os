@@ -25,6 +25,24 @@ PORT = os.environ.get("E2E_PORT", "8139")   # read by e2e_between_builds.py; the
 PATH = os.path.dirname(NODE) + ":" + os.path.expanduser("~/.local/bin") + ":/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 
+def own_object(url: str) -> None:
+    """One invented object, over MCP: a new, empty library whose pipeline is on takes no folder before its owner and graph are set up
+    (apps/server/src/FirstFolder.ts), and these checks need no graph."""
+    headers = {"content-type": "application/json", "accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18"}
+
+    def post(message):
+        ask = urllib.request.Request(url + "/mcp", json.dumps({"jsonrpc": "2.0", **message}).encode(), headers)
+        with urllib.request.urlopen(ask, timeout=20) as answer:
+            return answer.headers, answer.read()
+
+    started, _ = post({"id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}}})
+    headers["mcp-session-id"] = started["mcp-session-id"]
+    post({"method": "notifications/initialized"})
+    _, made = post({"id": 2, "method": "tools/call", "params": {"name": "create_object", "arguments": {"name": "An invented book"}}})
+    assert json.loads(made)["result"]["isError"] is False
+
+
 def make_store(root: Path, web: Path, app: Path = WT) -> Path:
     """A fresh protected synthetic store under `root`, set up once by the real server of `app` with `web` as its bound Web root."""
     for name in ("data", "blobs", "graph", "tmp", "copy"):

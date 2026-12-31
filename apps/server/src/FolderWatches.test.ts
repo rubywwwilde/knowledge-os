@@ -111,7 +111,7 @@ describe("The folders the server watches", () => {
       yield* eventually(Effect.map(watches.list, (all) => all[0]?.lastPass?.files === 1))
       const [state] = yield* watches.list
       assert.deepStrictEqual(state?.lastPass?.notRead, [
-        { path: "link.md", reason: "It is a symbolic link, and the folder watch doesn't follow links." }
+        { path: "link.md", kind: "left_out", reason: "The app doesn't follow links." }
       ])
       assert.strictEqual(state?.problem, null)
 

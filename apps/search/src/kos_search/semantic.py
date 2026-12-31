@@ -262,6 +262,7 @@ class Heading:
     end: int              # the byte after its last line (a setext heading has two)
     chain: tuple[int, ...]   # indexes of the headings of its path, itself last
     title: str
+    level: int
 
 
 def front_matter_end(source: bytes) -> int:
@@ -289,7 +290,7 @@ def headings(source: bytes) -> list[Heading]:
             stack.pop()
         stack.append((level, len(result)))
         end = offsets[token.map[1]] if token.map[1] < len(offsets) else len(source)
-        result.append(Heading(offsets[token.map[0]], end, tuple(position for _, position in stack), title))
+        result.append(Heading(offsets[token.map[0]], end, tuple(position for _, position in stack), title, level))
     return result
 
 

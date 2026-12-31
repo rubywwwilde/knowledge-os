@@ -87,7 +87,7 @@ Stderr, one event per line: `YYYY-MM-DD HH:MM:SS,mmm [IMP:n][function][BLOCK] ke
 
 ## Rules
 
-Units are exact byte ranges of the note whose text is at most `semantic.UNIT_BYTES` (2,000 UTF-8 bytes), so 8 units fit the answer's 16,000-byte budget and each reaches the answer writer whole; they do not overlap; unit IDs are stable for the same note bytes. Fact and credit cards of at most 3 words are not indexed. Bump `CUT_VERSION` (`store.py`, 15: units are counted in bytes; 14: the unit text of a recording the Harness described is cleaned of the speech note's markup, a table is cut as rows of plain cells and the backslash decoding of described units (SPEC-106)) with any change to the cutting and `INDEX_VERSION` with any change to the tables. Fixtures and tests hold only invented text.
+Units are exact byte ranges of the note whose text is at most `semantic.UNIT_BYTES` (2,000 UTF-8 bytes), so 8 units fit the answer's 16,000-byte budget and each reaches the answer writer whole; they do not overlap; unit IDs are stable for the same note bytes. Fact and credit cards of at most 3 words are not indexed. Bump `CUT_VERSION` (`store.py`, 16: a unit's context holds the headings above it, as far as the levels of the file make them clear; 15: units are counted in bytes; 14: the unit text of a recording the Harness described is cleaned of the speech note's markup, a table is cut as rows of plain cells and the backslash decoding of described units (SPEC-106)) with any change to the cutting and `INDEX_VERSION` with any change to the tables. Fixtures and tests hold only invented text.
 
 
 ## Graph settings (SPEC-326)

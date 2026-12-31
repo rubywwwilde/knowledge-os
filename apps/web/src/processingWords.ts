@@ -213,8 +213,13 @@ const pageWords: Readonly<Record<string, string>> = {
   key_missing: "the page model's key was not there or could not be used",
   key_file_unsafe: "the file with the page model's key was not an ordinary file of your own that only you can read, so it was not used",
   model_key_refused: "the provider did not accept the page model's key",
+  // The person's spending limit, which descriptions share; `model_budget` above is the budget of one file.
+  harness_budget: "the spending limit was reached: press Retry now on 'pages unread' in Operations when it has room again (under the owner profile, from the next day, UTC)",
+  harness_budget_config: "the server's setting for the spending limit is not a number above zero: correct it and start the server again",
   no_ocr: "no text was recognised",
   image_not_kept: "its image is not kept in the note and no model read it",
+  // The pictures of a Word, PowerPoint or Excel file past the number that is read: each has a line of its own in the note.
+  picture_count_limit: "at most 16 pictures of a file are read",
   frame_limit: "the file has more than 16 pages",
   frame_bytes_limit: "the file's pages are too large to read together",
   frame_time_limit: "the time for reading the file ran out",
@@ -238,6 +243,7 @@ type NotRead = NonNullable<Processing["notRead"]>[number]
 const losses: ReadonlyArray<string> = [
   "text_incomplete",
   "picture_beside",
+  "picture_count_limit",
   "frame_limit",
   "frame_bytes_limit",
   "frame_time_limit"

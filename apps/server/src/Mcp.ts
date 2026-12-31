@@ -33,6 +33,7 @@ import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import { EnrichAgainTool } from "./McpEnrichAgain.ts"
+import { FolderToolHandlers, FolderTools } from "./McpFolders.ts"
 import { InboxToolHandlers, InboxTools } from "./McpInbox.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import { PipelineToolHandlers, PipelineTools, ReadNoteTool } from "./McpPipeline.ts"
@@ -637,6 +638,9 @@ export const instructions = [
   "bytes, though rename, set_type and trash work on a file as on any object. Files with the same bytes stay files of " +
   "their own: file.sameContent counts the others, and get_object names some of them. They hold the same bytes, so they " +
   "don't confirm each other.",
+  "- watched_folders says how each of those folders is doing. In the states stopped, waiting, away, failing and partly, files of the " +
+  "folder may be missing here or be older than on its disk, so say so when an answer depends on them. look_in_folder has the server look " +
+  "into one now, after the person has put right what stood in the way. Only the person connects a folder, in the app.",
   "- The pipeline makes a Markdown note from a file's current version. The note is not a text of the Lake: it is " +
   "kept outside it for now. processing says where the pipeline stands with files, by file ID, or with contents, by " +
   "content ID: each version's state, whether it is final and the note's content ID. read_note gives the note in " +
@@ -694,6 +698,7 @@ export const McpRoutes = Layer.mergeAll(
   McpServer.toolkit(HealthTools),
   McpServer.toolkit(OperationsTools),
   McpServer.toolkit(LakeTools),
+  McpServer.toolkit(FolderTools),
   McpServer.toolkit(PipelineTools),
   McpServer.toolkit(SearchTools),
   VersionTool,
@@ -712,4 +717,4 @@ export const McpRoutes = Layer.mergeAll(
     allowedOrigins: [],
     allowSessionTermination: true
   })
-).pipe(Layer.provide([HealthHandlers, OperationsToolHandlers, LakeToolHandlers, PipelineToolHandlers, SearchToolHandlers, AnswerToolHandlers, InboxToolHandlers, LocalOnly.layer]))
+).pipe(Layer.provide([HealthHandlers, OperationsToolHandlers, LakeToolHandlers, FolderToolHandlers, PipelineToolHandlers, SearchToolHandlers, AnswerToolHandlers, InboxToolHandlers, LocalOnly.layer]))

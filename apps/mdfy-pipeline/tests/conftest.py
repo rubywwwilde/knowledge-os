@@ -80,6 +80,8 @@ def sandbox_verified(monkeypatch):
     from memory_os import harness_worker
     monkeypatch.setattr(harness_worker, "SANDBOX_ENDPOINT", INVENTED_ENDPOINT)
     monkeypatch.setattr(harness_worker, "PILOT_DAY", None)
+    monkeypatch.setattr(harness_worker, "PILOT_DEAREST", 0.)
+    monkeypatch.setattr(harness_worker, "PILOT_COUNT", None)      # a door under `owner` sets it; the next test keeps its count in memory
     # SPEC-109, C2: the container labels are set once per service process; a test's door must not leave them to the next test.
     monkeypatch.setattr(harness_worker, "LABELS", None)
     # and a door started under the profile in a test runs no sweep against a real Docker (the sweep's own tests call

@@ -1,6 +1,6 @@
 // Folders: a folder on the server's disk is added in the app, and its files show (docs/model.md,
 // "Folder" and "Folder watch").
-import { mkdir, realpath, rm, writeFile } from "node:fs/promises"
+import { chmod, cp, mkdir, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "./fixtures.ts"
@@ -64,6 +64,131 @@ test("a folder picked in the app is watched: it shows at once, its files after a
   await expect(page.getByRole("link", { name: "Open Chani.md", exact: true })).toBeVisible(afterAPass)
 })
 
+test("a folder's page names what could not be read, and has it after a press once it is put right", async ({ lake, open, page }) => {
+  test.skip(process.getuid?.() === 0, "Nothing is closed to this user.")
+  await mkdir(join(lake.archive, "private"))
+  await writeFile(join(lake.archive, "private", "diary.md"), "a diary")
+  await writeFile(join(lake.archive, "locked.md"), "a locked file")
+  await writeFile(join(lake.archive, "open.md"), "an open file")
+  await symlink(join(lake.archive, "open.md"), join(lake.archive, "link.md"))
+  await chmod(join(lake.archive, "locked.md"), 0o000)
+  await chmod(join(lake.archive, "private"), 0o000)
+  try {
+    await open("/")
+    await folderType(page).click()
+    await page.getByRole("button", { name: "Add folder" }).click()
+    const window = page.getByRole("dialog", { name: "Add a folder" })
+    const path = window.getByRole("textbox", { name: "Path of the folder" })
+    await expect(path).not.toHaveValue("")
+    await path.fill(lake.archive)
+    await window.getByRole("button", { name: "Watch “Archive”" }).click()
+    await expect(window).toHaveCount(0)
+    await fileType(page).click()
+    await expect(page.getByRole("link", { name: "Open open.md", exact: true })).toBeVisible(afterAPass)
+
+    await folderType(page).click()
+    await page.getByRole("link", { name: "Open Archive", exact: true }).click()
+    const files = page.getByRole("region", { name: "Files" })
+    await expect(files.getByRole("status")).toContainText("2 files or folders in “Archive” could not be read. What the library has of them stays as it was.")
+    await expect(files.getByRole("listitem")).toHaveText([
+      "locked.md: The server isn't allowed to read it.",
+      "private (folder, with everything in it): The server isn't allowed to read it.",
+      "link.md: Left out: the app doesn't follow links."
+    ])
+    // Whoever looks at the files, or adds one, is told where files may be missing from.
+    await fileType(page).click()
+    const line = page.getByText("Files may be missing from “Archive”.")
+    await expect(line).toBeVisible()
+    await line.getByRole("link", { name: "“Archive”" }).click()
+    await expect(files.getByRole("status")).toContainText("could not be read")
+  } finally {
+    await chmod(join(lake.archive, "private"), 0o700)
+    await chmod(join(lake.archive, "locked.md"), 0o600)
+  }
+  const files = page.getByRole("region", { name: "Files" })
+  await files.getByRole("button", { name: "Look again now" }).click()
+  await expect(files.getByRole("status")).toContainText(/^Last read .* · 3 files/, { timeout: 15_000 })
+  await expect(files.getByRole("button", { name: "Look again now" })).toHaveCount(0)
+  await expect(files.getByRole("link", { name: /^Open (locked|diary|open)\.md$/ })).toHaveCount(3)
+  await fileType(page).click()
+  await expect(page.getByRole("button", { name: "Upload file" })).toBeVisible()
+  await expect(page.getByText("Files may be missing from")).toHaveCount(0)
+})
+
+// Adds the folder "Archive" with one file closed to the server, and opens its page.
+const openPartly = async (page: Page, archive: string, open: (path: string) => Promise<unknown>) => {
+  await writeFile(join(archive, "locked.md"), "a locked file")
+  await writeFile(join(archive, "open.md"), "an open file")
+  await chmod(join(archive, "locked.md"), 0o000)
+  await open("/")
+  expect((await page.request.post("/folders", { data: { path: archive } })).ok()).toBe(true)
+  await folderType(page).click()
+  await page.getByRole("link", { name: "Open Archive", exact: true }).click()
+  const said = page.getByRole("region", { name: "Files" }).getByRole("status")
+  await expect(said).toContainText("1 file or folder in “Archive” could not be read.", afterAPass)
+  return said
+}
+interface Told { readonly looking: boolean; readonly lastPass: { readonly files: number } | null }
+const told = async (page: Page): Promise<Told> => (await (await page.request.get("/folders")).json()).folders[0]
+
+test("a press is followed to its end though the server has read the folder since the page last asked", async ({ lake, open, page }) => {
+  test.skip(process.getuid?.() === 0, "Nothing is closed to this user.")
+  const said = await openPartly(page, lake.archive, open)
+  await expect.poll(async () => (await told(page)).looking).toBe(false)
+  await writeFile(join(lake.archive, "later.md"), "a later file")
+  await expect.poll(async () => (await told(page)).lastPass?.files, afterAPass).toBe(2)
+  await chmod(join(lake.archive, "locked.md"), 0o600)
+  await page.getByRole("button", { name: "Look again now" }).click()
+  await expect(said).toContainText(/^Last read .* · 3 files/, { timeout: 15_000 })
+})
+
+test("a press during a reading is followed to the end of the one after it", async ({ lake, open, page }) => {
+  test.skip(process.getuid?.() === 0, "Nothing is closed to this user.")
+  test.setTimeout(120_000)
+  const said = await openPartly(page, lake.archive, open)
+  // It takes a while to read, and hardly any room on a disk that keeps no empty parts.
+  await writeFile(join(lake.archive, "film.bin"), "")
+  await truncate(join(lake.archive, "film.bin"), 1024 ** 3)
+  // Not one of the short readings before the file has settled.
+  let times = 0
+  await expect.poll(async () => times = (await told(page)).looking ? times + 1 : 0, { ...afterAPass, intervals: [50] }).toBeGreaterThan(5)
+  await chmod(join(lake.archive, "locked.md"), 0o600)
+  await page.getByRole("button", { name: "Look again now" }).click()
+  await expect(said).toContainText("It is being read again now.")
+  await expect(said).toContainText(/^Last read .* · 3 files/, { timeout: 30_000 })
+})
+
+// The server judges whether a new library is set up while its pipeline is on. The test doesn't wait for the pipeline.
+test.describe("with the pipeline on", () => {
+  test.use({ pipeline: true })
+
+  test("a new, empty library says what to set up before its first folder, and takes it once it holds something", async ({ lake, open, page }) => {
+    await writeFile(join(lake.archive, "a.md"), "in the archive")
+    await open("/")
+    await folderType(page).click()
+    await page.getByRole("button", { name: "Add folder" }).click()
+    const window = page.getByRole("dialog", { name: "Add a folder" })
+    const path = window.getByRole("textbox", { name: "Path of the folder" })
+    await expect(path).not.toHaveValue("")
+    await path.fill(lake.archive)
+    await window.getByRole("button", { name: "Watch “Archive”" }).click()
+    const setup = window.getByRole("alert")
+    await expect(setup).toContainText("Set up the owner and the graph first. This library is new and empty.")
+    await expect(setup).toContainText("Still missing: the owner, the graph.")
+    await expect(setup).toContainText(/Graph folder: \/.*\/data\/graph/)
+    await expect(setup).toContainText(/Address: http:\/\/127\.0\.0\.1:\d+\/mcp/)
+    await expect(setup).toContainText("Nothing was added. When it is done, press Watch “Archive” again.")
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
+    await window.getByRole("button", { name: "Copy: Graph folder" }).click()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/\/data\/graph$/)
+    // The same press is taken without a restart, here because the library is no longer empty.
+    await lake.mcp.call("create_object", { name: "An invented book" })
+    await window.getByRole("button", { name: "Watch “Archive”" }).click()
+    await expect(window).toHaveCount(0)
+    await expect(page.getByRole("link", { name: "Open Archive", exact: true })).toBeVisible()
+  })
+})
+
 test.describe("with a folder watched already", () => {
   test.use({ watch: true })
 
@@ -86,6 +211,116 @@ test.describe("with a folder watched already", () => {
     await expect(page.getByRole("link", { name: /^Open (folder|Archive)$/ })).toHaveCount(2)
     await fileType(page).click()
     await expect(page.getByRole("link", { name: "Open a.md", exact: true })).toHaveCount(2, afterAPass)
+  })
+
+  test("a folder copied to another place is asked about, and as the same one keeps its files", async ({ lake, open, page }) => {
+    for (const name of ["a.md", "b.md"]) await writeFile(join(lake.folder, name), `the text of ${name}`)
+    await open("/")
+    await fileType(page).click()
+    const files = page.getByRole("link", { name: /^Open [ab]\.md$/ })
+    await expect(files).toHaveCount(2, afterAPass)
+    await cp(lake.folder, join(lake.archive, "moved"), { recursive: true, preserveTimestamps: true })
+    await rm(lake.folder, { recursive: true })
+
+    await folderType(page).click()
+    await page.getByRole("button", { name: "Add folder" }).click()
+    const window = page.getByRole("dialog", { name: "Add a folder" })
+    const path = window.getByRole("textbox", { name: "Path of the folder" })
+    await expect(path).not.toHaveValue("")
+    const question = window.getByRole("alert")
+    const same = window.getByRole("button", { name: "Same folder", exact: true })
+    // One with none of its files can only be another folder.
+    await path.fill(lake.archive)
+    await window.getByRole("button", { name: "Watch “Archive”" }).click()
+    await expect(question).toContainText("“folder” isn't at its place any more. Is this the same folder? 0 of its 2 known files are here.")
+    await expect(same).toBeDisabled()
+    await expect(window.getByRole("button", { name: "Another folder", exact: true })).toBeEnabled()
+    // Another path is another question.
+    await path.fill(join(lake.archive, "moved"))
+    await expect(question).toHaveCount(0)
+    await window.getByRole("button", { name: "Watch “moved”" }).click()
+    await expect(question).toContainText("“folder” isn't at its place any more. Is this the same folder? 2 of its 2 known files are here.")
+    // It comes back before the answer. The window says so, and "Watch", which would record the files a second time, stays away.
+    await cp(join(lake.archive, "moved"), lake.folder, { recursive: true, preserveTimestamps: true })
+    await same.click()
+    await expect(question).toHaveText(
+      "“folder” is at its place now, so nothing was changed. Added too, this folder becomes a folder of its own, with all its files."
+    )
+    await expect(window.getByRole("button", { name: /^(Watch|Same folder)/ })).toHaveCount(0)
+    await expect(window.getByRole("button", { name: "Another folder", exact: true })).toBeEnabled()
+    // Nor does it once the path is opened again: the same words come back, and nothing is added.
+    await path.press("Enter")
+    await window.getByRole("button", { name: "Watch “moved”" }).click()
+    await expect(question).toContainText("“folder” is at its place now, so nothing was changed.")
+    await expect(window.getByRole("button", { name: /^(Watch|Same folder)/ })).toHaveCount(0)
+    await expect(window.getByRole("button", { name: "Another folder", exact: true })).toBeEnabled()
+    await rm(lake.folder, { recursive: true })
+    await path.fill("")
+    await path.fill(join(lake.archive, "moved"))
+    await window.getByRole("button", { name: "Watch “moved”" }).click()
+    // A refusal that may pass leaves the question where it is, and the same answer can be given again.
+    await page.route("**/folders", (route) => route.abort(), { times: 1 })
+    await same.click()
+    await expect(question).toContainText(["The server can't be reached.", "Is this the same folder?"])
+    // Its words can be read at once, however long the list of folders above them is.
+    await expect(question.last()).toBeInViewport({ ratio: 0.99 })
+    await expect(window.getByRole("button", { name: /^Watch/ })).toHaveCount(0)
+    await same.click()
+    await expect(window).toHaveCount(0)
+    await expect(page.getByRole("link", { name: /^Open (folder|moved|Archive)$/ })).toHaveCount(1)
+    await fileType(page).click()
+    await writeFile(join(lake.archive, "moved", "c.md"), "later")
+    await expect(page.getByRole("link", { name: "Open c.md", exact: true })).toBeVisible(afterAPass)
+    await expect(files).toHaveCount(2)
+  })
+
+  test("each of many folders of one name that are away says where it was, and the window's buttons stay in reach", async ({ lake, open, page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await open("/")
+    const disks = Array.from({ length: 8 }, (_, disk) => join(lake.folder, "..", `Disk ${disk}`))
+    for (const [at, disk] of disks.entries()) {
+      await mkdir(join(disk, "Notes"), { recursive: true })
+      await writeFile(join(disk, "Notes", `${at}.md`), `the text of ${at}`)
+      const added = await page.request.post("/folders", { data: { path: join(disk, "Notes") } })
+      expect(added.ok()).toBe(true)
+    }
+    await fileType(page).click()
+    await expect(page.getByRole("link", { name: /^Open \d\.md$/ })).toHaveCount(8, { timeout: 40_000 })
+    const places = await Promise.all(disks.map((disk) => realpath(join(disk, "Notes"))))
+    for (const disk of disks) await rm(disk, { recursive: true })
+
+    await folderType(page).click()
+    await page.getByRole("button", { name: "Add folder" }).click()
+    const window = page.getByRole("dialog", { name: "Add a folder" })
+    const path = window.getByRole("textbox", { name: "Path of the folder" })
+    await expect(path).not.toHaveValue("")
+    await writeFile(join(lake.archive, "3.md"), "the text of 3")
+    const recipes = join(lake.archive, "..", "Recipes")
+    await mkdir(recipes)
+    // The path changes before the question comes, so the question is about another one, and isn't shown.
+    await page.route("**/folders", async (route) => {
+      await path.fill(lake.archive)
+      await route.continue()
+    }, { times: 1 })
+    await path.fill(recipes)
+    await window.getByRole("button", { name: "Watch “Recipes”" }).click()
+    await expect(window.getByRole("button", { name: "Watch “Archive”" })).toBeEnabled()
+    await expect(window.getByRole("alert")).toHaveCount(0)
+
+    await window.getByRole("button", { name: "Watch “Archive”" }).click()
+    await expect(window.getByRole("alert")).toHaveCount(8)
+    const said = await window.getByRole("alert").allInnerTexts()
+    for (const place of places) expect(said.filter((each) => each.includes(`It was at ${place}`))).toHaveLength(1)
+    // The one that has a file here stands first.
+    expect(said[0]).toContain(`It was at ${places[3]}`)
+    await expect(window.getByRole("alert").first()).toBeInViewport({ ratio: 0.99 })
+    const other = window.getByRole("button", { name: "Another folder", exact: true })
+    const [button, sheet] = [await other.boundingBox(), await window.boundingBox()]
+    expect(button!.y + button!.height).toBeLessThan(sheet!.y + sheet!.height)
+    expect(sheet!.y + sheet!.height).toBeLessThan(720)
+    await other.click()
+    await expect(window).toHaveCount(0)
+    await expect(page.getByRole("link", { name: "Open Archive", exact: true })).toBeVisible()
   })
 
   // A folder's Table tab is the table of objects, so it draws only the rows near the screen too

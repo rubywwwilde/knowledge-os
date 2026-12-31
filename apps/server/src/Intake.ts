@@ -10,7 +10,33 @@ import { pipelineTrace } from "./PipelineProcess.ts"
 import { attempt, Unreadable } from "./Unreadable.ts"
 
 export const retry = "The server couldn't save the file. Restore the original storage, check permissions and free space, then retry."
-export const failure = (code: string) => new Unreadable({ code, reason: retry })
+
+// What is wrong with the app's own storage, by the code of the error, and what a person can do about it.
+const storageFaults = {
+  no_room: "There is no room left on the disk of the app's own storage. Free some room there.",
+  storage_denied: "The app isn't allowed to write to its own storage. Give it back the permission.",
+  storage_readonly: "The disk of the app's own storage can only be read.",
+  storage_missing: "The app's own storage isn't there. Connect its disk or put the folder back.",
+  storage_changed: "The app's own storage isn't the disk or folder it started with. If the right disk is connected, restart the app; " +
+    "restarting the Mac does it too.",
+  storage_failed: "The app couldn't save to its own storage. The server's log has the reason."
+}
+export type StorageFault = keyof typeof storageFaults
+export const storageFault = (code: string | null): StorageFault => {
+  switch (code) {
+    case "ENOSPC": case "EDQUOT": return "no_room"
+    case "EACCES": case "EPERM": return "storage_denied"
+    case "EROFS": return "storage_readonly"
+    case "ENOENT": return "storage_missing"
+    case "STORAGE_MISMATCH": return "storage_changed"
+    default: return "storage_failed"
+  }
+}
+export const storageWords = (code: string | null): string => storageFaults[storageFault(code)]
+export const failure = (code: string) => new Unreadable({ code, reason: storageWords(code), store: "files" })
+// An error that the app's own storage gave, told as one: by itself it reads like a fault of the file or folder that was being read.
+export const ofStorage = (error: Unreadable) =>
+  error.store !== undefined ? error : new Unreadable({ code: error.code, reason: storageWords(error.code), store: "files" })
 export const sameEntry = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino && a.ino > 0n
 // Whether two looks at a path found the same folder, for one that may lie on a disk that leaves and comes back: macOS gives a disk a new
 // device number each time it is attached, and gives the number of one that left to the next. The folder's entry and the time it was made
@@ -55,7 +81,7 @@ export const bind = Effect.fnUntraced(function*(paths: ReadonlyArray<string>, di
     yield* attempt(() => Promise.all(paths.map((path) =>
       fs.access(path, constants.R_OK | constants.W_OK | constants.X_OK)
     )))
-  })
+  }).pipe(Effect.mapError(ofStorage))
 })
 
 // What stays free on a disk this app writes to. A disk filled to the last byte ends the databases on it, and a file that does not fit would

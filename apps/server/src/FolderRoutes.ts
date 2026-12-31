@@ -1,7 +1,13 @@
 // What the web app asks the server about its folders (docs/model.md, "Folder watch"):
 //
 // - `POST /folders` with `{ "path": … }`: watch the folder at that path on the server's disk
-//   (FolderWatches.ts). The answer is `{ "folderId": … }`, the folder's object in the Lake.
+//   (FolderWatches.ts). The answer is `{ "folderId": … }`, the folder's object in the Lake. While a
+//   watched folder isn't at its place, a new one gets status 409, the message and `away`, the folders
+//   it may be: `[{ "folderId", "path", "known", "found" }]`, with how many of the known files are at
+//   the new place. The same request with `"sameAs"`, the ID of one of them or null for none, answers it.
+//   For a folder that is watched already it brings a look at it now, whatever the watch waits for.
+// - `GET /folders`: `{ "folders": [ … ] }`, how each folder is doing (FolderWatches.ts, `FolderReport`):
+//   its state, why it isn't read, and what of it couldn't be read. It asks no disk.
 // - `GET /folders/browse?path=…`: the folders inside the one at that path, so a person can pick
 //   a folder in the app without typing its path. Without `path` it starts at the home directory
 //   of the user the server runs as.
@@ -68,8 +74,12 @@ const refused = (message: string, status = 400) => HttpServerResponse.jsonUnsafe
 const orRefusal = <R>(effect: Effect.Effect<HttpServerResponse.HttpServerResponse, CantWatch | Unreadable, R>) =>
   effect.pipe(
     Effect.catchTags({
-      CantWatch: (error) => Effect.succeed(refused(error.message)),
-      Unreadable: (error) => Effect.succeed(refused(error.reason, 500))
+      CantWatch: (error) => Effect.succeed(error.body === undefined
+        ? refused(error.message)
+        : HttpServerResponse.jsonUnsafe({ message: error.message, ...error.body }, { status: 409 })),
+      Unreadable: (error) => Effect.as(
+        error.store === "list" ? Effect.logWarning(`Folder watch: ${error.logged ?? error.reason}`) : Effect.void, refused(error.reason, 500)
+      )
     })
   )
 
@@ -92,15 +102,20 @@ export const FolderRoutes = HttpRouter.use(Effect.fnUntraced(function*(router) {
     "/folders",
     Effect.gen(function*() {
       if (updatePaused()) return refused(updatingMessage, 503)
-      const asked = yield* body(Schema.Struct({ path: Schema.String }))
+      const asked = yield* body(Schema.Struct({ path: Schema.String, sameAs: Schema.optionalKey(Schema.NullOr(Schema.String)) }))
       if (asked === undefined) return malformed
       const run = randomUUID()
-      return yield* watches.add(asked.path, run).pipe(
+      return yield* watches.add(asked.path, run, asked.sameAs).pipe(
         Effect.map((added) => HttpServerResponse.jsonUnsafe({ folderId: added.folderId })),
         orRefusal,
         Effect.map(HttpServerResponse.setHeader("x-operation-id", run))
       )
     })
+  )
+  yield* router.add(
+    "GET",
+    "/folders",
+    Effect.map(watches.states, (folders) => HttpServerResponse.jsonUnsafe({ folders }))
   )
   yield* router.add(
     "GET",

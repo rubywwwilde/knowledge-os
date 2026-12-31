@@ -8,6 +8,8 @@ import { BlobStore } from "./BlobStore.ts"
 import * as DataDir from "./DataDir.ts"
 import { isInside, overlaps } from "./Inside.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
+import { type Fault, fault, faultOf, folderFault } from "./FolderFaults.ts"
+import { ofStorage } from "./Intake.ts"
 import { attempt, Unreadable } from "./Unreadable.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 
@@ -66,7 +68,8 @@ export interface Said {
   readonly reason: string
 }
 
-// `said` is what the log said of the check before this one: when this one comes to the same, it writes no line.
+// `said` is what the log said of the check before this one: when this one comes to the same, it writes no line. `problem` is
+// what is wrong, in words for the log, and `fault` the same for the web app and MCP; both null when nothing is.
 export const checkStorage = Effect.fnUntraced(function*(
   root: string, folderId: string, step: "resume" | "watch" | "scan", said?: Said
 ) {
@@ -78,20 +81,25 @@ export const checkStorage = Effect.fnUntraced(function*(
       reason: overlap ?? "clear",
       state: overlap ? (phase === "resume" ? "skipped" : "pending") : "resumed",
       problem: overlap === "profile_lookup_failed" ? "The server could not verify the inventory." : overlap ? "The folder overlaps protected storage." : null,
+      fault: overlap === undefined ? null : fault(overlap === "profile_conflict" || overlap === "profile_lookup_failed" ? "not_approved" : "overlaps"),
       error_class: undefined
     }),
     onFailure: Effect.fnUntraced(function*(error) {
       const code = error._tag === "Unreadable" ? error.code : null
       const missing = code === "ENOENT"
       const denied = code === "EACCES" || code === "EPERM"
+      // What is wrong with the folder itself, or, when nothing is, that its storage couldn't be looked at.
+      const wrong = yield* readable(root).pipe(Effect.match({
+        onFailure: (failed): { problem: string; fault: Fault } => ({ problem: failed.reason, fault: folderFault(failed.code) }),
+        onSuccess: () => ({
+          problem: "The server can't check this folder against its storage.",
+          fault: error._tag === "Unreadable" ? faultOf(ofStorage(error)) : fault("app_error")
+        })
+      }))
       return {
         outcome: "failed", state: "pending",
         reason: missing ? "missing_root" : denied ? "access_denied" : "check_failed",
-        // What is wrong with the folder itself, or, when nothing is, that its storage couldn't be looked at.
-        problem: yield* readable(root).pipe(Effect.match({
-          onFailure: ({ reason }) => reason,
-          onSuccess: () => "The server can't check this folder against its storage."
-        })),
+        ...wrong,
         error_class: missing || denied ? code : error._tag
       }
     })
@@ -103,5 +111,5 @@ export const checkStorage = Effect.fnUntraced(function*(
       outcome, reason, state: decision.state, error_class: decision.error_class
     })
   }
-  return { run, state: decision.state, problem: decision.problem, said: { outcome, reason } }
+  return { run, state: decision.state, problem: decision.problem, fault: decision.fault, said: { outcome, reason } }
 })

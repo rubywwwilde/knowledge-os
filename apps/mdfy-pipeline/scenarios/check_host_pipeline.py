@@ -237,7 +237,27 @@ class Host:
     def browse(self, path):
         return json.loads(request(self.port, "GET", f"/folders/browse?path={quote(str(path))}"))
 
+    def own_object(self):
+        """One invented object, over MCP: a new, empty library whose pipeline is on takes no folder before its owner and graph are
+        set up (apps/server/src/FirstFolder.ts), and these checks need no graph."""
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                   "MCP-Protocol-Version": "2025-06-18"}
+        with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)) as connection:
+            def post(message):
+                connection.request("POST", "/mcp", json.dumps({"jsonrpc": "2.0", **message}), headers)
+                response = connection.getresponse()
+                return response, response.read()
+            started, _ = post({"id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "scenario", "version": "1"}}})
+            headers["Mcp-Session-Id"] = started.getheader("mcp-session-id")
+            post({"method": "notifications/initialized"})
+            _, made = post({"id": 2, "method": "tools/call",
+                            "params": {"name": "create_object", "arguments": {"name": "An invented book"}}})
+            assert json.loads(made)["result"]["isError"] is False
+
     def watch(self, folder):
+        if not (self.data / "watched-folders.json").exists():
+            self.own_object()
         return json.loads(request(self.port, "POST", "/folders", {"path": str(folder)}))
 
     def content(self, digest):

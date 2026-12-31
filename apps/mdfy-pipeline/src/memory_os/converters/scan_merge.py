@@ -65,7 +65,7 @@ def _pairs(left, right, local):
                     u += " " + left[x]
                     x += 1
                 elif len(v) < len(u) and u.startswith(v + " "):
-                    if y == len(right) or local[i]["kind"] != "paragraph":
+                    if y == len(right):
                         break
                     v += " " + right[y]
                     y += 1
@@ -144,9 +144,10 @@ def reconcile(items, text, where, prefix, reader, decisions):
     local, keys = [], []
     for row in items:
         lines = _lines(row.get("text", "")) if bounded and _candidate(row) else []
-        if not lines or row["kind"] == "heading" and len(lines) > 1:
+        if not lines or row["kind"] == "heading":
+            # A heading is written on one line of the note, however many it is printed on: it pairs whole or not at all.
             local.append(row)
-            keys.append(None)
+            keys.append(" ".join(map(_key, lines)) or None)
             continue
         for n, line in enumerate(lines):
             item = dict(row, text=line)
@@ -160,7 +161,7 @@ def reconcile(items, text, where, prefix, reader, decisions):
     if not bounded:
         scan = [text]
     pairs, limited = _pairs(keys, right, local) if bounded else ([], True)
-    left_count = sum(x-a for a, b, x, y in pairs)
+    left_count = sum(len(_lines(row["text"])) for a, b, x, y in pairs for row in local[a:x])
     right_count = sum(y-b for a, b, x, y in pairs)
     conflicts = bool(count or any(item["kind"] == "table" for item in items))
     unmatched = count + len(right) - left_count - right_count
@@ -190,7 +191,7 @@ def reconcile(items, text, where, prefix, reader, decisions):
                     "text": scan[k], "supplement": True}, "page_model", "alternative" if uncertain else "single")
         if a < len(local):
             joined = dict(local[a], text="\n".join(scan[b:y]))
-            if x-a > 1 or y-b > 1:
+            if (x-a > 1 or y-b > 1) and joined["kind"] != "heading":
                 # Keep the complete scan wording, including any protected quote.
                 joined.update(location=where, contributors=local[a:x])
             retain(joined, "page_model", "paired")

@@ -11,7 +11,9 @@ export class CantWatch extends Schema.TaggedError<CantWatch, { readonly brand: u
   message: Schema.String,
   reason: Schema.optionalKey(Schema.String),
   step: Schema.optionalKey(Schema.String),
-  errorClass: Schema.optionalKey(Schema.String)
+  errorClass: Schema.optionalKey(Schema.String),
+  // What a person has to answer or do first, beside the message, for the window that adds a folder: nothing was changed.
+  body: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown))
 }) {}
 
 const conflictMessages = {

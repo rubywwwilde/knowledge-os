@@ -217,8 +217,15 @@ describe("the operations routes of the web view", () => {
   it("starts a graph run only for a reason a graph group carries, and has nothing to retry for any other", async () => {
     const failed = { outcome: "failed", reason: "spawn_failed", finishedAt: "2026-12-21T00:00:00.000Z", notDoneReasons: { model_unavailable: 2 } }
     const world = setup(undefined, failed)
-    const unknown = await world.call("POST", "/operations/retry", { stage: "graph", reason: "nothing_here" })
+    const lines: Array<string> = []
+    const write = process.stderr.write.bind(process.stderr)
+    process.stderr.write = ((chunk: string | Uint8Array) => { lines.push(String(chunk)); return true }) as typeof process.stderr.write
+    const unknown = await world.call("POST", "/operations/retry", { stage: "graph", reason: "nothing_here" }).finally(() => { process.stderr.write = write })
     expect(await unknown.json()).toMatchObject({ outcome: "nothing_to_retry", units: 0, unread: [] })
+    // A word that is no failure code of the app is the caller's own, and doesn't get into the log.
+    expect(lines.join("")).toMatch(/RETRY_STARTED/u)
+    expect(lines.join("")).toMatch(/"reason":"other"/u)
+    expect(lines.join("")).not.toContain("nothing_here")
     expect(world.graphStarts).toEqual([])
     const known = await world.call("POST", "/operations/retry", { stage: "graph", reason: "spawn_failed" })
     expect(await known.json()).toMatchObject({ outcome: "started", units: 1, unread: [] })

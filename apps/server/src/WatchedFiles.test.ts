@@ -257,7 +257,8 @@ describe("The file with what the server remembers", () => {
         if (says === undefined) assert.deepStrictEqual(lines, [])
         else {
           assert.strictEqual(lines.length, 1)
-          assert.include(lines[0], `${file}, can't be used`)
+          assert.include(lines[0], "watched-files.sqlite, can't be used")
+          assert.notInclude(lines[0], file)
           assert.include(lines[0], says)
           assert.include(lines[0], "the next pass over each watched folder reads every file once")
         }

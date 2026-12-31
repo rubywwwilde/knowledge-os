@@ -9,7 +9,7 @@ import { Clock, Context, Duration, Effect, Fiber, FileSystem, Layer, Logger } fr
 import { vi } from "vitest"
 import { BlobStore } from "./BlobStore.ts"
 import { pass, passOver } from "./FolderWatch.ts"
-import { type Depth, FolderAccess, HeldUp, notOpened, onDisk, othersFirst, slowRead, slowWalk, stopped } from "./FolderWatchAccess.ts"
+import { type Depth, findDisk, FolderAccess, HeldUp, notOpened, onDisk, othersFirst, slowRead, slowWalk, stopped } from "./FolderWatchAccess.ts"
 import { FolderWatches } from "./FolderWatches.ts"
 import { eventually } from "./testing.ts"
 import { Unreadable } from "./Unreadable.ts"
@@ -359,6 +359,37 @@ describe("Several watched folders", () => {
       yield* eventually(Effect.map(pathsIn(folderId), (paths) => paths === "c.md"))
       isRead = true
       for (const { folderId } of big) yield* eventually(Effect.map(pathsIn(folderId), (paths) => paths !== ""))
+    }))
+
+  withFolders("leave no wait behind when one of them is stopped between two parts of a large file", () => Effect.void, (library, inbox) =>
+    Effect.gen(function*() {
+      const blobs = yield* BlobStore
+      const put = blobs.put
+      let part: "read" | "waits" | "over" | undefined
+      let isRead = false
+      vi.spyOn(blobs, "put").mockImplementation((path, look, op) => Effect.andThen(
+        Effect.promise(async () => {
+          part = "read"
+          while (!isRead) await new Promise((resolve) => setTimeout(resolve, 5))
+          part = "waits"
+          await op?.between?.().catch(() => undefined).finally(() => { part = "over" })
+        }),
+        put(path, look, op)
+      ))
+      const watches = yield* watching
+      const { folderId } = yield* watches.add(library)
+      yield* eventually(Effect.sync(() => part === "read"))
+      // Two others wait for the turns of the disk, and keep them.
+      let holders = 0
+      for (const other of ["1", "2"]) {
+        const root = yield* make(`${inbox}-${other}`, 0)
+        yield* findDisk(root)
+        yield* Effect.forkScoped(onDisk(root)(Effect.andThen(Effect.sync(() => { holders += 1 }), Effect.never)))
+      }
+      isRead = true
+      yield* eventually(Effect.sync(() => part === "waits" && holders === 2))
+      yield* watches.stop(folderId)
+      yield* eventually(Effect.sync(() => part === "over"))
     }))
 
   withFolders("on another disk go on when every folder of a disk waits for it", () => Effect.void, (library, inbox) =>

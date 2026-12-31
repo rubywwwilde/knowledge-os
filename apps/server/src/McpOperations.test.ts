@@ -184,7 +184,8 @@ describe("the operations tools", () => {
       return questions[0].message as string
     }
     const asked = await question("pages_unread")
-    for (const part of ["in 3 file(s)", "at most 500 files", "up to 16 pictures of each", "describes the file again", "A cloud model bills for both; no figure is known before", "A file with more pictures, or with one the model could not read, stays here", "its first 16 again"]) {
+    for (const part of ["in 3 file(s)", "at most 500 files", "up to 16 pictures of each", "describes the file again", "A cloud model bills for both; no figure is known before", "A PDF, web page or e-book with more pictures, or any file with one the model could not read, stays here", "its first 16 again",
+      "What a cloud model reads or describes counts toward the spending limit, when one is set", "counts as USD 0.02", "A model on this computer costs nothing"]) {
       expect(asked).toContain(part)
     }
     expect(await question("model_timeout")).toBe("An agent asks to retry the convert work of this workspace that failed with model_timeout. Retry it?")

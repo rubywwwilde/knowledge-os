@@ -39,6 +39,7 @@ class PageServer:
 
     def __init__(self):
         self.asked, self.listed, self.status, self.server = 0, 0, 200, None
+        self.usage = None             # what the answer says of its tokens and cost
         self.on_ask = lambda number: None
         self.up()
         self.port = self.server.server_address[1]
@@ -69,7 +70,8 @@ class PageServer:
                 outer.asked += 1
                 outer.on_ask(outer.asked)
                 answer = {"text": "Visible words.", "claims": [], "credits": [], "lines": []}
-                self.reply(outer.status, {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps(answer)}}]})
+                self.reply(outer.status, {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps(answer)}}],
+                                          **({} if outer.usage is None else {"usage": outer.usage})})
 
         class Server(http.server.ThreadingHTTPServer):
             allow_reuse_address = True

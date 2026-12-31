@@ -21,7 +21,7 @@
 import { NodeCrypto, NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { firstSpaceId, workspaceStoreId } from "@knowledge-os/lake/LakeStore"
 import { Cause, Clock, Config, ConfigProvider, Context, DateTime, Effect, Exit, Layer, Option, Path, Schema, Scope, Semaphore } from "effect"
-import { HttpMiddleware, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { randomInt, randomUUID } from "node:crypto"
 import * as fs from "node:fs/promises"
 import { AppUpdateRoutes } from "./AppUpdate.ts"
@@ -31,6 +31,7 @@ import { ContentRoutes } from "./Content.ts"
 import * as DataDir from "./DataDir.ts"
 import { EnrichAgain } from "./EnrichAgain.ts"
 import { EnrichAgainRoutes } from "./EnrichAgainRoutes.ts"
+import * as FirstFolder from "./FirstFolder.ts"
 import { FolderRoutes } from "./FolderRoutes.ts"
 import { FolderWatches } from "./FolderWatches.ts"
 import { GraphInbox } from "./GraphInbox.ts"
@@ -48,6 +49,7 @@ import * as Pipeline from "./Pipeline.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 import { ProcessingRoutes } from "./ProcessingRoutes.ts"
 import { ReadbackLive } from "./KwizReadback.ts"
+import { requestLog } from "./RequestLog.ts"
 import { SearchRoutes } from "./SearchRoutes.ts"
 import * as Search from "./Search.ts"
 import * as ServerLake from "./ServerLake.ts"
@@ -74,11 +76,13 @@ const LakeLive = ServerLake.layerConfig.pipe(
 )
 
 // The watches on the folders added in the web app (FolderWatches.ts), with the server's list of
-// the folders it has watched and what it remembers of their files (WatchedFiles.ts). They work
-// in the background: the server takes requests while the first passes run.
+// the folders it has watched, what it remembers of their files (WatchedFiles.ts), and what a new
+// library asks for before its first folder (FirstFolder.ts). They work in the background: the
+// server takes requests while the first passes run.
 const WatchLive = FolderWatches.layer().pipe(
   Layer.provide(WatchedFolders.layerConfig),
   Layer.provide(WatchedFiles.layerConfig),
+  Layer.provide(FirstFolder.layer),
   Layer.provide([NodeServices.layer, NodeCrypto.layer])
 )
 
@@ -751,8 +755,7 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>, checkInput?: WatchPo
  */
 export const serve = <A, E, R, LE, LR>(stack: Layer.Layer<A, E, R>, listen: Layer.Layer<HttpServer.HttpServer, LE, LR>, checkInput?: WatchPolicy) =>
   Layer.unwrap(Effect.map(start(stack, checkInput), (workspaces) =>
-    // Raw URLs include the names of uploaded files.
-    (checkInput ? HttpServer.serve(workspaces.dispatcher) : HttpServer.serve(workspaces.dispatcher, HttpMiddleware.logger)).pipe(
+    (checkInput ? HttpServer.serve(workspaces.dispatcher) : HttpServer.serve(workspaces.dispatcher, requestLog)).pipe(
       HttpServer.withLogAddress,
       Layer.provideMerge(listen)
     )))

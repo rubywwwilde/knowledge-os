@@ -224,11 +224,12 @@ export const makeOperations = Effect.gen(function*() {
 
   const retry = (stage: Stage, reason: string, operationId: string, channel: "http" | "mcp", confirmation: string) => Effect.gen(function*() {
     yield* checkRetry(stage, reason, operationId)
-    trace("OPERATIONS_ACTION", { operation_id: operationId, channel, action: "retry_group", stage, reason, confirmation })
+    const said = isClassified(reason) ? reason : "other"   // the caller's own word doesn't get into the log
+    trace("OPERATIONS_ACTION", { operation_id: operationId, channel, action: "retry_group", stage, reason: said, confirmation })
     if (stage === "index") {
       const done = yield* search.retryIndex!(operationId).pipe(Effect.result)
       if (done._tag === "Failure") return yield* refused("not_available", operationId)
-      trace("RETRY_STARTED", { operation_id: operationId, stage, reason, units: done.success.resent, probing: done.success.probing })
+      trace("RETRY_STARTED", { operation_id: operationId, stage, reason: said, units: done.success.resent, probing: done.success.probing })
       return { operationId, outcome: done.success.probing || done.success.resent > 0 ? "queued" as const : "nothing_to_retry" as const,
         units: done.success.resent, refused: 0, unread: noneUnread }
     }
@@ -236,7 +237,7 @@ export const makeOperations = Effect.gen(function*() {
       // As the other stages: a reason no group of the graph carries has nothing to retry, and no run is started for it.
       const current = (yield* graph!.status).last
       if (!graphGroupOf(current, yield* Clock.currentTimeMillis).some((group) => group.reason === reason)) {
-        trace("RETRY_STARTED", { operation_id: operationId, stage, reason, units: 0, refused: 0 })
+        trace("RETRY_STARTED", { operation_id: operationId, stage, reason: said, units: 0, refused: 0 })
         return { operationId, outcome: "nothing_to_retry" as const, units: 0, refused: 0, unread: noneUnread }
       }
       const started = yield* graph!.start(operationId).pipe(Effect.result)
@@ -280,7 +281,7 @@ export const makeOperations = Effect.gen(function*() {
       if (accepted._tag === "Success") retried += 1
       else refusedUnits += 1
     }
-    trace("RETRY_STARTED", { operation_id: operationId, stage, reason, units: retried, refused: refusedUnits })
+    trace("RETRY_STARTED", { operation_id: operationId, stage, reason: said, units: retried, refused: refusedUnits })
     // Only what was found was started: with the list unread, "nothing started" is `not_read` (units unknown), never "nothing to retry".
     if (!listRead) {
       const unread = [{ part: "files" as const, reason: "unreadable" as const }]

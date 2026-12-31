@@ -19,6 +19,7 @@ import { dirname, join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { ownObject } from "./own_object.mjs"
 
 const here = fileURLToPath(import.meta.url)
 const work = process.env.KOS_VIEW_WORK
@@ -104,6 +105,7 @@ if (preload) {
     for (let i = 0; i < 3; i++) put(`p${i}.pdf`, pdf(`Invented report number ${i}`))
     for (let i = 0; i < 2; i++) put(`i${i}.png`, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.from(`invented picture ${i}`)]))
     put("poisoned.txt", POISON)
+    await ownObject(base)
     const added = await fetch(`${base}/folders`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: folder })
     })

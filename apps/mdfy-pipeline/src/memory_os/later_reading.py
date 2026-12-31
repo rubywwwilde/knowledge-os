@@ -40,6 +40,7 @@ SECONDS = 1200                 # the time of one conversion
 PAGES = "pages_unread"
 WAITING = "pages_waiting"
 JUDGE_BATCH = 25                # receipts read between two turns of the worker
+LAST = 1_000_000                # the place of a file behind every other (`places`)
 
 # The picture was read, or there was nothing in it to read.
 NOTHING_UNREAD = frozenset({"text_incomplete", "native_text_repeated", "no_ocr"})
@@ -49,7 +50,9 @@ NOT_LOST = frozenset({"model_not_configured", "egress_not_allowed", "source_not_
 # The word for a picture that the settings of its conversion kept from the page model, while those of today let the whole file go to it.
 SET_UP_SINCE = "page_model_set_up_since"
 # Another conversion of the same bytes is not expected to change these: "Partly read" on the file, and no group in Operations.
-SAME_AGAIN = frozenset({"picture_beside", "frame_limit", "frame_bytes_limit", "text_incomplete", "image_not_kept", "region_geometry_unsupported"})
+BUDGET = frozenset({"model_budget"})      # the calls and the time of one conversion ran out: another one reads the first pictures again
+SAME_AGAIN = frozenset({"picture_beside", "picture_count_limit", "frame_limit", "frame_bytes_limit", "text_incomplete", "image_not_kept",
+                        "region_geometry_unsupported"})
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,25 @@ def wait(entry: Unread, at: Now | None = None) -> float:
     return min(delay, max(0.0, delay - passed))      # a clock that was set back never makes the wait longer
 
 
+def places(db, item_id: str | None = None) -> dict[str, int]:
+    """Where the files that a person started again stand among the waiting conversions, of all files or of one: by how many pictures the
+    note that they replace has read, and at the end when only the budget of one conversion left something, because the same first
+    pictures would be read again. So a spending limit goes to pictures that nobody has read. A file that is not named stands before them."""
+    mark, params = ("", ()) if item_id is None else (" AND item_id = ?", (item_id,))
+    found = {}
+    for row in db.execute("SELECT item_id, previous_note FROM items WHERE convert = 'waiting' AND previous_note IS NOT NULL" + mark, params):
+        try:
+            beside = json.loads(row["previous_note"])["beside"]      # `DoorStore.replaced`
+            unread = {entry["reason"] for entry in json.loads(beside["convert_jobs_not_run"] or "[]") if entry["job"] == "read_pages"}
+            texts = door_steps.page_model_texts(json.loads(beside["provenance"] or "null"), beside["convert_model"])
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue      # as in `load`
+        place = LAST if unread - NOT_LOST - SAME_AGAIN == BUDGET else 1 if texts is None else texts
+        if place:
+            found[row["item_id"]] = place
+    return found
+
+
 def unread_units(entries) -> int:
     return sum(entry["units"] for entry in entries or () if entry["job"] == "read_pages" and entry["reason"] not in NOTHING_UNREAD)
 
@@ -124,9 +146,11 @@ def still_unread(entries: list, reason: str, *, nothing_read: bool) -> list:
     the person."""
     count: dict[tuple[str, str], int] = {}
     of_all = reason in page_gate.OUTAGE or reason == "model_refused" and nothing_read
+    # What the budget of one file left is left for that also with room in the limit, and says where the file stands (`places`).
+    own = NOT_LOST | SAME_AGAIN | (BUDGET if reason in page_gate.LIMIT else frozenset())
     for entry in entries:
         key = entry["job"], entry["reason"]
-        if key[0] == "read_pages" and of_all and key[1] not in NOT_LOST | SAME_AGAIN:
+        if key[0] == "read_pages" and of_all and key[1] not in own:
             key = key[0], reason
         count[key] = count.get(key, 0) + entry["units"]
     return [{"job": job, "reason": why, "units": units} for (job, why), units in count.items()]
@@ -197,8 +221,11 @@ def begin(store, item, unit: str) -> int:
     return number
 
 
-def end(store, item_id: str, number: int, outcome: str, unread: int, **facts: int) -> None:
+def end(store, item_id: str, number: int, outcome: str, unread: int, *, left: list | None = None, **facts: int) -> None:
+    """`left`: the count beside the note that stays, when it changes."""
     with store.db:
+        if left is not None:
+            store.db.execute("UPDATE items SET convert_jobs_not_run = ? WHERE item_id = ?", (json.dumps(left), item_id))
         _end(store, item_id, number, outcome, unread, **facts)
     store._refresh_skipped(item_id)
 
@@ -712,7 +739,10 @@ class LaterReading:
                   note_sha256=result.note["sha256"], ms=duration)
             return
         docling_route.remove_attempt(item["sha256"], number)
-        unread = unread if result.outcome == "done" else before
-        end(store, item_id, number, outcome, unread, **pictures, **returned)
+        unread, left = unread if result.outcome == "done" else before, None
+        spent = next((entry["reason"] for entry in result.jobs_not_run or () if entry["reason"] in page_gate.LIMIT), None)
+        if spent is not None and outcome not in ("superseded", "failed"):      # the count said why the pictures were left before that
+            left = still_unread(json.loads(item["convert_jobs_not_run"] or "[]"), spent, nothing_read=True)
+        end(store, item_id, number, outcome, unread, left=left, **pictures, **returned)
         trace(9, "PAGES_READING_ENDED", reading=number, outcome=outcome, unread=unread, unread_before=before, **pictures,
               counted=not given_back, ms=duration)

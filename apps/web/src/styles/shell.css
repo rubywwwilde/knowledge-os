@@ -581,6 +581,30 @@
     background: var(--danger-soft);
     color: var(--danger);
   }
+  /* How a watched folder is doing, above its files (folderState.tsx). */
+  .kos-folder-state {
+    margin-bottom: 16px;
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
+  }
+  .kos-folder-state:not(.kos-alert) {
+    color: var(--muted);
+  }
+  .kos-folder-said {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .kos-folder-said ul {
+    padding-left: 16px;
+    list-style: disc;
+  }
+  .kos-folder-state > .kos-error {
+    flex-basis: 100%;
+    margin-top: 0;
+    overflow-wrap: anywhere;
+  }
   /* The button that dismisses the tab's alert (Layout.tsx). */
   .kos-alert-close {
     display: inline-grid;
@@ -1356,9 +1380,11 @@
     font-size: var(--text-s);
   }
   /* The folders inside the one shown: a track, as the hollow you pick from, with each folder a
-     line that rises under the pointer or the keyboard's focus, as a menu's option does. */
+     line that rises under the pointer or the keyboard's focus, as a menu's option does. In a low
+     window it gives way before what the server says or asks under it. */
   .kos-folder-list {
     display: flex;
+    flex-shrink: 1000;
     flex-direction: column;
     gap: 2px;
     min-height: 124px;
@@ -1400,8 +1426,57 @@
   .kos-dialog-error {
     margin-top: 12px;
   }
+  /* The questions the server asks before it goes on, each with the button that answers it. Many scroll, so that the
+     buttons under them stay in the sheet. */
+  .kos-dialog-questions {
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .kos-dialog-question {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 12px;
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
+  }
+  .kos-dialog-question > p {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .kos-dialog-question span {
+    display: block;
+    color: var(--muted);
+  }
+  .kos-dialog-question > button {
+    flex: none;
+  }
+  /* What a new library asks for before its first folder, with the values its commands take. */
+  .kos-dialog-setup {
+    display: grid;
+    gap: 8px;
+    margin-top: 12px;
+    font-size: var(--text-s);
+    line-height: var(--leading-s);
+    overflow-y: auto;
+  }
+  .kos-dialog-setup strong {
+    font-weight: 600;
+  }
+  .kos-dialog-copy {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .kos-dialog-copy > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .kos-dialog-foot {
     display: flex;
+    flex: none;
     justify-content: flex-end;
     gap: 8px;
     margin-top: 20px;

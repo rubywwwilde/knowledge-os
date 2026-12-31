@@ -43,6 +43,12 @@ or quote and escape each safe value as one string. Exclude credentials, tokens,
 personal details, machine paths, document text, queries, raw payloads and raw
 exception messages. A stricter module policy takes precedence.
 
+## Events of the page model's spending
+
+- `SPENDING_COUNT_STARTED`: once per UTC day and process under the `owner` profile, at the first use of the limit. Facts: `outcome` (`kept`, `new_day`, `missing`, `damaged`) and `cost_usd`.
+- `SPENDING_COUNT_NOT_WRITTEN`: the count could not be written down, so a request that was to be booked was not sent. Fact: `error_class`.
+- `PICTURE_CALLS_COUNTED`: once per converted file that called the page model. Facts: `count`, `cost_usd`, `uncertain`.
+
 ## Verification
 
 Capture stderr separately, for example by appending `2>trace.log` to a synthetic

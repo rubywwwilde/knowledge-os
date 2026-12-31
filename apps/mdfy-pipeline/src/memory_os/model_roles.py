@@ -14,7 +14,7 @@ from time import monotonic
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from . import model_config, page_gate, vision_trace
+from . import model_config, page_gate, page_spend, vision_trace
 from .language import LANGUAGES
 from .model_transport import CHILD_ENDS, MAX_RESPONSE
 from .visual_evidence import (DESCRIBE_SCHEMA, MAX_CLAIMS, MAX_CREDITS, PAGE_SCHEMA, complete_text, normalize_describe_answer,
@@ -147,6 +147,7 @@ class Role:
         except OSError:
             if observation is not None:
                 observation.gap = None  # Spawn failed before a child could send.
+            page_spend.saw({"dispatched": False})
             raise failed("model_unreachable", "spawn_failed") from None
         if child.returncode != 0:
             # A child that did not exit with status 0 broke its contract; its output is not an answer.
@@ -158,6 +159,7 @@ class Role:
             raise failed("model_unreachable", end)
         try:
             envelope = json.loads(child.stdout)
+            page_spend.saw(envelope)
             if observation is not None:
                 observation.receipt(envelope)
             if "error" in envelope:
@@ -285,16 +287,29 @@ class ModelRoles:
         request would go out with no key."""
         return model_config.waiting_key(self.effective, self.page_role.provider) if self.page_role and self.effective is not None else None
 
+    def _page_price(self):
+        """The provider's entry, which names the field of a call's cost, and the prices listed for the job."""
+        eff = self.effective
+        if self.page_role is None or eff is None or not eff.file_mode:
+            return None, ()
+        return eff.providers.get(self.page_role.provider), getattr(eff.jobs.get("read_pages"), "listed_prices", ())
+
+    def page_limit_reached(self, beside=0.):
+        """Why nothing may be sent to the page model, or None: the person's spending limit has no room for one more call `beside` what is to
+        stay free. A model declared `local` costs nothing and is never held up; one given only by variables is not declared, so it is counted."""
+        return None if self.page_role is None or self._page_is_local() else page_spend.refusal(self._page_price()[1], beside)
+
     def _ask_page(self, *args, **options):
-        """One request to the page model behind the gate, with the key as it is now: one that was missing at the start may have come since.
-        A key that the provider refuses is not sent again (`model_config.refuse_key`)."""
+        """One request to the page model behind the gate, booked against the person's spending limit, with the key as it is now: one that was
+        missing at the start may have come since. A key that the provider refuses is not sent again (`model_config.refuse_key`)."""
         role, eff = self.page_role, self.effective
         if eff is not None and eff.file_mode:
             role = replace(role, key=eff.keys.get(role.provider, ""))
 
         def ask(*args, **options):
             try:
-                return role.ask(*args, **options)
+                with page_spend.call(ModelError, *self._page_price(), free=self._page_is_local()):
+                    return role.ask(*args, **options)
             except ModelError as error:
                 if error.args == ("model_key_refused",) and (eff is None or not model_config.refuse_key(eff, role.provider, role.key)):
                     error.args = ("model_refused",)      # no key was sent, so no other one can be waited for
@@ -309,12 +324,12 @@ class ModelRoles:
             if role is None:
                 return None
             decision = self.policy.decide(role.provider, "pages", role.name, digest)
-            return self.page_key_waits() if decision.allows_ordinal(ordinal) else "egress_not_allowed"
+            return self.page_key_waits() or self.page_limit_reached() if decision.allows_ordinal(ordinal) else "egress_not_allowed"
         if self.allowed_digest is not None and digest != self.allowed_digest:
             return "source_not_authorized"
         if self.allowed_digest is not None and ordinal not in self.allowed_pages:
             return "page_not_authorized" if unit == "page" else "visual_unit_not_authorized"
-        return None
+        return self.page_limit_reached()
 
     def pages_refusal(self, digest, ordinals):
         """Why the page model could not read all of these pages or pictures of the file again now, or None. None of them: their numbers are

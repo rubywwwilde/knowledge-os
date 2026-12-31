@@ -35,8 +35,9 @@ export interface Listed {
 export interface NotRead {
   readonly path: string
   readonly reason: string
-  // A folder that couldn't be read hides everything under it.
-  readonly directory: boolean
+  // A folder that couldn't be read hides everything under it. What is left out, such as a link, is no trouble: the folder watch
+  // never reads it.
+  readonly kind: "file" | "folder" | "left_out"
 }
 
 export interface Listing {
@@ -63,7 +64,7 @@ export const list = Effect.fnUntraced(function*(root: string): Effect.fn.Return<
     const entries = yield* attempt(() => fs.readdir(absolute, { withFileTypes: true })).pipe(
       Effect.catch((error) =>
         here === "" ? Effect.fail(error) : Effect.sync(() => {
-          unlessGone({ path: here, reason: error.reason, directory: true }, error)
+          unlessGone({ path: here, reason: error.reason, kind: "folder" }, error)
           return []
         })
       )
@@ -76,7 +77,7 @@ export const list = Effect.fnUntraced(function*(root: string): Effect.fn.Return<
       } else if (entry.isFile()) {
         yield* attempt(() => fs.lstat(`${root}/${path}`, { bigint: true })).pipe(
           Effect.match({
-            onFailure: (error) => unlessGone({ path, reason: error.reason, directory: false }, error),
+            onFailure: (error) => unlessGone({ path, reason: error.reason, kind: "file" }, error),
             onSuccess: (stats) => {
               files.push({
                 path,
@@ -92,10 +93,10 @@ export const list = Effect.fnUntraced(function*(root: string): Effect.fn.Return<
         notRead.push({
           path,
           reason: entry.isSymbolicLink()
-            ? "It is a symbolic link, and the folder watch doesn't follow links."
+            ? "The app doesn't follow links."
             : "It isn't a regular file.",
           // What a link leads to isn't looked at, so nothing is known to be under it.
-          directory: false
+          kind: "left_out"
         })
       }
     }

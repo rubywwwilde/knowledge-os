@@ -12,6 +12,10 @@
 //    look the same, so both are taken for the folder that was there.
 // 3. Otherwise a new folder, which is recorded in the Lake.
 //
+// A folder copied or moved to another disk fits none of them. While a watched folder isn't at its
+// place, a person who adds one is asked whether it is that folder (FolderWatches.ts), and `rebind`
+// writes the answer down.
+//
 // "The same directory" is the same inode number and the same creation time. The device number
 // is left out: it can change each time a removable disk is plugged in. The inode number alone
 // isn't enough: the roots of two disks often share one. Where the file system gives no creation
@@ -76,15 +80,28 @@ export const recognise = (known: ReadonlyArray<Watched>, seen: Seen): Watched | 
   (seen.directory === null ? undefined : known.find((folder) => folder.directory === seen.directory)) ??
     known.findLast((folder) => folder.path === seen.path)
 
+// The folder at `root` as it is on the disk now.
+export const see = (root: string) =>
+  attempt(async (): Promise<Seen> => {
+    const actual = await fs.realpath(root)
+    const stats = await fs.stat(actual, { bigint: true })
+    return { path: actual, directory: stats.birthtimeNs === 0n ? null : `${stats.ino}@${stats.birthtimeNs}` }
+  })
+
 export class WatchedFolders extends Context.Service<WatchedFolders, {
   // The ID of the Lake's object for the folder at `root`. A folder the server hasn't watched
   // before is recorded in the Lake first.
   readonly folderAt: (root: string) => Effect.Effect<string, Unreadable, Lake | LakeStore | Caller>
   // The folders the server has watched, each with its real path now.
   readonly list: Effect.Effect<ReadonlyArray<Watched>, Unreadable>
+  // The same as they are written down. It asks no disk of a folder, and waits for nobody who does.
+  readonly stored: Effect.Effect<ReadonlyArray<Watched>, Unreadable>
   // Writes down whether a person asked to watch the folder. Fails for a folder the list
   // doesn't name.
   readonly setAsked: (folderId: string, asked: boolean) => Effect.Effect<void, Unreadable>
+  // Writes down that the folder is the one seen now, at another place, because a person said so, and
+  // that it is to be watched there. Fails for a folder the list doesn't name.
+  readonly rebind: (folderId: string, seen: Seen) => Effect.Effect<void, Unreadable>
 }>()("knowledge-os/server/WatchedFolders") {
   // The list is kept in `file`.
   static readonly layer = (file: string) =>
@@ -95,8 +112,11 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
         // One reader or writer of the list at a time.
         const one = yield* Semaphore.make(1)
 
-        const unusable = (how: string, code: string | null = null) =>
-          new Unreadable({ code, reason: `The server's list of the folders it has watched, ${file}, ${how}.` })
+        // Whoever asked is told where the list lies and which folder it lacks; the log has the list's name and the folder's ID.
+        const unusable = (how: string, code: string | null = null, logged = how) => {
+          const said = (where: string, what: string) => `The server's list of the folders it has watched, ${where}, ${what}.`
+          return new Unreadable({ code, reason: said(file, how), logged: said(path.basename(file), logged), store: "list" })
+        }
 
         // The list; empty when there is none yet.
         const load = attempt(() => fs.readFile(file, "utf8")).pipe(
@@ -137,13 +157,6 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
           return yield* attempt(() => fs.realpath(written)).pipe(Effect.orElseSucceed(() => path.resolve(written)))
         })
 
-        const see = (root: string) =>
-          attempt(async (): Promise<Seen> => {
-            const actual = await fs.realpath(root)
-            const stats = await fs.stat(actual, { bigint: true })
-            return { path: actual, directory: stats.birthtimeNs === 0n ? null : `${stats.ino}@${stats.birthtimeNs}` }
-          })
-
         // The entries with the paths as the file system spells them now.
         const spelled = (entries: ReadonlyArray<Watched>) =>
           Effect.forEach(entries, (entry) => Effect.map(real(entry.path), (path): Watched => ({ ...entry, path })), {
@@ -173,9 +186,10 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
             !kept.some((entry) => entry.folderId === folder.id) && store.run(Queries.filesIn, folder.id).length > 0
           )
           if (unnamed.length > 0) {
+            const lacks = (folders: ReadonlyArray<string>) => `doesn't name ${folders.join(", ")}, ` +
+              "which the Lake has files in. Put the list back, or add what it lacks (docs/deployment.md, \"The watched folder\")"
             return yield* unusable(
-              `doesn't name ${unnamed.map((folder) => `${JSON.stringify(folder.name)} (${folder.id})`).join(", ")}, ` +
-                "which the Lake has files in. Put the list back, or add what it lacks (docs/deployment.md, \"The watched folder\")"
+              lacks(unnamed.map((folder) => `${JSON.stringify(folder.name)} (${folder.id})`)), null, lacks(unnamed.map((folder) => folder.id))
             )
           }
 
@@ -233,7 +247,14 @@ export class WatchedFolders extends Context.Service<WatchedFolders, {
           yield* save(listed.map((entry) => entry.folderId === folderId ? { ...entry, asked } : entry))
         }, one.withPermit)
 
-        return WatchedFolders.of({ folderAt, list, setAsked })
+        const rebind = Effect.fn("WatchedFolders.rebind")(function*(folderId: string, seen: Seen) {
+          const listed = yield* load
+          const entry = listed.find((each) => each.folderId === folderId)
+          if (entry === undefined) return yield* unusable(`doesn't name the folder ${folderId}`)
+          yield* save([...listed.filter((each) => each !== entry), { ...entry, ...seen, asked: true }])
+        }, one.withPermit)
+
+        return WatchedFolders.of({ folderAt, list, stored: load, setAsked, rebind })
       })
     )
 

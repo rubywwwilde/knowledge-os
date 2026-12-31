@@ -8,6 +8,7 @@ import re
 import pytest
 
 from memory_os import harness_enrich, harness_passes as hp, harness_validation as hv, harness_worker
+from memory_os.converters import granite_route
 from memory_os.harness_note_reader import read_note
 from harness_support import make_plan
 from test_harness_spec095 import KEYS, LINE, Run, claim, text
@@ -166,6 +167,20 @@ def test_a_map_that_stops_early_gets_the_headings_map_and_a_remark(monkeypatch):
     previous = json.loads(run.calls[1]["extra"]["REMARKS.json"])
     assert [r for r in previous if r["reason"] == "sections_incomplete"][0]["published"] == "Chapter 3"
     assert [r for r in previous if r["reason"] == "sections_incomplete"][0]["kept"] is False
+
+
+def test_in_a_pdf_any_heading_after_the_last_section_says_that_the_map_stops_early():
+    """The levels of a PDF are only its printed sizes: the map lists both projects, and nothing says who `People` belongs to."""
+    body = "# Project Lazurite\n\nPlans.\n\n## Stores\n\nMaria counts.\n\n# Project Sapphire\n\nPlans.\n\n## People\n\nOlga signs.\n"
+    label = granite_route.LABEL.format(subject="page 1")
+    missed = {}
+    for name, kind, source in (("pdf", "pdf", body), ("word", "docx", body), ("read by the local model", "pdf", f"{label}\n\n{body}")):
+        raw = source.encode()
+        header = {"kind": kind, "sha256": "ab" * 32, "media_type": "application/pdf", "size_bytes": len(raw), "converter": "docling-comparison"}
+        plan = hv.prepare(raw, raw, [(0, len(raw))], header, None, size_bound=False, line_starts=False)
+        rows = [{"level": 1, "title": title, "start": f"# {title}"} for title in ("Project Lazurite", "Project Sapphire")]
+        missed[name] = hp.incomplete_map(plan, hp.place_sections(plan, {"sections": rows}, None))
+    assert missed["pdf"][1:3] == ("People", 1) and missed["word"] is None and missed["read by the local model"] is None
 
 
 def test_the_prompts_follow_the_size_and_the_type_list():

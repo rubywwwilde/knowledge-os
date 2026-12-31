@@ -16,6 +16,13 @@ describe("what to change", () => {
     for (const code of codes) assert.isString(toChange[code], `no words for ${code}`)
   })
 
+  it("sends the person whose spending limit is used up to the server's setting of it, not to Models", () => {
+    for (const code of ["model_budget", "harness_budget"]) {
+      assert.include(toChange[code], "MEMORY_OS_DSH_PILOT_CAP_USD", code)
+      assert.notInclude(toChange[code], "in Models", code)
+    }
+  })
+
   it("says why a local reread was refused, by the check of the group, and offers no press that would only start other files", () => {
     const page = readFileSync(new URL("./workspaceHealth.tsx", import.meta.url), "utf8")
     assert.include(page, 'group.state === "skipped" || noPressHelps.has(group.check ?? "") ? toChange[group.check ?? ""]')
@@ -47,7 +54,8 @@ describe("what to change", () => {
   // SPEC-339, AC-3
   it("says the price of a press for the group of unread pictures and for no other", () => {
     assert.deepEqual(Object.keys(beforePress), ["pages_unread"])
-    for (const part of ["at most 500 files", "up to 16 pictures of each", "describes the file again", "A cloud model bills for both; no figure is known before", "A file with more pictures, or with one the model could not read, stays here"]) {
+    for (const part of ["at most 500 files", "up to 16 pictures of each", "describes the file again", "A cloud model bills for both; no figure is known before", "A PDF, web page or e-book with more pictures, or any file with one the model could not read, stays here",
+      "What a cloud model reads or describes counts toward the spending limit, when one is set", "counts as USD 0.02", "A model on this computer costs nothing"]) {
       assert.include(beforePress["pages_unread"], part)
     }
     const page = readFileSync(new URL("./workspaceHealth.tsx", import.meta.url), "utf8")
@@ -90,9 +98,9 @@ describe("what to change", () => {
     assert.strictEqual(pressAnswer(true, { outcome: "queued", units: 2 }, say), "queued \u00b7 2 unit(s)")
     // The files that the press found and that could not be started are said too: "nothing to retry" alone would be untrue.
     assert.strictEqual(pressAnswer(true, { outcome: "nothing_to_retry", units: 0, refused: 3 }, say),
-      "Nothing was started. 3 file(s) were not started: a model or its key is not there or cannot be used now (Models says which), or one press takes no more.")
+      "Nothing was started. 3 file(s) were not started: a model or its key is not there or cannot be used now (Models says which), the spending limit is reached, or one press takes no more.")
     assert.strictEqual(pressAnswer(true, { outcome: "queued", units: 2, refused: 1 }, say),
-      "queued \u00b7 2 unit(s) \u00b7 1 file(s) were not started: a model or its key is not there or cannot be used now (Models says which), or one press takes no more.")
+      "queued \u00b7 2 unit(s) \u00b7 1 file(s) were not started: a model or its key is not there or cannot be used now (Models says which), the spending limit is reached, or one press takes no more.")
   })
 
   it("sends the person whose key was refused to Models and promises no time: a key outside a file needs a restart", () => {

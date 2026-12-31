@@ -46,8 +46,8 @@ export const toChange: Readonly<Record<string, string>> = {
   // limits and credit
   pilot_cap_unset: "Set the spend cap for this instance in Models, then press Retry now.",
   description_cap: "The description cap for this run is reached: raise it in Models, or run again later.",
-  model_budget: "The model's budget for this run is used up: raise it in Models, or run again later.",
-  harness_budget: "The Harness spend cap for this run was reached: raise it in Models, or run again later.",
+  model_budget: "The model's budget for this run is used up. If it is the spending limit, raise the limit set for this workspace (MEMORY_OS_DSH_PILOT_CAP_USD in its settings) and restart the server; otherwise run again later.",
+  harness_budget: "The spending limit was reached: raise the limit set for this workspace (MEMORY_OS_DSH_PILOT_CAP_USD in its settings) and restart the server, or press Retry now when it has room again (under the owner profile, from the next day, UTC).",
   deadline: "The run reached its time limit: run it again, or raise the limit in Models.",
   quota_exhausted: "The model's account has no credit: add credit with the provider, then press Retry now.",
   allowance_exhausted: "The subscription's allowance for this period is used up: wait for it to reset, then press Retry now.",
@@ -82,7 +82,8 @@ export const noPressHelps: ReadonlySet<string> = new Set(["page_model_text_would
 /** What a press does and costs, said beside the button of the group with this reason (SPEC-339). The MCP tool `retry_group` asks the same. */
 export const beforePress: Readonly<Record<string, string>> = {
   pages_unread: "Retry now takes at most 500 files a press, reads up to 16 pictures of each and describes the file again. A cloud model bills for both; " +
-    "no figure is known before. A file with more pictures, or with one the model could not read, stays here, and every press reads and bills its first 16 again."
+    "no figure is known before. A PDF, web page or e-book with more pictures, or any file with one the model could not read, stays here, and every press reads and bills its first 16 again. " +
+    "What a cloud model reads or describes counts toward the spending limit, when one is set; a picture of a cloud model whose cost nobody names counts as USD 0.02. A model on this computer costs nothing."
 }
 
 /** What could not be read, one sentence for each part (SPEC-324, C3). One table: a part with no sentence is a defect, and the shape check
@@ -137,7 +138,7 @@ export const pressAnswer = (
   if (answer.outcome === "stopped") return "Stopped. What was renewed stays renewed, and the other files stay offered."
   const left = answer.refused ?? 0
   const sentences = [
-    ...(left === 0 ? [] : [`${left} file(s) were not started: a model or its key is not there or cannot be used now (Models says which), or one press takes no more.`]),
+    ...(left === 0 ? [] : [`${left} file(s) were not started: a model or its key is not there or cannot be used now (Models says which), the spending limit is reached, or one press takes no more.`]),
     ...unreadLines(answer.unread ?? [])
   ].join(" ")
   const nothing = answer.outcome === "not_read" || answer.outcome === "nothing_to_retry" && left > 0

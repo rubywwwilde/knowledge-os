@@ -9,7 +9,7 @@ installed commit to this checkout's files by this checkout's updater. Real serve
 Prerequisites as in e2e_common.py. The work folder (E2E_WORK) holds every log of the run."""
 import json, os, plistlib, shutil, signal, socket, sqlite3, subprocess, sys, time, unicodedata, urllib.request
 from pathlib import Path
-from e2e_common import HERE, NODE, PATH, PORT, WT
+from e2e_common import HERE, NODE, PATH, PORT, WT, own_object
 
 installed, case = sys.argv[1], sys.argv[2]
 assert case in ("ok", "check_fails", "disk_away")
@@ -190,6 +190,7 @@ try:
     # The installed build starts once, makes its stores and a second workspace; `setup` (this checkout's) then marks them.
     launch()
     ready()
+    own_object(URL)
     post("/folders", {"path": str(src / "input")})
     (src / "input" / "first.txt").write_text("The invented lighthouse opens on Monday.\n")
     wait(lambda: len(notes()) == 1 and get("/operations/status")["services"]["pipeline"]["phase"] == "ready", 90, "first.txt has come in")

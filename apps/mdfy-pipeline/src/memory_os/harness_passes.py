@@ -17,6 +17,7 @@ from functools import cache
 from time import monotonic
 
 from . import harness_enrich, harness_sections, harness_validation, harness_worker, recording_lines
+from .converters import granite_route
 from .tool_inventory import BLOCKS, fingerprint
 from .harness_broker import PASS_LIMIT_MAX, PASSES_MAX_MESSAGES, PASSES_MAX_REQUESTS, PASSES_REQUEST_MAX_BYTES
 from .harness_note_reader import MODEL_BANNED
@@ -1113,10 +1114,15 @@ def place_sections(plan, fields, item_starts, quotes=None, format2=False):
     return out
 
 
+LOCAL_READING = granite_route.LABEL.split("{")[0].encode()       # how the label above a page read by the local model begins
+
+
 def incomplete_map(plan, placed):
     """SPEC-097 S31: (L, the first missed heading's text, how many headings the map misses, {start: literal level}) when the model's
     map stops before the end of the work, else None. Literal headings are the view's `h1` to `h6` lines; L is the smallest literal level
-    among the kept sections other than the first; a body that was not parsed has none, so S31 does not apply to it."""
+    among the kept sections other than the first; a body that was not parsed has none, so S31 does not apply to it. In a PDF L is 6:
+    its levels are only the printed sizes, so any heading after the last section says that the map stops early. Pages that the
+    local model read (SPEC-115) have the levels it saw, and a file with such pages has L as other files have."""
     if plan.parse_skip != "-" or placed is None or len(placed.rows) < 2:
         return None
     try:
@@ -1129,6 +1135,8 @@ def incomplete_map(plan, placed):
     if not levels:
         return None
     low, last = min(levels), max(kept)
+    if plan.conversion_header["kind"] == "pdf" and LOCAL_READING not in plan.source:
+        low = 6
     after = sorted(start for start, level in heading.items() if level <= low and start > last and start not in kept)
     if not after:
         return None
@@ -1257,7 +1265,7 @@ def run(plan, raw, view, keys, trace, deadline, cancelled, source_current, keepe
             stop = "no_time"
             break
         try:
-            ceiling = harness_worker.ceiling_left()
+            ceiling = harness_worker.ceiling_left(free=bool(keys.recipient.get("free")))
         except RuntimeError as error:
             raise harness_enrich.HarnessFailure("model_not_configured", _code(str(error))) from error
         if ceiling < MIN_CEILING:

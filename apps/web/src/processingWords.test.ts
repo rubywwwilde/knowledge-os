@@ -161,12 +161,16 @@ describe("what was not read, and a refused key", () => {
   it("reads Partly read, in the warning tone, for each limit that left frames of a file out (SPEC-118 AC-9)", () => {
     const sentences: ReadonlyArray<readonly [string, string]> = [
       ["frame_limit", "the file has more than 16 pages"],
+      ["picture_count_limit", "at most 16 pictures of a file are read"],
       ["frame_bytes_limit", "the file's pages are too large to read together"],
       ["frame_time_limit", "the time for reading the file ran out"],
       // A page model's key that was not there, or not safe, when the file was read is a loss too, not the owner's choice.
       ["key_missing", "the page model's key was not there or could not be used"],
       ["key_file_unsafe", "the file with the page model's key was not an ordinary file of your own that only you can read, so it was not used"],
-      ["model_key_refused", "the provider did not accept the page model's key"]
+      ["model_key_refused", "the provider did not accept the page model's key"],
+      // The spending limit is said apart from the budget of one file, and names what to do.
+      ["harness_budget", "the spending limit was reached: press Retry now on 'pages unread' in Operations when it has room again (under the owner profile, from the next day, UTC)"],
+      ["harness_budget_config", "the server's setting for the spending limit is not a number above zero: correct it and start the server again"]
     ]
     for (const [reason, words] of sentences) {
       const got = row("ready", undefined, [{ job: "read_pages", reason, units: 4 }])

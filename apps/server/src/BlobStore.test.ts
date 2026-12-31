@@ -387,7 +387,7 @@ describe("The blob store, taking a file in", () => {
         assert.deepStrictEqual((yield* held).incoming, [])
         // The first file, the reason, and what a full copy costs. Nothing for the second file.
         assert.strictEqual(lines.length, 1)
-        assert.match(lines[0] ?? "", /one\.txt" was copied in full, not cloned: the file is on another volume than the blob store\. A full/)
+        assert.match(lines[0] ?? "", /^Blob store: a file was copied in full, not cloned: the file is on another volume than the blob store\. A full/)
         assert.match(lines[0] ?? "", /takes the file's size in room/)
       })
   )
@@ -472,6 +472,26 @@ describe("The blob store, taking a file in", () => {
       if (clones) assert.deepStrictEqual(lines, [])
     }))
 
+  // An access list can let the server read a file whose permission bits forbid it. The copy has the bits and not the list.
+  for (const [how, store] of [["cloned", withCloningStore], ["copied in full", withStoreOn(it.live.skipIf(!onMac || asRoot), refusing("no clones"))]] as const) {
+    store(`takes in a file that only an access list lets it read: ${how}`, (folder) =>
+      Effect.gen(function*() {
+        if (!onMac || asRoot) return
+        const fs = yield* FileSystem.FileSystem
+        const blobs = yield* BlobStore
+        const file = `${folder}/shared.txt`
+        yield* fs.writeFileString(file, "shared by a list")
+        yield* fs.chmod(file, 0o000)
+        yield* Effect.promise(() => promisify(execFile)("/bin/chmod", ["+a", "everyone allow read", file]))
+        const stored = yield* blobs.put(file, yield* look(file))
+        assert.deepStrictEqual(stored, { contentId: sha256("shared by a list"), size: 16 })
+        const blob = blobs.pathOf(stored.contentId) ?? ""
+        assert.strictEqual(yield* fs.readFileString(blob), "shared by a list")
+        assert.strictEqual((yield* fs.stat(blob)).mode & 0o777, 0o600)
+        assert.deepStrictEqual((yield* held).incoming, [])
+      }))
+  }
+
   withStore("keeps nothing of a file that a folder was put in the place of", (folder) =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
@@ -511,7 +531,7 @@ describe("The blob store, taking a file in", () => {
       assert.deepStrictEqual((yield* held).incoming, [])
       // Said for the journal, and not again for the will.
       assert.strictEqual(lines.length, 1)
-      assert.match(lines[0] ?? "", /journal\.log" was copied in full, not cloned: the file is locked, and its clone would be locked too\. A full/)
+      assert.match(lines[0] ?? "", /^Blob store: a file was copied in full, not cloned: the file is locked, and its clone would be locked too\. A full/)
       yield* fs.remove(blobs.pathOf(journal.contentId) ?? "")
       // A locked blob couldn't be removed.
       yield* fs.remove(blobs.pathOf(stored.contentId) ?? "")
@@ -533,7 +553,7 @@ describe("The blob store, taking a file in", () => {
         const { lines, result: opened } = yield* logged(Effect.result(Layer.build(BlobStore.layer(store))))
         assert.isTrue(Result.isFailure(opened), "The store was opened.")
         assert.strictEqual(Result.isFailure(opened) && opened.failure.code, "EACCES")
-        assert.deepStrictEqual(lines, [`The blob store at ${store} can't be opened.`])
+        assert.deepStrictEqual(lines, ["The blob store (BLOB_DIR) can't be opened."])
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
   }
 
@@ -708,5 +728,19 @@ describe("A large file that is read part by part", () => {
       rests = 1
       yield* store.put(file, Look.of(lstatSync(file, { bigint: true })), op)
       assert.strictEqual(rests, 7)
+    }))
+
+  withStore("counts as changed too when it was emptied or cut short between two parts", (folder) =>
+    Effect.gen(function*() {
+      const store = yield* BlobStore
+      const file = `${folder}/film.mov`
+      for (const left of [0, 1024]) {
+        writeFileSync(file, "film")
+        truncateSync(file, large)
+        const op = new Intake()
+        op.between = async () => truncateSync(file, left)
+        const refused = yield* Effect.flip(store.put(file, Look.of(lstatSync(file, { bigint: true })), op))
+        assert.strictEqual(refused._tag, "Changed")
+      }
     }))
 })

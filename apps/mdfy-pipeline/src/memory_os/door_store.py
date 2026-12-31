@@ -172,6 +172,8 @@ class DoorStore:
             self._status_indexes()
             self.skipped = self._skipped()
             self.unread = later_reading.load(self.db, None, reads_whole)   # SPEC-327 B2: the files with unread pictures, kept in the same way
+            self.places = later_reading.places(self.db)                    # and where those that were started again stand in `due`
+            self.db.create_function("place", 1, lambda item_id: self.places.get(item_id, 0))
             self.older = older_methods.load(self.db, None, self.base_available)     # and those whose note an older method made
             if migrating:
                 self.migrated = True
@@ -337,6 +339,8 @@ class DoorStore:
         self.skipped.update(self._skipped(item_id))
         self.unread.pop(item_id, None)
         self.unread.update(later_reading.load(self.db, item_id, self.reads_whole))
+        self.places.pop(item_id, None)
+        self.places.update(later_reading.places(self.db, item_id))
         self.older.pop(item_id, None)
         self.older.update(older_methods.load(self.db, item_id, self.base_available))
 
@@ -383,10 +387,10 @@ class DoorStore:
 
     def due_rows(self) -> list[tuple[int, str, str, str]]:
         """What the worker will take, in the order `due()` takes it: the conversions first, the descriptions after (SPEC-327 B3), each with
-        the fewest starts in the epoch's step first, then the oldest receipt: (receipt, item_id, sha256, convert)."""
+        the fewest starts in the epoch's step first, then its place, then the oldest receipt: (receipt, item_id, sha256, convert)."""
         rows = self.db.execute(
             f"SELECT i.receipt, i.item_id, i.sha256, i.convert, ({self._STARTS}) AS starts FROM items i "
-            "WHERE i.convert = 'waiting' OR i.describe = 'waiting' ORDER BY i.convert != 'waiting', starts, i.receipt").fetchall()
+            "WHERE i.convert = 'waiting' OR i.describe = 'waiting' ORDER BY i.convert != 'waiting', starts, place(i.item_id), i.receipt").fetchall()
         return [tuple(row)[:4] for row in rows]
 
     def failed_ids(self) -> set[str]:
@@ -478,15 +482,17 @@ class DoorStore:
             where += " AND i.item_id NOT IN (SELECT value FROM json_each(?))"
             params.append(json.dumps(sorted(skip)))
         # SPEC-327 B3: by kind of work first. A waiting conversion is taken before any description, so a new file waits at most for the
-        # one description now running; inside a kind, the fewest starts and then the oldest, as before.
+        # one description now running; inside a kind, the fewest starts and then the oldest, as before. Between the two, a file that was
+        # started again stands behind those whose pictures nobody has read (`later_reading.places`).
+        first = "place(i.item_id), i.receipt" if self.places else "i.receipt"
         for kind in (" AND i.convert = 'waiting'", " AND i.convert != 'waiting'"):
             fresh = self.db.execute(
-                f"SELECT i.* FROM items i WHERE {where}{kind} AND NOT EXISTS ({self._STARTS.replace('COUNT(*)', '1')}) "
-                "ORDER BY i.receipt LIMIT 1", params).fetchone()
+                f"SELECT * FROM items WHERE item_id = (SELECT i.item_id FROM items i WHERE {where}{kind} "
+                f"AND NOT EXISTS ({self._STARTS.replace('COUNT(*)', '1')}) ORDER BY {first} LIMIT 1)", params).fetchone()
             if fresh is not None and kind.endswith("= 'waiting'"):
                 return fresh
             found = self.db.execute(
-                f"SELECT i.*, ({self._STARTS}) AS starts FROM items i WHERE {where}{kind} ORDER BY starts, i.receipt LIMIT 1",
+                f"SELECT i.*, ({self._STARTS}) AS starts FROM items i WHERE {where}{kind} ORDER BY starts, {first} LIMIT 1",
                 params).fetchone()
             if found is not None:
                 return fresh if fresh is not None else found

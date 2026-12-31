@@ -113,8 +113,9 @@ export const OperationsToolHandlers = OperationsTools.toLayer(Effect.gen(functio
       const files = unread ? (yield* operations.status(operationId)).groups.find((group) => group.stage === "convert" && group.reason === input.reason)?.count : null
       const answer = yield* ask(request, older !== undefined ? renewalQuestion(older) : unread
         ? `An agent asks to read the pictures that were left unread in ${files ?? "an unknown number of"} file(s) of this workspace. One retry takes at most 500 files, reads up to 16 pictures of each ` +
-          "and describes the file again. A cloud model bills for both; no figure is known before. A file with more pictures, or with one the model could not read, stays here, " +
-          "and every retry reads and bills its first 16 again. Retry it?"
+          "and describes the file again. A cloud model bills for both; no figure is known before. A PDF, web page or e-book with more pictures, or any file with one the model could not read, stays here, " +
+          "and every retry reads and bills its first 16 again. What a cloud model reads or describes counts toward the spending limit, when one is set; " +
+          "a picture of a cloud model whose cost nobody names counts as USD 0.02. A model on this computer costs nothing. Retry it?"
         : `An agent asks to retry the ${input.stage} work of this workspace that failed with ${input.reason}. Retry it?`)
       if (answer !== "accepted") {
         yield* Effect.sync(() => pipelineTrace("McpOperations", "OPERATIONS_ACTION", {

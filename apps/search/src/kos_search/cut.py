@@ -13,6 +13,7 @@ import json
 import re
 import string
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -793,6 +794,49 @@ def _in_heading(found: list[semantic.Heading], starts: list[int], byte: int) -> 
     return at >= 0 and byte < found[at].end
 
 
+def clear_levels(source: bytes, found: list[semantic.Heading], listed: list) -> list[bool]:
+    """For each literal heading, whether it is clear that it stands above the headings under it. A project written a level too deep
+    or too high looks like a section of the project before it, so the levels are believed only where they repeat: the lowest
+    headings under a heading all stand in one place, and in the same place under another heading beside it, if one is beside it
+    (a heading with nothing under it, such as a line above a title, is none). And the section map, `listed` (the level it gives
+    each heading, or None), must not have singled out a heading under this one: it does the same with all those right under it, and
+    a map that puts one of them beside this heading leaves none out, as a map of all headings at one level does."""
+    lowest, right_under, under = ([set() for _ in found] for _ in range(3))
+    beside, repeated = Counter(), Counter()     # by the heading above: how many headings stand there, and the places of the lowest under them
+    for k, heading in enumerate(found):
+        *above, _ = heading.chain
+        after = found[k + 1] if k + 1 < len(found) else None
+        leaf = after is None or k not in after.chain
+        beside[tuple(above)] += not leaf or bool(source[heading.end:after.start if after else len(source)].strip())
+        if above:
+            right_under[above[-1]].add(listed[k])
+        for upper in above:
+            under[upper].add(listed[k])
+            if leaf:
+                lowest[upper].add((len(above), heading.level))
+    for k, heading in enumerate(found):
+        repeated.update((heading.chain[:-1], place) for place in lowest[k])
+
+    def is_clear(k: int) -> bool:
+        if len(lowest[k]) != 1 or len(right_under[k]) != 1:
+            return False
+        if listed[k] is not None and None in under[k] and any(level is not None and level <= listed[k] for level in under[k]):
+            return False
+        above = found[k].chain[:-1]
+        return beside[above] == 1 or repeated[above, *lowest[k]] > 1
+
+    return [is_clear(k) for k in range(len(found))]
+
+
+NUMBERING = re.compile(r"\W*(?:(?:\d+\.)*\d+[.)]\s*|\d+(?:\.\d+)+\s+)")
+
+
+def _titled(line: str, title: str) -> bool:
+    """The line is the section's title, for which the describing step asks without markup and numbering."""
+    words = re.findall(r"\w+", title.casefold())
+    return bool(words) and words in (re.findall(r"\w+", line.casefold()), re.findall(r"\w+", NUMBERING.sub("", line.casefold(), count=1)))
+
+
 def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None, envelope) -> Cut:
     reader = readers.load("harness")
     verified = reader.read_note(raw)
@@ -834,16 +878,28 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
     found = semantic.headings(source)
     heading_starts = [heading.start for heading in found]
     count = len(fragments)
+
+    def extent(index: int) -> tuple[int, int]:
+        return fragments[index]["source_start_byte"], fragments[index]["source_end_byte"]
+
     rows = section_rows(header, [fragment["id"] for fragment in fragments])
     stacks = section_stacks(rows, count) if rows else None
-    row_places = []   # (where a row starts, its fragment), sorted
     body_start = semantic.front_matter_end(source)
-    for row in rows or ():
-        begin, end = fragments[row.index]["source_start_byte"], fragments[row.index]["source_end_byte"]
-        begin = max(begin, body_start) if begin < body_start <= end else begin   # a row starts at its first content byte,
-        begin += len(source[begin:end]) - len(source[begin:end].lstrip())          # after front matter and blank lines
-        row_places.append((min(begin, end - 1), row.index))
-    row_places.sort()
+
+    def plain(title: str) -> str:
+        """A literal heading's title as the text of a unit has it: a converted note's escapes decoded (SPEC-106)."""
+        return decode_backslash(title) if tabular else title
+
+    def heading_before(byte: int) -> int:
+        return bisect_right(heading_starts, byte) - 1
+
+    def first_byte(begin: int, end: int) -> int:
+        """The first content byte of a range, after front matter and blank lines."""
+        begin = max(begin, body_start) if begin < body_start <= end else begin
+        return min(begin + len(source[begin:end]) - len(source[begin:end].lstrip()), end - 1)
+
+    place_of = {row.index: first_byte(*extent(row.index)) for row in rows or ()}   # where each row's section begins
+    row_places = sorted((place, index) for index, place in place_of.items())
     governing, by_section = [], []
     for number, fragment in enumerate(fragments):
         start, stop = fragment["source_start_byte"], fragment["source_end_byte"]
@@ -858,18 +914,66 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
         by_section.append(bool(rows) and (at < 0 or any(
             place >= heading_starts[at] and index <= number for place, index in row_places[low:])))
 
-    def enclosing_gist(index: int) -> tuple:
-        """S2-3: the gist and keywords of the innermost enclosing section that has a gist (format 2), else (None, ())."""
-        for row in reversed(stacks[index] if stacks else ()):
-            if row.gist:
-                return row.gist, row.keywords
-        return None, ()
+    # The pipeline puts the first section of a map at byte 0 wherever it was found (SPEC-095), often on the document's title or on
+    # the picture of a page. It begins at the line that is its title; without such a line it stays where the pipeline put it.
+    if rows and rows[0].shown:
+        at, stop = place_of[rows[0].index], place_of[rows[1].index] if len(rows) > 1 else len(source)
+        for line in source[at:stop].splitlines(keepends=True):
+            if _titled(plain(line.decode("utf-8", errors="replace")), rows[0].shown):
+                place_of[rows[0].index] = at
+                break
+            at += len(line)
+    row_at: dict[int, SectionRow] = {}   # a literal heading -> the row that stands at it
+    for row in rows or ():
+        if _in_heading(found, heading_starts, place_of[row.index]):
+            row_at[k := heading_before(place_of[row.index])] = row
+            place_of[row.index] = heading_starts[k]
+    by_model = header.get("section_map") != "headings"      # a map made by code from the headings adds nothing to what they say
+    nests = len({row.level for row in rows or ()}) == 2 and sum(row.level == 1 for row in rows) > 1
+    under: dict[int, set] = {}      # a literal heading -> the levels the map gives to the headings right under it
+    for k, row in row_at.items():
+        if len(found[k].chain) > 1:
+            under.setdefault(found[k].chain[-2], set()).add(row.level)
 
-    def heading_part(index: int) -> list[str]:
-        if by_section[index]:
-            return [row.shown for row in stacks[index] if row.shown]
-        at = governing[index]
-        return [found[k].title for k in found[at].chain] if at >= 0 else []
+    clear = clear_levels(source, found, [row_at[k].level if k in row_at else None for k in range(len(found))])
+
+    def above(k: int, said: tuple = ()) -> list[int]:
+        """The literal headings that a passage right under heading `k` names: that one, the headings above it as far as the levels are
+        clear, and those that stand above the first passage of its fragment as well, `said`."""
+        return [h for h in found[k].chain if h == k or clear[h] or h in said] if k >= 0 else []
+
+    def at_line(row: SectionRow) -> bool:
+        """The row's section begins with a plain line, not with a literal heading."""
+        return row_at.get(heading_before(place_of[row.index])) is not row
+
+    def closed(k: int, byte: int) -> bool:
+        """The map ends the section of literal heading `k` before `byte`, though by the source's levels it goes on. A section of the
+        map ends at the next one that is not inside it, if the map puts sections into sections or that next one begins with a
+        plain line, which has no level in the source. A heading that the map does not list ends at any section that begins with a
+        plain line, and at one of a higher level than a section the map has right under the heading."""
+        before = next((row for row in reversed(rows) if place_of[row.index] <= heading_starts[k]), None)
+        after = [row for row in rows if heading_starts[k] < place_of[row.index] <= byte]
+        if before is not None and row_at.get(k) is before:
+            after = [row for row in after if row.level <= before.level]
+            return bool(after) and (nests or any(at_line(row) for row in after))
+        return any(at_line(row) or before is not None and row.level < max(under.get(k, (1,))) for row in after)
+
+    def section_path(index: int, begin: int, end: int) -> tuple[dict[int, str], list[SectionRow]]:
+        """S0-1, for a range of a fragment: (each heading above it by the place where it starts, the rows whose sections hold it).
+        Where the header knows the governing heading these are the enclosing rows of the map, without one that begins after the
+        range, and beside them the literal headings above the range (`above`), without one whose section the map has ended. A
+        literal heading at which such a row stands has the row's title. The source's levels end no section of the map: a section
+        written or printed at the level of its project looks like the next project, so where the map leaves a project out, the one
+        before it stays, and the project's own heading stands after it. Elsewhere these are the literal headings alone."""
+        byte = first_byte(begin, end)
+        chain = above(heading_before(byte), () if by_section[index] or governing[index] < 0 else found[governing[index]].chain)
+        held = [row for row in stacks[index] if place_of[row.index] < end]
+        path = {heading_starts[k]: plain(found[k].title) for k in chain
+                if not (by_section[index] and by_model and closed(k, byte))}
+        for row in held:
+            if by_section[index] and row.shown:
+                path[place_of[row.index]] = row.shown
+        return dict(sorted(path.items())), held
 
     def pieces_for(index: int) -> list:
         """(offset, width, text, lead_in) of the units of a fragment, by the raw bytes: the offsets and widths are those of
@@ -926,7 +1030,7 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
             if by_section[next_kept]:
                 anchored = [row for row in rows if row.index == index]
                 kept[index] = not (len(inside) == 1 and len(anchored) == 1 and anchored[0].shown
-                                   and anchored[0] in stacks[next_kept])
+                                   and heading_starts[inside[0]] in section_path(next_kept, *extent(next_kept))[0])
             else:
                 chain = found[governing[next_kept]].chain if governing[next_kept] >= 0 else ()
                 kept[index] = not all(k in chain for k in inside)
@@ -967,18 +1071,9 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
         parent = {"noteRange": semantic.projected_range(note_start, note_stop),
                   "sourceRange": semantic.projected_range(start, stop),
                   "sourceSha256": source_digest, "metadata": metadata}
-        heading_path = heading_part(index) if by_section[index] else metadata["headingPath"]
-        if v2:       # S2-3: no borrowed topic keyword; the section's gist and keywords, and the topics of a unit's own ranges, come below
-            gist, section_keywords = enclosing_gist(index)
-            context = joined(meta.topic, *heading_path, metadata.get("title"), gist, *section_keywords[:BORROWED_KEYWORDS])
-        else:
-            context = joined(meta.topic, *heading_path, metadata.get("title"),
-                             *list(dict.fromkeys(topic_titles))[:BORROWED_TOPICS], *metadata["keywords"][:BORROWED_KEYWORDS])
-        rerank_context = (joined(rerank_title, metadata.get("title"), *topic_titles[:1]) if topic_titles
-                          else joined(rerank_title, *heading_path, metadata.get("title"),
-                                      *metadata["keywords"][:BORROWED_KEYWORDS]))
-        if date_context:
-            rerank_context = "\n".join(part for part in (rerank_context, date_context) if part)
+        # Format 1 borrows the titles and keywords of the topics linked to the fragment. Format 2 does not (S2-3): it has the innermost
+        # section's gist and keywords, and the topics of a unit's own ranges come below.
+        borrowed = () if v2 else (*list(dict.fromkeys(topic_titles))[:BORROWED_TOPICS], *metadata["keywords"][:BORROWED_KEYWORDS])
         pieces = pieces_of.get(index, []) if kept[index] else []
         unit_ids = ids_for(anchor, len(pieces))
         emitted: list[str] = []
@@ -987,9 +1082,23 @@ def cut_semantic(raw: bytes, content_id: str | None, note_content_id: str | None
                 continue    # only the tags of a table that an edge cut: no words to index or embed; the other units keep their IDs
             emitted.append(unit_id)
             unit_start, unit_stop = start + consumed, start + consumed + width
+            own = parent
+            here = heading_before(first_byte(unit_start, unit_stop)) if consumed else at
+            if here != at:      # a later unit of a long fragment may stand under other headings than its first
+                own = {**parent, "metadata": {**metadata, "headingPath": [found[k].title for k in above(here, found[at].chain if at >= 0 else ())]}}
+            path, held = section_path(index, unit_start, unit_stop) if rows else ({}, ())
+            heading_path = path.values() if rows else [plain(title) for title in own["metadata"]["headingPath"]]
+            near = next((row for row in reversed(held) if v2 and row.gist), None)
+            context = joined(meta.topic, *heading_path, metadata.get("title"),
+                             *((near.gist, *near.keywords[:BORROWED_KEYWORDS]) if near else borrowed))
+            rerank_context = (joined(rerank_title, metadata.get("title"), *topic_titles[:1]) if topic_titles
+                              else joined(rerank_title, *heading_path, metadata.get("title"),
+                                          *metadata["keywords"][:BORROWED_KEYWORDS]))
+            if date_context:
+                rerank_context = "\n".join(part for part in (rerank_context, date_context) if part)
             locations = semantic.clipped_locations(metadata["locations"], unit_start, unit_stop)
             result = {"sourceRange": semantic.projected_range(unit_start, unit_stop),
-                      "locations": locations, "fragment": parent}
+                      "locations": locations, "fragment": own}
             if rerank_context != context:
                 result["rerankContext"] = rerank_context
             unit = Unit(unit_id, "fragment", note_start + consumed, note_start + consumed + width,
@@ -1331,6 +1440,8 @@ def cut_office(raw: bytes, body_start: int, meta: Meta) -> tuple[list[Unit], lis
     lines = scan(raw, body_start, len(raw))
     decoding = decoding_for(meta.kind)
     fences = fences_of(raw, body_start, meta.kind)
+    if meta.kind != "csv" and not any(scope_of(line.t) for line in lines):
+        return cut_headings(raw, body_start, meta)     # the converters in use write `# Slide N` and `# <the sheet's name>`
     if meta.kind == "pptx":
         units = slide_units(raw, lines, decoding, meta.kind, fences)
     elif meta.kind == "xlsx":

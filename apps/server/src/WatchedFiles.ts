@@ -63,6 +63,7 @@
 import type { FileFacts } from "@knowledge-os/lake/queries"
 import { Context, Effect, Layer, Path, Predicate, Result, Schema } from "effect"
 import { rmSync } from "node:fs"
+import { basename } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import * as DataDir from "./DataDir.ts"
 import * as Look from "./Look.ts"
@@ -233,6 +234,8 @@ export class WatchedFiles extends Context.Service<WatchedFiles, {
         // The rows of each folder the server has looked up since it started, by the folder's ID
         // and then by path. A map here is never changed: a pass has it while it runs.
         const looked = new Map<string, ReadonlyMap<string, Remembered>>()
+        // What the log calls the file: no path of this computer.
+        const name = basename(file)
         // The file while it is open: from its first use until a use fails.
         let open: DatabaseSync | undefined
         // Closing the file undoes a write that was under way.
@@ -309,7 +312,7 @@ export class WatchedFiles extends Context.Service<WatchedFiles, {
         const without = <A>(lost: A) => (error: Unusable | Schema.SchemaError) =>
           Effect.gen(function*() {
             if (error._tag === "Unusable" && !error.spoiled) {
-              const forNow = `What the server remembers of the files it has read, ${file}, can't be used for now: ${error.reason}.`
+              const forNow = `What the server remembers of the files it has read, ${name}, can't be used for now: ${error.reason}.`
               if (!said.has(forNow)) {
                 said.add(forNow)
                 yield* Effect.logWarning(
@@ -321,7 +324,7 @@ export class WatchedFiles extends Context.Service<WatchedFiles, {
             }
             const deleted = yield* Effect.result(discard)
             const reason = error._tag === "Unusable" ? error.reason : "a row in it isn't what the server writes"
-            const unusable = `What the server remembers of the files it has read, ${file}, can't be used: ${reason}.`
+            const unusable = `What the server remembers of the files it has read, ${name}, can't be used: ${reason}.`
             if (Result.isSuccess(deleted)) {
               yield* Effect.logWarning(
                 `${unusable} The server deleted it and starts a new one: the next pass over each watched folder reads every file once.`

@@ -7,6 +7,7 @@ import { Schema } from "effect"
 import { Upload } from "lucide-solid"
 import { createSignal, For, type JSX, onMount, Show } from "solid-js"
 import { exactSize, modifiedTime, type Repeat, repeatLead, uploadFile } from "./files.ts"
+import { FolderTrouble } from "./folderState.tsx"
 import { objectPath } from "./paths.ts"
 import { Button } from "./ui/button.tsx"
 import { api, workspace } from "./workspace.ts"
@@ -146,6 +147,7 @@ export function UploadFile(): JSX.Element {
   const disabled = () => !pin() || blocked() || !!pending() || sending() !== undefined
   return (
     <>
+      <FolderTrouble />
       <button
         type="button"
         class="kos-new kos-new-object"

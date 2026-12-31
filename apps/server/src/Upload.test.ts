@@ -10,7 +10,7 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Files, Folders, type Lake, Objects } from "@knowledge-os/lake/operations"
 import { MaterializeError, SqliteError, UnknownError } from "@livestore/common"
-import { Clock, Context, Effect, FileSystem, Layer, Path, Predicate, type Scope } from "effect"
+import { Clock, Context, Effect, FileSystem, Layer, Logger, Path, Predicate, type Scope } from "effect"
 import { vi } from "vitest"
 import { HttpRouter } from "effect/http"
 import { createHash } from "node:crypto"
@@ -125,6 +125,17 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Pat
 const setup = "338b0a67-3625-42d9-9c4b-4f163fd51261"
 const headers = (key: string) => ({ "x-kwiz-setup": setup, "idempotency-key": key })
 describe("Upload", () => {
+  it.effect("says in the log that its directory can't be used, and not where that lies", () => {
+    const said: Array<string> = []
+    const log = Logger.layer([Logger.make(({ message }) => { said.push(String(message)) })])
+    return live(Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const file = yield* fs.makeTempFileScoped()
+      yield* Layer.build(Uploads.layer(`${file}/uploads`)).pipe(Effect.flip, Effect.provide(log))
+      assert.deepStrictEqual(said, ["The directory for uploads, in DATA_DIR, can't be used."])
+    }))
+  })
+
   it.live("serializes receipts, explicit revisions and copies, including ABA and stale bases", () =>
     live(Effect.gen(function*() {
       const sent: Array<Upload> = []

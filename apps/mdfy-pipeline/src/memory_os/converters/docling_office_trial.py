@@ -3,7 +3,7 @@
 import base64
 from collections import Counter, defaultdict, deque
 from contextlib import closing
-from ctypes import c_double
+from ctypes import c_double, c_size_t
 from dataclasses import dataclass, field
 import hashlib
 import io
@@ -105,6 +105,12 @@ class Admission:
     unchecked: bool = False
     drop: dict = field(default_factory=dict)
     pruned: dict = field(default_factory=dict)
+    # The media parts past the number of pictures a file may have read, each with the reader's number of its picture (None without one).
+    # The worker gets a small picture of ours in the place of each, never the file's own, so that the note keeps the place and says it.
+    past_limit: dict = field(default_factory=dict)
+    # The media parts that may be read, and for how many more the worker's copy has room: a presentation's template has pictures too.
+    readable: set = field(default_factory=set)
+    room: int = visual_input.MAX_DECODES
     # SPEC-117: the pages of a PDF the reading copy scaled, `{page, factor, width, height, copy_width, copy_height}`
     # (the original's and the copy's sizes in points). `wire` is then the copy, and `facts` are the copy's.
     scaled: list = field(default_factory=list)
@@ -524,19 +530,21 @@ def _supported_picture(overrides, defaults, part):
 def _classify_pictures(package, order, overrides, defaults, admission):
     """Part 10: the media parts of `order` (in the reader's order) that cannot be read, by reason.
 
-    A part that is not PNG or JPEG is `picture_unsupported`; a distinct part past `MAX_DECODES` is `picture_limit`.
+    A part that is not PNG or JPEG is `picture_unsupported`. A distinct part past `MAX_DECODES` is not among them: it is counted
+    `picture_count_limit` and goes to `admission.past_limit`, with no number yet.
     A part whose `media_check` fails is left alone, so that it stays a hold (`picture_input_limit`)."""
-    drop, kept = {}, set()
+    drop, kept = {}, admission.readable
     for part in order:
-        if part in drop or part in kept or package.media_check(part):
+        if part in drop or part in kept or part in admission.past_limit or package.media_check(part):
             continue
         if not _supported_picture(overrides, defaults, part):
             drop[part] = "picture_unsupported"
         elif len(kept) >= visual_input.MAX_DECODES:
-            drop[part] = "picture_limit"
+            admission.past_limit[part] = None
         else:
             kept.add(part)
-    for reason in drop.values():
+    admission.room -= len(kept)
+    for reason in [*drop.values(), *["picture_count_limit"] * len(admission.past_limit)]:
         admission.pruned[reason] = admission.pruned.get(reason, 0) + 1
     return drop
 
@@ -550,6 +558,52 @@ def _prune_native(admission, drop):
             values[:] = [
                 v for v in values if getattr(v, "media_part", None) not in drop
             ]
+
+
+def _stand_in(part):
+    """The small picture that takes the place of a part past the limit in the worker's copy: no other picture has its pixels."""
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.frombytes("RGB", (8, 8), hashlib.shake_256(part.encode()).digest(192)).save(out, "PNG")
+    return out.getvalue()
+
+
+def _set_aside(admission, kind, items):
+    """Take the places past the limit out of the worker's items, for the matching with what the file holds: the items without them, and
+    these by the item that each stood behind. Each now says that its picture was not read."""
+    if not admission.past_limit:
+        return items, {}
+    numbers = {_pixel_key(_stand_in(part)): number for part, number in admission.past_limit.items()}
+    kept, aside, before = [], defaultdict(list), None
+    for item in items:
+        key = None
+        if item["kind"] == "picture" and isinstance(item.get("image"), str):
+            try:
+                key = _pixel_key(base64.b64decode(item["image"], validate=True))
+            except (OSError, ValueError):
+                pass                       # no picture of ours: the matching says what is wrong with it
+        if key not in numbers:
+            kept.append(item)
+            before = item["id"]
+            continue
+        del item["image"]
+        item["text"] = past_limit_words(numbers[key], visual_input.MAX_DECODES)
+        n = item["location"].get({"pptx": "slide", "xlsx": "sheet"}.get(kind))
+        if type(n) is int and 1 <= n <= len(admission.sections):
+            item["location"].update({k: v for k, v in admission.sections[n - 1].items() if k != "shapes"})
+        aside[before].append(item)
+    return kept, aside
+
+
+def _put_back(items, aliases, aside):
+    places = defaultdict(list)
+    for before, held in aside.items():
+        places[aliases.get(before, before)] += held
+    out = places.pop(None, [])
+    for item in items:
+        out += [item, *places.pop(item["id"], [])]
+    return out + [item for held in places.values() for item in held]
 
 
 def _prune_drawn(raw, drop_rids, kind, unchecked=False):
@@ -596,7 +650,10 @@ def projection(source, kind, admission):
             if getattr(p, "media_part", None) and not getattr(p, "linked", False)
         ]
         admission.drop = _classify_pictures(package, order, overrides, defaults, admission)
-        _prune_native(admission, admission.drop)
+        for picture in reversed(admission.native.pictures):
+            if picture.media_part in admission.past_limit:
+                admission.past_limit[picture.media_part] = picture.number
+        _prune_native(admission, admission.drop | admission.past_limit)
     types = ET.Element("{%s}Types" % CT_NS)
     parts = {}
     pending = deque([("", "")])
@@ -608,7 +665,13 @@ def projection(source, kind, admission):
             mime = overrides.get(
                 part.lower(), defaults.get(part.rsplit(".", 1)[-1].lower(), "")
             )
-            if role == "image":
+            if role == "image" and admission.profile and part not in admission.readable:
+                if admission.room <= 0:
+                    admission.past_limit.setdefault(part)      # one that no slide shows has no place in the note, and is not counted
+                admission.room -= 1
+            if part in admission.past_limit:
+                parts[part], mime = _stand_in(part), "image/png"
+            elif role == "image":
                 if (
                     package.media_check(part)
                     or mime not in {"image/png", "image/jpeg"}
@@ -811,6 +874,8 @@ def _word_paragraphs(root, part, admission, package):
             except pptx.PptxError:
                 continue
         admission.drop = _classify_pictures(package, order, overrides, defaults, admission)
+        for target in admission.past_limit:
+            admission.past_limit[target] = by_digest.get(sha(package.read_media(target)))
     for node in list(root.iter()):
         if node.tag in (W + "headerReference", W + "footerReference"):
             node.getparent().remove(node)
@@ -846,7 +911,7 @@ def _word_paragraphs(root, part, admission, package):
                     target = package.resolve(part, r.get("Target", ""))
                 except pptx.PptxError:
                     continue
-                if target in admission.drop:
+                if target in admission.drop or target in admission.past_limit:
                     continue
                 if package.media_check(target):
                     hold("picture_input_limit")
@@ -1044,9 +1109,9 @@ def _image_slots(items, candidates, admission):
     return slots
 
 
-def _word_items(admission, reply):
-    texts = iter([i for i in reply["items"] if i["kind"] != "picture"])
-    pics = [i for i in reply["items"] if i["kind"] == "picture"]
+def _word_items(admission, reply_items):
+    texts = iter([i for i in reply_items if i["kind"] != "picture"])
+    pics = [i for i in reply_items if i["kind"] == "picture"]
     if len(pics) != len(admission.pictures):
         hold("word_picture_ownership")
     links = _image_slots(pics, admission.pictures, admission)
@@ -1378,12 +1443,9 @@ _SLOT_KEYS = frozenset(
 )
 
 
-def _unchecked_reconcile(admission, kind, source, items):
+def _unchecked_reconcile(admission, kind, items):
     """Docling's items as they come: its order, text and own locations. Only the picture slots are matched."""
-    from .docling_comparison import _slide_notes
-
     if kind == "pptx":
-        items = _slide_notes(source, items)
         for item in items:
             n = item["location"].get("slide")
             if type(n) is int and 1 <= n <= len(admission.sections):
@@ -1403,7 +1465,7 @@ def _unchecked_reconcile(admission, kind, source, items):
                 ):
                     item["text"] = f"{section['sheet_name']} ({section['visibility']})"
     _unchecked_pictures(admission, kind, items)
-    return items, {}
+    return items
 
 
 def _pdf_box(location, height):
@@ -1613,7 +1675,7 @@ def _read_tables_once(items, admission, short=()):
     return items, gone
 
 
-from ..picture_labels import not_kept_words  # noqa: E402  (the words are shared with the readers of the note)
+from ..picture_labels import not_kept_words, past_limit_words  # noqa: E402  (the words are shared with the readers of the note)
 
 
 def _left_out(reply):
@@ -1626,22 +1688,14 @@ def _left_out(reply):
 
 
 def reconcile(admission, kind, source, reply):
-    from .docling_comparison import _slide_notes
-
     items = reply["items"]
     ids = [item["id"] for item in items]
     if len(ids) != len(set(ids)) or any(
         not isinstance(item.get("location"), dict) for item in items
     ):
         hold("item_ownership")
-    if admission.unchecked and kind != "pdf":
-        return _unchecked_reconcile(admission, kind, source, items)
-    if kind == "docx":
-        return _word_items(admission, reply)
-    if kind == "xlsx":
-        return _sheet_items(admission, items), {}
-    if kind == "pptx":
-        return _slides(admission, _slide_notes(source, items)), {}
+    if kind != "pdf":
+        return _reconcile_office(admission, kind, source, items)
     for item in items:
         loc = item["location"]
         number = loc.get("page")
@@ -1689,6 +1743,24 @@ def reconcile(admission, kind, source, reply):
     return items, aliases
 
 
+def _reconcile_office(admission, kind, source, items):
+    from .docling_comparison import _slide_notes
+
+    if kind == "pptx":
+        items = _slide_notes(source, items)
+    items, aside = _set_aside(admission, kind, items)
+    aliases = {}
+    if admission.unchecked:
+        items = _unchecked_reconcile(admission, kind, items)
+    elif kind == "docx":
+        items, aliases = _word_items(admission, items)
+    elif kind == "xlsx":
+        items = _sheet_items(admission, items)
+    else:
+        items = _slides(admission, items)
+    return _put_back(items, aliases, aside), aliases
+
+
 def _own_box(page, box):
     """A box on a page as it is seen (from its lower left corner, in points) in the coordinates of the page's own objects:
     a page may be turned (/Rotate), and its box may begin elsewhere than at 0,0."""
@@ -1700,6 +1772,117 @@ def _own_box(page, box):
         180: (x1 - right, y1 - top, x1 - left, y1 - bottom),
         270: (x0 + bottom, y1 - right, x0 + top, y1 - left),
     }[page["rotation"]]
+
+
+def _plain(seen):
+    """One flat colour, or in it one and a single plain rectangle, such as a bar, a rule or a ground. The rectangle may cover more
+    of the place than what is around it."""
+    colours = seen.getcolors(256)
+    return colours is not None and any(_plain_on(ground, seen) for _, ground in sorted(colours, reverse=True)[:2])
+
+
+def _plain_on(ground, seen):
+    from PIL import Image, ImageChops
+
+    box = ImageChops.difference(seen, Image.new(seen.mode, seen.size, ground)).getbbox()
+    if box is None:
+        return True
+    mark = seen.crop(box)
+    wide, high = mark.size
+    # The outermost pixels may be blended with the ground. Between them each row and each column is of one colour.
+    for part, first in (
+        (mark.crop((1, 0, wide - 1, high)), (0, 0, 1, high)),
+        (mark.crop((0, 1, wide, high - 1)), (0, 0, wide, 1)),
+    ):
+        if min(part.size) > 0 and part.tobytes() != part.crop(first).resize(part.size, Image.Resampling.NEAREST).tobytes():
+            return False
+    return True
+
+
+def _all_held(words, held):
+    """Each of the printed words stands in `held` as often. PDFium gives a word split at the end of a line as one word, with a
+    marker for its hyphen: the note has it joined, without the hyphen or with it, or in its two parts."""
+    from .pdf_text import _HYPHEN_MARKER as marker
+
+    left = held.copy()
+    for word in sorted(words, key=lambda word: marker.search(word) is not None):      # a joined word takes what the others leave
+        for form in ([marker.sub("", word)], [marker.sub("-", word)], marker.sub("- ", word).split()):
+            if all(left[part] >= count for part, count in Counter(form).items()):
+                left.subtract(form)
+                break
+        else:
+            return False
+    return bool(words)
+
+
+def only_text(admission, items, unread):
+    """Which of the pictures `unread` of a PDF are only text of the note: the layout model called lines of text a picture, and
+    nothing of it is unread. Each word printed there stands as often in the text and tables that lie on the place and has no sign of
+    private use (an icon of a font); no image, shading, form, annotation or letter that is itself a drawing (Type 3) lies on the place; and
+    without its letters the place is plain. A picture that cannot be checked is not among them."""
+    import pypdfium2
+    from pypdfium2 import raw
+    from .pdf_geometry import _IDENTITY, MAX_OBJECTS, InspectionLimit, _bounds, area, overlap
+    from .pdf_text import _pdfium_lock
+
+    asked, written, found = defaultdict(list), defaultdict(list), set()
+    for slot in admission.pictures:
+        if slot["picture"] in unread and slot["route"] in ("text", "mixed"):
+            asked[slot["page"]].append(slot)
+    if not asked:
+        return found
+    for item in items:
+        if item["kind"] != "picture":
+            place = item["location"]
+            cells = [cell["text"] for row in item.get("rows", ()) for cell in row if cell]
+            words = Counter(word for text in (item.get("text") or "", *cells) for word in text.split())
+            parts = defaultdict(list)
+            for part in (place, *place.get("regions", ()), *place.get("members", ())):
+                parts[part.get("page")].append(part)
+            for number, here in parts.items():
+                written[number].append((here, words))
+    with _pdfium_lock, pypdfium2.PdfDocument(admission.wire) as pdf:
+        for number, slots in asked.items():
+            page, size = admission.facts["pages"][number - 1], c_size_t()
+            try:
+                with closing(pdf[number - 1]) as original:
+                    count = raw.FPDFPage_CountObjects(original)
+                    if count > MAX_OBJECTS:
+                        continue
+                    letters, marks, places = [], _annotation_boxes(original), []
+                    for item in [raw.FPDFPage_GetObject(original, index) for index in range(count)]:
+                        kind = raw.FPDFPageObj_GetType(item)
+                        if kind == raw.FPDF_PAGEOBJ_TEXT:
+                            letters.append(item)
+                        if kind != raw.FPDF_PAGEOBJ_PATH and not (
+                            kind == raw.FPDF_PAGEOBJ_TEXT
+                            and raw.FPDFFont_GetFontData(raw.FPDFTextObj_GetFont(item), None, 0, size) and size.value
+                        ):
+                            marks.append(_bounds(item, _IDENTITY))
+                    with closing(original.get_textpage()) as text:
+                        for slot in slots:
+                            box = _pdf_box(slot, page["height"])
+                            own = _own_box(page, box)
+                            printed = text.get_text_bounded(*own)
+                            held = sum((words for parts, words in written[number] if any(
+                                not part.get("bbox") or area(overlap(box, _pdf_box(part, page["height"]))) > 0 for part in parts
+                            )), Counter())
+                            if (_all_held(printed.split(), held) and not any(unicodedata.category(sign) == "Co" for sign in printed)
+                                    and not any(area(overlap(own, mark)) > 0 for mark in marks)):
+                                places.append((slot["picture"], box))
+                    for item in letters if places else ():      # from the copy in memory
+                        if raw.FPDFPage_RemoveObject(original, item):
+                            raw.FPDFPageObj_Destroy(item)
+                    for picture, (left, bottom, right, top) in places:
+                        with closing(original.render(
+                            scale=min(4, 2048 / max(right - left, top - bottom)), draw_annots=False,
+                            crop=[max(0, side) for side in (left, bottom, page["width"] - right, page["height"] - top)],
+                        )) as seen:
+                            if _plain(seen.to_pil().convert("RGB")):
+                                found.add(picture)
+            except InspectionLimit, pypdfium2.PdfiumError, ValueError:      # ValueError: a place too thin to be drawn
+                continue
+    return found
 
 
 def _source_pdf_crop(admission, slot):
@@ -1853,7 +2036,8 @@ def read_office_slots(admission, kind, roles, digest, verify, event, default=Fal
     checked = Checked()
     if kind == "docx":
         readings, unread, _ = docx._read_pictures(
-            admission.native, digest, on_event, checked, roles
+            admission.native, digest, on_event, checked, roles,
+            set(admission.past_limit.values()) - {slot["picture"] for slot in admission.pictures},
         )
     elif kind == "pptx":
         readings, unread = pptx_reader._read_pictures(

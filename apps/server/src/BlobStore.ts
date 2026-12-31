@@ -44,7 +44,7 @@ import { randomUUID } from "node:crypto"
 import { constants, type BigIntStats } from "node:fs"
 import * as fs from "node:fs/promises"
 import { constants as system } from "node:os"
-import { bind, cleanup, failure, type Guard, hashFile, Intake, onDisk, room, unchanged } from "./Intake.ts"
+import { bind, cleanup, failure, type Guard, hashFile, Intake, ofStorage, onDisk, room, unchanged } from "./Intake.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
 import { makeReader } from "./BlobReader.ts"
 import * as DataDir from "./DataDir.ts"
@@ -129,10 +129,10 @@ export class BlobStore extends Context.Service<BlobStore, {
           await fs.mkdir(incoming, { recursive: true })
           await fs.access(incoming, constants.W_OK)
           await fs.access(root, constants.W_OK)
-        }).pipe(Effect.tapError(() => Effect.logError(`The blob store at ${root} can't be opened.`)))
+        }).pipe(Effect.tapError(() => Effect.logError("The blob store (BLOB_DIR) can't be opened.")))
         if (Result.isFailure(emptied)) {
           yield* Effect.logWarning(
-            `Blob store: the copies left in ${incoming} can't be removed (${emptied.failure.code}). They stay there.`
+            `Blob store: the copies left in its folder "incoming" can't be removed (${emptied.failure.code}). They stay there.`
           )
         }
 
@@ -152,7 +152,8 @@ export class BlobStore extends Context.Service<BlobStore, {
           Effect.andThen(changedNow),
           Effect.flatMap(older),
           Effect.flatMap((is) => is ? failure("STORAGE_MISMATCH") : Effect.void),
-          Effect.andThen(data)
+          Effect.andThen(data),
+          Effect.mapError(ofStorage)
         )
         const check = (op: Intake) => Effect.andThen(guard, op.additional)
 
@@ -196,7 +197,7 @@ export class BlobStore extends Context.Service<BlobStore, {
           if (said.has(whyNot) || workspace.checkInput) return
           said.add(whyNot)
           yield* Effect.logInfo(
-            `Blob store: ${JSON.stringify(source)} was copied in full, not cloned: ${whyNot}. A full copy takes the ` +
+            `Blob store: a file was copied in full, not cloned: ${whyNot}. A full copy takes the ` +
               `file's size in room and the time to write it. The log gives this reason once, not for every file.`
           )
         })
@@ -237,7 +238,7 @@ export class BlobStore extends Context.Service<BlobStore, {
           const entry = yield* inspect(target)
           if (op.digest !== contentHash(id) || !unchanged(op.proof, entry)) return yield* failure("FINAL_MISMATCH")
           yield* check(op)
-        })
+        }, Effect.mapError(ofStorage))
 
         const put = Effect.fnUntraced(function*(source: string, listed: Look.Look, op = new Intake()) {
           const copy = path.join(incoming, randomUUID())
@@ -245,7 +246,13 @@ export class BlobStore extends Context.Service<BlobStore, {
           op.stage = "before_copy"
           yield* check(op)
           op.stage = "source"
-          const original = yield* attempt(() => hashFile(source, op.between))
+          const original = yield* attempt(() => hashFile(source, op.between)).pipe(
+            // It was emptied or cut short while it was read.
+            Effect.tapError((error) => error.code !== "COPY_MISMATCH" ? Effect.void : Effect.flatMap(inspect(source), (entry) => {
+              const now = Look.of(entry)
+              return Look.same(listed, now) ? Effect.void : new Changed({ now })
+            }))
+          )
           const currentSource = yield* inspect(source)
           const now = Look.of(currentSource)
           if (!Look.same(listed, now) || !unchanged(original.before, currentSource)) return yield* new Changed({ now })
@@ -259,8 +266,15 @@ export class BlobStore extends Context.Service<BlobStore, {
           yield* Effect.addFinalizer(() => cleanup(guard, copy, () => owned))
           yield* copyIn(source, copy, op)
           yield* check(op)
-          const staged = yield* inspect(copy)
+          let staged = yield* inspect(copy)
           owned = staged
+          // An access list can let the server read a file whose permission bits forbid it. The copy has the bits and not the list.
+          if ((staged.mode & 0o400n) === 0n) {
+            const mode = Number(staged.mode & 0o777n) | 0o600
+            yield* attempt(() => fs.chmod(copy, mode))
+            staged = yield* inspect(copy)
+            owned = staged
+          }
           const after = yield* inspect(source)
           if (!unchanged(original.before, after)) return yield* new Changed({ now: Look.of(after) })
           if (!staged.isFile() || staged.size !== listed.size) return yield* failure("COPY_MISMATCH")

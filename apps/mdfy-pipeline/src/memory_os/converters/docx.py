@@ -17,6 +17,7 @@ from .. import visual_input
 from ..language import language_hint
 from ..not_run import note_not_run
 from ..notes import MAX_MARKDOWN_BYTES
+from ..page_gate import OUTAGE
 from ..reader import (MAX_SOURCE_BYTES, SourceError, _confirm_source, _identity, _regular_file,
                       check_source_identity)
 from .docx_archive import CENSUS_KEYS, DocxRefusal, Inspected, inspect_docx, unwrap_fields
@@ -177,9 +178,11 @@ def native_layer(inspected: Inspected, event) -> NativeLayer:
     return NativeLayer(rendered, pictures, warnings, len(result.value))
 
 
-def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tuple[dict[int, str], dict[int, str], set[int]]:
+def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles,
+                   past_limit=frozenset()) -> tuple[dict[int, str], dict[int, str], set[int]]:
     """Handle each picture once, in number order. Returns the readings, the unread reasons, and the pictures
-    whose two readings found nothing readable (SPEC-015, "Pictures" step 7)."""
+    whose two readings found nothing readable (SPEC-015, "Pictures" step 7). The caller has counted the numbers of `past_limit`,
+    which are past the number of pictures a file may have read."""
     rendered = layer.rendered
     session = visual.open_visual_session(roles, digest)
     readings: dict[int, str] = {}
@@ -199,6 +202,10 @@ def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tup
             note_not_run(reason)
             event(9, "PICTURE_UNREAD", picture=number, reason=reason)
 
+        if number in past_limit:
+            unread[number] = "picture_count_limit"
+            event(9, "PICTURE_UNREAD", picture=number, reason="picture_count_limit")
+            continue
         refusal = session.admit("picture", number, "mixed")
         if refusal is not None:
             refuse(refusal.reason)
@@ -256,17 +263,20 @@ def _read_pictures(layer: NativeLayer, digest: str, event, visual, roles) -> tup
 
 
 def _finish(inspected: Inspected, layer: NativeLayer, readings: dict[int, str], sha256: str, size: int,
-            event, no_content: set[int] | frozenset[int] = frozenset()) -> tuple[str, "object", dict]:
-    """Place the readings, count what the body leaves out, write the note."""
+            event, no_content: set[int] | frozenset[int] = frozenset(), unread: dict[int, str] | None = None) -> tuple[str, "object", dict]:
+    """Place the readings, count what the body leaves out, write the note. A file of pictures alone, of which an outage or the limit left
+    one (`unread`), is a note that says of each that it was not read."""
     rendered = layer.rendered
-    assembled = assemble(rendered.blocks, readings, no_content)
     native = any(text.strip("\t\n\r ") for block in rendered.blocks for text, eligible, _ in block.pieces if eligible)
+    later = {number: f"the picture could not be read ({reason})" for number, reason in (unread or {}).items()} \
+        if not native and not readings and not OUTAGE.isdisjoint((unread or {}).values()) else {}
+    assembled = assemble(rendered.blocks, readings, no_content, unread=later)
     census = dict(inspected.census)
     census["pictures"] = len(rendered.order)
     census["pictures_read"] = len(readings)
     census["pictures_unread"] = len(rendered.order) - len(readings)
     census["converter_warnings"] = layer.warnings
-    if not native and not readings:
+    if not native and not readings and not later:
         raise DocxRefusal("visual_unread" if rendered.order else "empty_source", stage="render")
     for number in sorted(readings):
         start, end = assembled.readings[number]
@@ -402,7 +412,7 @@ def read_host_docx(path, expected_sha256: str, *, visual=visual_input, roles=Non
     def work(content, sha256, event):
         inspected, layer = _admit_and_render(content, event)
         readings, unread, no_content = _read_pictures(layer, sha256, event, visual, roles)
-        markdown, assembled, census = _finish(inspected, layer, readings, sha256, len(content), event, no_content)
+        markdown, assembled, census = _finish(inspected, layer, readings, sha256, len(content), event, no_content, unread)
         return DocxResult(
             "", sha256, "done", markdown=markdown, counts=census,
             pictures=_picture_report(layer, readings, unread, assembled), spans=assembled.spans,

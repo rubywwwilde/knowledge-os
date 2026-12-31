@@ -41,6 +41,7 @@ import { ChevronRight, Folder, FolderOpen, FolderTree as TreeIcon, Table } from 
 import { createMemo, createSignal, For, type JSX, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { FOLDER_COLUMN } from "./fileColumns.tsx"
+import { FolderState } from "./folderState.tsx"
 import { live } from "./lake/live.ts"
 import { nameOf, objectById, shownTypeOf } from "./objects.ts"
 import { ObjectList } from "./pages.tsx"
@@ -110,7 +111,7 @@ const levelsOf = (placed: ReadonlyArray<{ readonly path: string; readonly object
   )
 }
 
-// The files, on a folder's page; nothing on any other object's.
+// The files, on a folder's page, under how the folder is doing (src/folderState.tsx); nothing on any other object's.
 export function FolderFiles(props: { readonly id: string }): JSX.Element {
   const isFolder = () => objectById(props.id)?.typeIds.includes(SystemTypeId.folder) === true
   return (
@@ -156,6 +157,7 @@ function FolderPanel(props: { readonly id: string }): JSX.Element {
     // title, and the table or the tree under the switch as on a type's page. The table follows
     // the switch directly, so the type page's spacing between them holds here too.
     <section class="kos-folder-files" aria-label="Files">
+      <FolderState id={props.id} />
       {/* The page doesn't scroll to its top when a tab opens: these tabs are under the sheet. */}
       <Tabs label={`Files of ${folderName()}`}>
         <Tab href={objectPath(props.id)} icon={Table} label="Table" count={rows().length} noScroll />

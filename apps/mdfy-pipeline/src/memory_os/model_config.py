@@ -184,7 +184,7 @@ class Job:
     reason: str | None = None     # why not configured
     uses: tuple = ()              # every entry of `use`, as (provider, model)
     bad: bool = False
-    listed_prices: tuple = ()     # harness_generate only: ((provider, input, output, listed_on), ...) in USD per million
+    listed_prices: tuple = ()     # harness_generate and read_pages: ((provider, input, output, listed_on), ...) in USD per million
     app_spend_cap: float | int | None = None   # `extract_graph_harness` only: the USD cap of one Update graph run (SPEC-089 Amendment 1)
     answer_caps: tuple | None = None           # `answer` only: (USD per answer, USD per day) (SPEC-091)
     mcp_enrich_again: bool = False             # `harness_generate` only: agents may start a description (SPEC-114)
@@ -564,14 +564,14 @@ def _pinned_providers(request):
     return tuple(str(name).lower() for name in order) if isinstance(order, list) else ()
 
 
-def _shape_listed_prices(shape, body, request, path):
-    """`listed_prices` of `harness_generate`: one row per pinned provider, `input` and `output` positive, finite and not
-    above the `max_price` ceiling, and `listed_on` a date. Returns the rows or None when the table is absent or bad."""
+def _shape_listed_prices(shape, body, pinned, path, ceiling):
+    """`listed_prices` of `harness_generate` and `read_pages`: one row per name of `pinned`, `input` and `output` positive, finite and not
+    above `ceiling` (the broker's `max_price`; none for the page job, whose model is the person's choice), and `listed_on` a date.
+    Returns the rows or None when the table is absent or bad."""
     table = body["listed_prices"]
     if not _is_table(table) or not table:
         shape.err("field_type_invalid", *path, "listed_prices")
         return None
-    pinned = _pinned_providers(request)
     before = len(shape.errors)
     rows = []
     for name in table:
@@ -593,7 +593,7 @@ def _shape_listed_prices(shape, body, request, path):
                 shape.err("field_missing", *path, "listed_prices", name, key)
             elif type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 shape.err("field_type_invalid", *path, "listed_prices", name, key)
-            elif value > PRICE_CEILING[key]:
+            elif ceiling is not None and value > ceiling[key]:
                 shape.err("field_type_invalid", *path, "listed_prices", name, key)   # above the ceiling
             else:
                 values.append(float(value))
@@ -643,7 +643,7 @@ def _shape_jobs(shape, section):
             shape.err("field_type_invalid", *path)
             continue
         before = len(shape.errors)
-        _unknown_keys(shape, body, {"use", "same_as", "language", "request"}
+        _unknown_keys(shape, body, {"use", "same_as", "language", "request", "listed_prices"}
                       if name == "read_pages" else {"use", "same_as", "request", "listed_prices",
                                                                     "mcp_enrich_again", "mcp_spend_per_day"}
                       if name == "harness_generate" else {"use", "same_as", "request", "app_spend_cap"}
@@ -713,7 +713,10 @@ def _shape_jobs(shape, section):
                         shape.err("request_param_unknown", *path, "request", key)
         prices = None
         if name == "harness_generate" and "listed_prices" in body:
-            prices = _shape_listed_prices(shape, body, request, path)
+            prices = _shape_listed_prices(shape, body, _pinned_providers(request), path, PRICE_CEILING)
+        elif name == "read_pages" and "listed_prices" in body:
+            # By the upstreams its request names in order, or else by the provider of its `use`.
+            prices = _shape_listed_prices(shape, body, _pinned_providers(request) or tuple(entry[0] for entry in uses), path, None)
         bad = len(shape.errors) > before
         shape.raw_jobs[name] = body
         shape.jobs[name] = {"uses": tuple(uses), "use_given": "use" in body and isinstance(body.get("use"), list),

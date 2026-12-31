@@ -235,6 +235,8 @@ async function main() {
     ck("setup", "the stand starts empty: no file in the Lake, none in WATCHED or the blob directory, no pipeline item", none && dbEmpty, { none, dbEmpty })
     if (!(none && dbEmpty)) throw new Error("the stand is not empty: main needs a new data directory, blob directory and watched folder")
   }
+  // A new, empty library asks for the graph's setup before its first folder (apps/server/src/FirstFolder.ts).
+  await tool("setup", "create_object", { name: "An invented book" }, { save: false })
   const addedResp = await fetch(base + "/folders", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: watched }) })
   note("setup", `POST /folders answered ${addedResp.status} ${(await addedResp.text()).slice(0, 200)}`)
   for (const n of ["a.txt", "b.md", "data.bin", "big.txt"]) put(n)

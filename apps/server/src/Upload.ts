@@ -62,7 +62,7 @@ export class Uploads extends Context.Service<Uploads, {
         yield* attempt(async () => {
           await fs.rm(root, { recursive: true, force: true })
           await fs.mkdir(root, { recursive: true })
-        }).pipe(Effect.tapError(() => Effect.logError(`The directory for uploads at ${root} can't be used.`)))
+        }).pipe(Effect.tapError(() => Effect.logError("The directory for uploads, in DATA_DIR, can't be used.")))
 
         const guard = yield* bind([path.dirname(root), root], !!(yield* CurrentWorkspace).checkInput)
         const write = Effect.fnUntraced(function*<E>(bytes: Stream.Stream<Uint8Array, E>, op: Intake) {

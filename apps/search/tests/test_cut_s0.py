@@ -113,7 +113,7 @@ def log_note(monkeypatch, **extra):
 
 
 def test_the_cut_version_is_the_earlier_value_plus_one():
-    assert store.CUT_VERSION == 10 + 1 + 1 + 1 + 1 + 1     # S0 raised it to 11, S2 (SPEC-097) to 12, a described recording's clean text to 13, a converted note's tables and escapes (SPEC-106) to 14, units bounded in bytes to 15
+    assert store.CUT_VERSION == 10 + 1 + 1 + 1 + 1 + 1 + 1     # S0 raised it to 11, S2 (SPEC-097) to 12, a described recording's clean text to 13, a converted note's tables and escapes (SPEC-106) to 14, units bounded in bytes to 15, every heading above a unit to 16
 
 
 def test_the_context_holds_the_section_path_with_model_titles_and_leaves_out_a_replaced_title(monkeypatch):
@@ -121,7 +121,7 @@ def test_the_context_holds_the_section_path_with_model_titles_and_leaves_out_a_r
     by_id = contexts(cut)
     assert by_id[A(1)] == "Invented log \u00b7 Harbour log"                      # note title, then the level-1 section
     assert by_id[A(3)] == "Invented log \u00b7 Harbour log \u00b7 Model March"        # the model title, not the literal "March"
-    assert by_id[A(4)] == "Invented log \u00b7 Harbour log"                      # `title_from: none` (\u00a71) shows nothing
+    assert by_id[A(4)] == "Invented log \u00b7 Harbour log \u00b7 April"        # `title_from: none`: the source's own heading, not \u00a71
 
 
 def test_without_sections_the_literal_heading_path_is_kept(monkeypatch):

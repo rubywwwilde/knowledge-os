@@ -16,7 +16,7 @@ from threading import Condition, Event, Thread
 from time import monotonic
 from uuid import UUID, uuid7
 
-from . import dependencies, door_steps, failure_classes, later_reading, not_run, older_methods, page_gate, vision_trace
+from . import dependencies, door_steps, failure_classes, later_reading, not_run, older_methods, page_gate, page_spend, vision_trace
 from .converters import docling_route, granite_route
 from .door_source import (TAKE_MEDIA_SECONDS, MediaHashLane, SourceRefusal, check_document_source,
                           check_media_source, hash_source)
@@ -248,6 +248,7 @@ class Door:
                page_configured=bool(self.roles.page),
                text_configured=model_config.describe_routes(getattr(self.roles, "effective", None), os.environ)["text"]
                == "harness")
+        self._keep_spending_count()
         effective = getattr(self.roles, "effective", None)
         if effective is not None:
             # SPEC-064: which model does which job, said once per start; never a key, a path or an address.
@@ -275,6 +276,14 @@ class Door:
         self._start_diagnostics_sweep()
         self._start_leftovers_sweep()
         self.worker.start()
+
+    def _keep_spending_count(self) -> None:
+        """Under `owner` the spending limit is one a UTC day: what was spent stays in the instance folder over a restart."""
+        from . import harness_worker
+
+        if os.environ.get(harness_worker.PROFILE_ENV) == "owner":
+            harness_worker.configure_count(self.instance, lambda importance, block, **facts:
+                                           _trace(importance, "spending", block, self.service_operation, **facts))
 
     def _start_leftovers_sweep(self) -> None:
         """SPEC-109, C2 and C3: with the Harness profile, this process labels what its Harness calls create, and a background
@@ -664,15 +673,36 @@ class Door:
 
     def _check_whole(self, item: Row, operation: str) -> None:
         """Refuse a whole start that is known beforehand to leave the note poorer: the key of the page model that read its pictures or pages
-        is not there, or its description could not be made again. The caller holds the condition; nothing is queued."""
+        is not there, or its description could not be made again. So is one that the person's spending limit has no room for: it says
+        `model_budget`, as a description that meets the limit does. The caller holds the condition; nothing is queued."""
         if item["convert"] != "done":
             return
         waits = getattr(self.roles, "page_key_waits", lambda: None)()
         refusal = (409, waits) if waits is not None and door_steps.has_page_model_text(item) else \
             self._describe_refusal(item) if item["describe"] == "done" and item["provenance"] else None
+        paid = item["describe"] == "done" and not self._local_recipient()
+        if refusal is None and (paid or door_steps.has_page_model_text(item)) and self._no_room(paid) is not None:
+            refusal = (409, "model_budget")
         if refusal is not None:
             _trace(9, "again", "REFUSED", operation, item_id=item["item_id"], sha256=item["sha256"], step="full", reason=refusal[1])
             raise DoorError(*refusal)
+
+    def _no_room(self, paid: bool) -> str | None:
+        """Why the person's spending limit has no room to start a file again, or None: for the least that a new description needs, when the
+        note has a finished one of a `paid` model, and beside it for one picture."""
+        least, refusal = page_spend.description() if paid else (0., None)
+        return refusal or getattr(self.roles, "page_limit_reached", lambda beside: None)(least)
+
+    def _hold(self, item: Row):
+        """The note that a conversion was started to replace, and why the limit keeps it: no picture is paid for when the new description
+        could not be. What that one needs is held from here until it starts; `_work` gives it back when it is not due any more."""
+        kept = self.store.replaced(item)
+        if kept is None or kept["describe"] != "done" or self._local_recipient():
+            return kept, None
+        refusal = self._no_room(True)
+        if refusal is None:
+            page_spend.hold(item["item_id"])
+        return kept, refusal
 
     def _describe_refusal(self, item: Row):
         """Why a description of this item may not run now: the route is not the Harness's, or its authorization is refused."""
@@ -1502,6 +1532,7 @@ class Door:
                         # SPEC-324, B5: while an update closes the app, no queued request, no watched-folder intake and no unit starts.
                         self.changed.wait(1.0)
                         continue
+                    page_spend.keep_holds(lambda item_id: (self.store.step_state(item_id) or ())[1:] == ("done", "waiting"))
                     if self._recover_ids:
                         self._recover_batch()        # one batch a turn: the queue and `due()` are served in the same turn
                     if self.queue:
@@ -1571,6 +1602,7 @@ class Door:
             self.aborted = True
             self.stop()
         finally:
+            page_spend.keep_holds(lambda item_id: False)
             with self.changed:
                 self.worker_finished = True
                 if self.close_requested:
@@ -1753,7 +1785,8 @@ class Door:
         renewal = self.store.renewal(item)
         kept = lost = None      # the note that this conversion was started to replace, and why it may not
         met = None              # what the last of all starts ended with
-        judged = {}
+        judged = {"reason": "page_model_text_would_be_lost"}
+        held = page_spend.release(item["item_id"])      # for the description that starts now
         if counted >= MAX_ATTEMPTS:
             # Three starts of this epoch's step did not finish it: give the unit up without converting the source.
             trace(10, "UNIT_FAILED", stage=step, reason="attempts_exhausted", attempt=counted)
@@ -1761,13 +1794,18 @@ class Door:
         else:
             try:
                 self._inject(item, step)
-                with vision_trace.unit(trace), self._reading.gate(step), not_run.cut_short() as cut:
-                    result = self._execute(item, step, unit, trace, started, deadline, media)
-                if step == "convert" and result.outcome == "done" and (kept := self.store.replaced(item)) is not None:
-                    try:
-                        lost = door_steps.page_text_lost(item, kept, self.roles, result, trace, renewal=renewal, cut=cut)
-                    except Exception as error:      # what cannot be compared replaces nothing, and the conversion has not failed
-                        lost, judged = "unexpected", {"error_class": _class(error)}
+                if step == "convert":
+                    kept, lost = self._hold(item)
+                if lost is not None:
+                    result, judged["reason"] = door_steps.StepResult("done", note=kept["note"]), lost      # nothing is sent
+                else:
+                    with vision_trace.unit(trace), self._reading.gate(step), not_run.cut_short() as cut:
+                        result = self._execute(item, step, unit, trace, started, deadline, media)
+                    if step == "convert" and result.outcome == "done" and kept is not None:
+                        try:
+                            lost = door_steps.page_text_lost(item, kept, self.roles, result, trace, renewal=renewal, cut=cut)
+                        except Exception as error:      # what cannot be compared replaces nothing, and the conversion has not failed
+                            lost, judged["error_class"] = "unexpected", _class(error)
             except Exception as error:
                 # A unit fails alone: whatever a step raised ends this unit, and the worker goes on.
                 trace(10, "UNIT_FAILED", stage=step, reason="unexpected", error_class=_class(error))
@@ -1795,13 +1833,15 @@ class Door:
             decision = "finish" if counted >= MAX_ATTEMPTS or (verdict is not None and verdict[0] == "owner") \
                 else self._retry_or_hold(item, step, unit, counted, result, trace, verdict)
             if decision == "taken":
+                if held and step == "describe":
+                    page_spend.hold(item["item_id"])      # it is still to come
                 self._idle()
                 return
             if decision == "exhausted":
                 # The last start the unit may have: it ends exhausted, the last code stays in the trace.
                 trace(10, "UNIT_FAILED", stage=step, reason="attempts_exhausted", attempt=counted + 1, last_reason=result.reason)
                 met, result = result.reason, door_steps.StepResult("failed", "attempts_exhausted")
-            if media and result.outcome == "done":
+            if media and result.outcome == "done" and lost is None:
                 try:
                     completed = result.media_completed_at
                     if (monotonic() if completed is None else completed) >= deadline:
@@ -1843,8 +1883,11 @@ class Door:
             if lost is not None and result.outcome == "done":
                 # The stored note has text of a page model that this conversion could not read again: it stays, and the pictures that nobody
                 # had read stay counted, for the reason of now.
-                trace(9, "PUBLICATION_REFUSED", reason="page_model_text_would_be_lost", last_reason=lost, **judged)
-                unread = later_reading.still_unread(json.loads(kept["convert_jobs_not_run"] or "[]"), lost, nothing_read=result.model is None)
+                trace(9, "PUBLICATION_REFUSED", last_reason=lost, **judged)
+                unread = json.loads(kept["convert_jobs_not_run"] or "[]")
+                if lost in page_gate.LIMIT:      # what the settings had left: they let the page model read it now, but for the limit
+                    unread = later_reading.today(unread, item["sha256"], self.store.reads_whole)
+                unread = later_reading.still_unread(unread, lost, nothing_read=result.model is None)
                 result = door_steps.StepResult("done", note=kept["note"])
                 seq = self.store.keep(item, unit, kept, unread, duration, failed=lost if renewal else None)
                 docling_route.remove_attempt(item["sha256"], item["epoch"])

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import resource
@@ -11,6 +12,7 @@ import sys
 import tempfile
 from collections import defaultdict
 from contextlib import closing
+from ctypes import c_double
 from functools import lru_cache
 from importlib.metadata import version
 from importlib.resources import files
@@ -525,6 +527,7 @@ def render_items(doc, kind, captions, resources, metrics, image_total=0, table_t
         for caption in getattr(item, "captions", [])
     }
     result = []
+    titles = set()
     recorded = set()
     aliases = {}
     list_group = None
@@ -547,6 +550,8 @@ def render_items(doc, kind, captions, resources, metrics, image_total=0, table_t
         elif item.label in {DocItemLabel.TITLE, DocItemLabel.SECTION_HEADER}:
             level = 1 if item.label == DocItemLabel.TITLE else getattr(item, "level", 1)
             block.update(kind="heading", level=min(6, max(1, level)))
+            if item.label == DocItemLabel.TITLE:
+                titles.add(item_id)
         result.append(block)
         recorded.add(item_id)
 
@@ -633,6 +638,11 @@ def render_items(doc, kind, captions, resources, metrics, image_total=0, table_t
         if owned_captions:
             location["caption_ids"] = owned_captions
 
+    # Docling counts the levels of headings without the document's title: both begin at 1. The title stands above them.
+    headings = [block for block in result if block["kind"] == "heading" and block["id"] not in titles]
+    if titles and any(block["level"] == 1 for block in headings):
+        for block in headings:
+            block["level"] = min(6, block["level"] + 1)
     return result, aliases, image_total
 
 
@@ -912,6 +922,93 @@ def repair_pdf_header_spans(doc, source, metrics):
                         corrected.append({"page": page_no, "id": item.self_ref, "row": 0,
                                           "column": cell.start_col_offset_idx, "rowspan": 2})
     metrics["ruled_header_spans"] = corrected
+
+
+def _printed_sizes(page, boxes):
+    """The largest size, in points of the page, of the visible letters and digits whose middle lies in each box (small capitals
+    are set in a smaller size than the first letter), or of its other signs if it has none, or None. A box is in the page as it
+    is seen, from its upper left corner; the page may be turned, and its box may begin elsewhere than at 0,0."""
+    from pypdfium2 import raw
+
+    x0, y0, x1, y1 = page.get_bbox()
+    own = {0: lambda x, y: (x0 + x, y1 - y), 90: lambda x, y: (x0 + y, y0 + x),
+           180: lambda x, y: (x1 - x, y0 + y), 270: lambda x, y: (x1 - y, y1 - x)}[page.get_rotation()]
+    places = [(*map(min, *corners), *map(max, *corners)) for left, top, right, bottom in boxes
+              for corners in [(own(left, top), own(right, bottom))]]
+    largest = [(False, 0)] * len(boxes)      # of each box: whether the sign is a letter or a digit, and its size
+    with closing(page.get_textpage()) as text:
+        for index in range(raw.FPDFText_CountChars(text)):
+            code, sides, matrix = raw.FPDFText_GetUnicode(text, index), [c_double() for _ in range(4)], raw.FS_MATRIX()
+            sign = chr(code) if code <= 0x10ffff else "�"
+            if sign.isspace() or not raw.FPDFText_GetCharBox(text, index, *sides):
+                continue
+            left, right, bottom, top = (side.value for side in sides)
+            x, y = (left + right) / 2, (bottom + top) / 2
+            inside = [n for n, place in enumerate(places) if place[0] <= x <= place[2] and place[1] <= y <= place[3]]
+            if (inside and raw.FPDFTextObj_GetTextRenderMode(raw.FPDFText_GetTextObject(text, index))
+                    not in (raw.FPDF_TEXTRENDERMODE_UNKNOWN, raw.FPDF_TEXTRENDERMODE_INVISIBLE)
+                    and raw.FPDFText_GetMatrix(text, index, matrix)):
+                size = raw.FPDFText_GetFontSize(text, index) * math.hypot(matrix.c, matrix.d)
+                for n in inside:
+                    largest[n] = max(largest[n], (sign.isalnum(), size))
+    return [size if size > 0 else None for _, size in largest]
+
+
+def nest_pdf_headings(items, source):
+    """Docling gives every heading of a PDF level 1. A heading stands under the nearest one above it that is printed larger;
+    a twentieth more is still the same size. A small line right above a larger title (`APPENDIX 1`) is the beginning of that
+    title and has its size. Where the size of any heading is not known (a scanned page) nothing says what that heading and
+    those after it stand under, and the file keeps all its headings at level 1. A project whose title is printed smaller than
+    the others looks like a part of the project before it, so a heading has others under it only where the sizes repeat: the
+    lowest ones under it are printed alike and equally deep, and so are some under another heading beside it, if one is beside
+    it (a line right above another heading, with nothing under it, is none)."""
+    from pypdfium2 import PdfDocument
+
+    headings = [item for item in items if item["kind"] == "heading"]
+    by_page = defaultdict(list)
+    for item in headings:
+        if item["location"].get("bbox"):
+            by_page[item["location"]["page"]].append(item)
+    sizes = {}
+    if by_page:
+        with PdfDocument(source) as pdf:
+            for number, found in by_page.items():
+                with closing(pdf[number - 1]) as page:
+                    boxes = [top_left_box(item["location"]["bbox"], page.get_height()) for item in found]
+                    sizes.update(zip((item["id"] for item in found), _printed_sizes(page, boxes)))
+    if not all(sizes.get(item["id"]) for item in headings):
+        return
+    printed, followed = dict(sizes), set()      # the sizes as they are; the headings with another heading right after them
+    for item, after in zip(items[-2::-1], items[:0:-1]):
+        if item["kind"] == after["kind"] == "heading":
+            sizes[item["id"]] = max(sizes[item["id"]], sizes[after["id"]])
+            followed.add(item["id"])
+    size_of, chains, above = [sizes[item["id"]] for item in headings], [], ()
+    for k, size in enumerate(size_of):
+        while above and size_of[above[-1]] <= size * 1.05:
+            above = above[:-1]
+        chains.append(above)
+        above = (*above, k)
+    holds = set().union(*chains)
+    lowest, beside = defaultdict(list), defaultdict(list)     # (how deep, the size) of the lowest headings under each; the headings under one
+    for k, chain in enumerate(chains):
+        if k in holds or headings[k]["id"] not in followed:
+            beside[chain].append(k)
+        if k not in holds:
+            for upper in chain:
+                lowest[upper].append((len(chain), printed[headings[k]["id"]]))
+
+    def alike(first, second):
+        return first[0] == second[0] and max(first[1], second[1]) <= min(first[1], second[1]) * 1.05
+
+    def clear(k):
+        place, *others = lowest[k]
+        kin = [j for j in beside[chains[k]] if j != k]
+        return all(alike(place, other) for other in others) and (not kin or any(alike(place, other) for j in kin for other in lowest[j]))
+
+    clear_ones = {k for k in holds if clear(k)}
+    for item, chain in zip(headings, chains):
+        item["level"] = min(6, 1 + len(clear_ones.intersection(chain)))
 
 
 def text_held_by_cells(text, texts):
@@ -1276,7 +1373,9 @@ def convert_pdf_windows(converter, source, metrics, tokenizer_file):
     for item in items:
         item["id"] = final.get(item["id"], item["id"])
     chunks = [[final.get(ref, ref) for ref in chunk] for chunk in chunks]
-    return order_pdf_items(items, scans, sizes, metrics), chunks
+    items = order_pdf_items(items, scans, sizes, metrics)
+    nest_pdf_headings(items, source)
+    return items, chunks
 
 
 def chunk_document(doc, items, aliases, tokenizer_file, limit=ITEM_LIMIT):

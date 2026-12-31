@@ -826,7 +826,7 @@ def prepare_web(trial, path, kind, digest, epoch, unit, roles, trace, *, deadlin
         outcomes = local.read_pictures(document, roles, path, digest, local.operation(trace, kind, reader=READER),
                                        normalized_slots=normalized)
         body, spans = docling_web_trial.publish_body(records, pieces, document, outcomes, name + ".assets")
-        if not document.rendered.has_native_text and not any("text" in o for o in outcomes):
+        if not document.rendered.has_native_text and not any("text" in o or o.get("reason") in OUTAGE for o in outcomes):
             raise local.LocalDocumentError("visual_unread" if outcomes else "empty_source", "render")
         if trial.default:
             local.note_unread(outcomes)
@@ -925,7 +925,7 @@ NO_LOSS_WITH_IMAGE = frozenset({"model_not_configured", "egress_not_allowed", "s
 
 
 def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset(), left_out=frozenset(), scans=frozenset(),
-                      missing=frozenset()):
+                      missing=frozenset(), only_text=frozenset()):
     """Count the PDF crops that the page job did not read (SPEC-090: the ledger of the page job).
 
     The Office readers of the other kinds note a picture they did not read themselves; the PDF crops are read in
@@ -942,7 +942,9 @@ def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset(
     reason that is none with the image kept. A scan whose page has text in the note is no loss, and keeps its reason.
 
     `missing` holds the numbers of the scans whose text is known to be missing from the note: each is counted once, as
-    `text_incomplete`."""
+    `text_incomplete`.
+
+    `only_text` holds the numbers of the pictures that are only text of the note: nothing of them is unread, so none is counted."""
     def counted(picture, reason):
         if picture in left_out and reason in NO_LOSS_WITH_IMAGE and (picture not in scans or picture in no_text):
             return "image_not_kept"
@@ -950,7 +952,7 @@ def note_unread_crops(trial, kind, unread, no_text=frozenset(), local=frozenset(
 
     if trial.default and kind == "pdf":
         for picture, reason in unread.items():
-            if picture in local and reason in OUTAGE | SETTINGS:
+            if picture in only_text or picture in local and reason in OUTAGE | SETTINGS:
                 continue
             if reason not in OUTAGE:
                 nothing_there = picture in no_text and reason not in SETTINGS
@@ -1145,6 +1147,10 @@ def prepare_office(
                 else:
                     scan_merge.trace_single(trace, [i for i in items if i["location"].get("page") == page],
                                             "page", page, page in (local or {}))
+        # While the page model is away or not set up a picture waits for it as any other does: those are not looked at.
+        only_text = office.only_text(admission, items, {
+            picture for picture, reason in unread.items() if reason not in OUTAGE | SETTINGS
+        }) if trial.default and kind == "pdf" else frozenset()
         office.to_original_points(admission, records, reply["metrics"])
         scans = office.scans_by_number(items) if kind == "pdf" else {}
         no_text = office.scans_without_text(items, admission) if kind == "pdf" else frozenset()
@@ -1155,6 +1161,7 @@ def prepare_office(
             set(scans),
             {number for number in no_text if scans[number]["location"]["page"] in admission.recognised}
             | office.turned_scans(scans, admission, local),
+            only_text,
         )
         if left_out_count := sum(1 for item in items if item.get("left_out")):
             trace(8, "DOCLING_PICTURES_LEFT_OUT", kind=kind, count=left_out_count)

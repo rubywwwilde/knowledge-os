@@ -5,7 +5,8 @@ from contextvars import ContextVar
 from itertools import count
 from uuid import uuid4
 
-from .page_gate import KEYS
+from . import page_spend
+from .page_gate import KEYS, LIMIT
 
 
 _unit = ContextVar("vision_unit", default=None)
@@ -15,7 +16,7 @@ current = ContextVar("vision_request", default=None)
 
 @contextmanager
 def unit(trace):
-    with _unit.set((trace, count(1))):
+    with _unit.set((trace, count(1))), page_spend.counting(trace):
         yield
 
 
@@ -41,6 +42,8 @@ def _result(reason):
                   "page_not_authorized", "visual_unit_not_authorized", "model_request_invalid",
                   "egress_not_allowed", "model_abstained", "native_text_repeated", "model_output_limit", *KEYS):
         outcome = "refused"
+    elif reason in LIMIT:
+        outcome, reason = "refused", "budget"
     elif reason == "model_timeout":
         outcome = "timeout"
     elif reason == "model_answer_truncated":

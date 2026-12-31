@@ -350,11 +350,11 @@ describe("The folder watch", () => {
       )
       // Whoever runs as root reads everything, so nothing is locked for them.
       const locked = process.getuid?.() === 0 ? [] : [
-        { path: "locked.md", reason: "The server isn't allowed to read it." },
-        { path: "private", reason: "The server isn't allowed to read it." }
+        { path: "locked.md", kind: "file" as const, reason: "The server isn't allowed to read it." },
+        { path: "private", kind: "folder" as const, reason: "The server isn't allowed to read it." }
       ]
       assert.deepStrictEqual(result.notRead, [
-        { path: "link.md", reason: "It is a symbolic link, and the folder watch doesn't follow links." },
+        { path: "link.md", kind: "left_out", reason: "The app doesn't follow links." },
         ...locked
       ])
       // Nothing is known about the locked file or the files in the locked folder: none is gone.
@@ -676,7 +676,8 @@ describe("The folder watch", () => {
       yield* fs.writeFileString(record, "not what the server wrote")
       const { lines, result } = yield* logged(unchanged(run))
       assert.deepStrictEqual(result, [["film.mp4", "notes.md"], []])
-      assert.include(lines.join("\n"), `${record}, can't be used`)
+      assert.include(lines.join("\n"), "watched-files.sqlite, can't be used")
+      assert.notInclude(lines.join("\n"), record)
       assert.deepStrictEqual(yield* files, recorded)
     }))
 
@@ -833,7 +834,12 @@ describe("The folder watch", () => {
       const damaged = yield* unchanged(Effect.flip(pass(root)))
       assert.include(damaged.reason, "can't be read")
       yield* fs.remove(list)
-      assert.include((yield* unchanged(Effect.flip(pass(root)))).reason, names)
+      const lacking = yield* unchanged(Effect.flip(pass(root)))
+      assert.include(lacking.reason, names)
+      // The log is told the same without the folder's name and without the place of the list.
+      assert.strictEqual(lacking.logged?.includes(`watched-folders.json, doesn't name ${folder?.id}, which the Lake`), true)
+      assert.notInclude(lacking.logged ?? "", folder?.name ?? "-")
+      assert.notInclude(lacking.logged ?? "", list)
       // As after a power cut that lost the list's last writing.
       yield* fs.writeFileString(list, JSON.stringify({ folders: [] }))
       assert.include((yield* unchanged(Effect.flip(pass(root)))).reason, names)
@@ -1498,9 +1504,10 @@ describe("The folder watch", () => {
       // One version: the bytes of a version are in the blob store before the Lake records it, and
       // the blob store has the whole file's bytes and no others.
       assert.deepStrictEqual((yield* fs.readDirectory(blobs.directory)).sort(), ["incoming", whole.slice("sha256:".length)].sort())
-      // The log named it once while it was being written, and not as something it couldn't read.
-      assert.strictEqual(lines.filter((line) => line.includes("still being written: \"download.mp4\"")).length, 1)
-      assert.isFalse(lines.some((line) => line.includes("couldn't read")))
+      // The log told of it once while it was being written, and not as something it couldn't read, and never by its name.
+      assert.strictEqual(lines.filter((line) => line.includes("1 file still being written.")).length, 1)
+      assert.isFalse(lines.some((line) => / [1-9]\d* not read/.test(line)))
+      assert.isFalse(lines.some((line) => line.includes("download.mp4")))
     }).pipe(Effect.scoped))
 
   withFolder("comes back for a file it left, though nothing more changes in the folder", (root) =>
@@ -1579,16 +1586,16 @@ describe("The folder watch", () => {
         Effect.provideService(Clock.Clock, behind),
         Effect.provide(log)
       )
-      const warnings = (name: string) => lines.filter((line) => line.includes("ahead of the server's clock") && line.includes(name))
+      const warnings = () => lines.filter((line) => line.includes("Folder watch: 1 file last written at a time that is ahead of the server's clock."))
 
       yield* write(root, "notes.md", "# Notes")
       yield* Queue.offer(reports, report("notes.md"))
-      yield* eventually(Effect.sync(() => warnings("notes.md").length > 0))
-      // Another change brings another pass, which leaves both files and names only the new one.
+      yield* eventually(Effect.sync(() => warnings().length === 1))
+      // Another change brings another pass, which leaves both files and tells only of the new one.
       yield* write(root, "report.docx", "a report")
       yield* Queue.offer(reports, report("report.docx"))
-      yield* eventually(Effect.sync(() => warnings("report.docx").length > 0))
-      assert.strictEqual(warnings("notes.md").length, 1)
+      yield* eventually(Effect.sync(() => warnings().length === 2))
+      assert.isFalse(lines.some((line) => line.includes("notes.md") || line.includes("report.docx")))
       assert.deepStrictEqual(yield* files, [])
     }).pipe(Effect.scoped))
 

@@ -14,10 +14,11 @@ import json
 import os
 from pathlib import Path
 import re
+import zipfile
 
 import pytest
 
-from memory_os import visual_input
+from memory_os import not_run, visual_input
 from memory_os.converters import docling_comparison as cmp
 from memory_os.converters import docling_office_trial as office
 from memory_os.model_roles import ModelRoles, Role
@@ -130,12 +131,85 @@ def test_an_xlsx_with_a_chart_and_a_chart_sheet_is_converted_unchecked_and_its_t
         "comparison_office_sheet_drawing_ownership", "comparison_office_sheet_kind"}
 
 
-def test_eighteen_png_pictures_in_a_docx_read_sixteen_and_note_two_picture_limit(tmp_path, monkeypatch, stub_page_job):
-    data = files.docx(["Plates follow."], pictures=[files.png(n) for n in range(1, 19)])
-    markdown, receipt, events = convert(tmp_path, "docx", data, monkeypatch=monkeypatch)
-    assert receipt["office"]["pruned"] == {"picture_limit": 2}
-    assert receipt["office"]["readings"] == len(stub_page_job) == 16
-    assert markdown.count("![") == 16
+def deck_of(count, in_template=0):
+    """A slide for each picture, with a title above it and a speaker note. `in_template` more pictures stand on their common layout."""
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    deck = Presentation()
+    for number in range(1, count + 1):
+        slide = deck.slides.add_slide(deck.slide_layouts[5])
+        slide.shapes.title.text = f"Plate {number}"
+        slide.shapes.add_picture(io.BytesIO(files.png(number)), Inches(1), Inches(2), Inches(3), Inches(2))
+        slide.notes_slide.notes_text_frame.text = f"Said beside plate {number}."
+    layout = deck.slide_layouts[5]
+    for number in range(in_template):
+        shape = copy.deepcopy(deck.slides[0].shapes[-1]._element)
+        shape.blipFill.blip.rEmbed = layout.part.get_or_add_image_part(io.BytesIO(files.png(100 + number)))[1]
+        layout.shapes._spTree.append(shape)
+    out = io.BytesIO()
+    deck.save(out)
+    return out.getvalue()
+
+
+def document_of(count):
+    """A paragraph before each picture."""
+    data = files.docx([f"Plate {n} follows." for n in range(1, count + 1)], pictures=[files.png(n) for n in range(1, count + 1)])
+    with zipfile.ZipFile(io.BytesIO(data)) as source:
+        parts = {name: source.read(name) for name in source.namelist()}
+    body = parts["word/document.xml"].decode()
+    paragraphs = re.findall(r"<w:p>.*?</w:p>", body)
+    paired = "".join(text + picture for text, picture in zip(paragraphs[:count], paragraphs[count:], strict=True))
+    parts["word/document.xml"] = body.replace("".join(paragraphs), paired).encode()
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as target:
+        for name, value in parts.items():
+            target.writestr(name, value)
+    return out.getvalue()
+
+
+def not_read(number):
+    return f"*Picture {number} not read: at most 16 pictures of a file are read.*"
+
+
+@pytest.mark.parametrize("kind, make", [("pptx", deck_of), ("docx", document_of),
+                                        ("xlsx", lambda count: files.xlsx(pictures=[files.png(n) for n in range(1, count + 1)]))])
+def test_of_twenty_pictures_sixteen_are_read_and_each_of_the_others_says_in_its_place_that_it_was_not(
+        tmp_path, monkeypatch, stub_page_job, kind, make):
+    with not_run.collecting() as counted:
+        markdown, receipt, events = convert(tmp_path, kind, make(20), monkeypatch=monkeypatch)
+    assert counted == {"picture_count_limit": 4} and receipt["office"]["pruned"] == {"picture_count_limit": 4}
+    assert receipt["office"]["readings"] == len(stub_page_job) == 16 and markdown.count("![") == 16
+    assert re.findall(r"^\*Picture .*$", markdown, re.M) == [not_read(n) for n in range(17, 21)]
+    assert receipt["status"] == "ready" and not receipt["office"]["preflight"].keys() & {"beyond"}
+    if kind == "xlsx":
+        assert markdown.index("Reading of picture 16.") < markdown.index(not_read(17))
+        place = [row["location"] for row in receipt["items"] if row["kind"] == "picture"][16]
+        assert (place["sheet"], place["sheet_name"]) == (1, "Stock")
+        return
+    for number in range(17, 21):
+        before = markdown.index(f"Plate {number}" + (" follows." if kind == "docx" else "\n"))
+        after = markdown.index(f"Said beside plate {number}." if kind == "pptx" else f"Plate {number + 1} follows.") if (
+            kind == "pptx" or number < 20) else len(markdown)
+        assert before < markdown.index(not_read(number)) < after, number
+    # A picture past the limit is no picture that the reader refused, so an earlier reading of the same file still compares with this one:
+    # a Word file's receipt always named them, those of the other kinds never did.
+    assert set(receipt["office"]["unread"].values()) == ({"picture_count_limit"} if kind == "docx" else set())
+    assert len(receipt["office"]["slots"]) == 16
+
+
+@pytest.mark.parametrize("on_slides, lost", [(3, 0), (15, 0), (20, 4)])
+def test_the_pictures_of_a_template_take_no_place_of_those_on_the_slides(tmp_path, monkeypatch, stub_page_job, on_slides, lost):
+    with not_run.collecting() as counted:
+        markdown, receipt, events = convert(tmp_path, "pptx", deck_of(on_slides, in_template=2), monkeypatch=monkeypatch)
+    assert +counted == ({"picture_count_limit": lost} if lost else {}) and receipt["office"]["ownership"] == "checked"
+    assert markdown.count("![") == len(stub_page_job) == on_slides - lost and markdown.count("not read") == lost
+
+
+def test_sixteen_pictures_are_all_read_and_nothing_is_said(tmp_path, monkeypatch, stub_page_job):
+    with not_run.collecting() as counted:
+        markdown, receipt, events = convert(tmp_path, "pptx", deck_of(16), monkeypatch=monkeypatch)
+    assert counted == {} and "not read" not in markdown and len(stub_page_job) == 16 and receipt["office"]["ownership"] == "checked"
 
 
 def test_an_emf_picture_in_a_docx_is_noted_picture_unsupported(tmp_path, monkeypatch, stub_page_job):
@@ -155,8 +229,6 @@ def test_an_emf_picture_in_a_pptx_is_pruned_and_the_other_pictures_are_still_rea
 
 
 def zipfile_names(data):
-    import zipfile
-
     return zipfile.ZipFile(io.BytesIO(data)).namelist()
 
 

@@ -249,12 +249,12 @@ const live = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Scope.Sc
 
 // Which tools only read, which only add, and which change nothing more when
 // repeated. The rest overwrite or remove.
-const readTools = ["workspace_health", "get_object", "list_objects", "list_types", "get_properties", "read_file", "processing", "read_note", "search", "read_citation"]
+const readTools = ["workspace_health", "get_object", "list_objects", "list_types", "get_properties", "read_file", "processing", "read_note", "search", "read_citation", "watched_folders"]
 // `answer` (SPEC-091) reads too, but each call writes anew and spends, and the passages may go to a cloud model.
 const answerTool = "answer"
-const addingTools = ["create_object", "create_type", "create_property", "add_property", "add_value", "restore"]
+const addingTools = ["create_object", "create_type", "create_property", "add_property", "add_value", "restore", "look_in_folder"]
 const repeatableTools = [
-  ...readTools, "add_property", "rename", "set_type", "remove_value", "set_text", "trash", "restore"
+  ...readTools, "add_property", "rename", "set_type", "remove_value", "set_text", "trash", "restore", "look_in_folder"
 ]
 // The inbox's tools (McpInbox.ts, tested in McpInbox.test.ts): readers, decisions that change the inbox only, and the apply.
 const inboxReadTools = ["inbox_list", "inbox_show", "registry_show", "types_preview", "graph_run_status"]

@@ -50,24 +50,24 @@ import {
   Queue,
   Ref,
   Result,
-  Schedule,
   Schema,
   Stream
 } from "effect"
-import { failure, type Guard, Intake, reason as storageCode } from "./Intake.ts"
+import { failure, type Guard, Intake, ofStorage, reason as storageCode } from "./Intake.ts"
 import { BlobStore } from "./BlobStore.ts"
+import { datedAhead, emptyInstead, Fault, fault, faultOf, sourceFault } from "./FolderFaults.ts"
 import * as FolderListing from "./FolderListing.ts"
 import { CurrentWorkspace } from "./Workspace.ts"
-import { findDisk, FolderAccess, GiveWay, HeldUp, notOpened, onDisk, othersFirst, patiently, slowWalk, stopped } from "./FolderWatchAccess.ts"
+import { findDisk, FolderAccess, GiveWay, HeldUp, notOpened, onDisk, othersFirst, patiently, slowRead, slowSave, slowWalk, stopped } from "./FolderWatchAccess.ts"
 import { checkStorage, type Said } from "./FolderWatchStorage.ts"
 import { pipelineTrace } from "./PipelineProcess.ts"
 import { updatePaused } from "./UpdatePause.ts"
 import * as Look from "./Look.ts"
 import * as Reconcile from "./Reconcile.ts"
 import type { Registration } from "./PipelineQueue.ts"
-import { attempt, Unreadable } from "./Unreadable.ts"
+import { attempt, Unreadable, whyNot } from "./Unreadable.ts"
 import { type Found, type Reason, toRemember, WatchedFiles, whyRead } from "./WatchedFiles.ts"
-import { recognise, WatchedFolders } from "./WatchedFolders.ts"
+import { recognise, see, WatchedFolders } from "./WatchedFolders.ts"
 import { reportingStoreErrors } from "./LakeStoreError.ts"
 import * as nodeFs from "node:fs/promises"
 
@@ -162,9 +162,9 @@ export interface PassResult {
   readonly moved: number
   readonly newVersions: number
   readonly gone: number
-  // What the pass couldn't read or couldn't record, each with the reason, in the order of their
-  // paths. The Lake's files at these paths were left as they were.
-  readonly notRead: ReadonlyArray<{ readonly path: string; readonly reason: string }>
+  // What the pass couldn't read, left out or couldn't record, in the order of their paths. The
+  // Lake's files at these paths were left as they were.
+  readonly notRead: ReadonlyArray<NotRead>
   // The files that weren't settled, in the order of their paths, each with when it was last
   // written to, or came to its place, in milliseconds since 1970. The pass left them as the Lake
   // has them: none is new yet, none has a new version, and none is gone.
@@ -174,9 +174,21 @@ export interface PassResult {
   readonly left: ReadonlyArray<Away>
 }
 
+export interface NotRead {
+  readonly path: string
+  // `refused` is a file whose name the Lake doesn't take.
+  readonly kind: FolderListing.NotRead["kind"] | "refused"
+  // Why, in words that name no path of this computer and no object.
+  readonly reason: string
+  // The class of the Lake's refusal, for the log: its words may name the file.
+  readonly refusal?: string | undefined
+}
+
 export interface NotSettled {
   readonly path: string
   readonly writtenAt: number
+  // The pass read nothing of it, so `inFolder` is without it.
+  readonly isUnread?: boolean | undefined
 }
 
 // A file that isn't where the Lake has it.
@@ -205,6 +217,10 @@ export interface Asked {
   // The ID of the run (Caller.ts), a new one when left out, and the folder's object, for the log.
   readonly run?: string | undefined
   readonly folderId?: string | undefined
+  // Done once the folder, the app's storage as a whole and the list of folders have been found in order.
+  readonly entered?: Effect.Effect<void> | undefined
+  // Done once the file at this path has been copied.
+  readonly copied?: ((path: string) => Effect.Effect<void>) | undefined
 }
 
 // Now, in milliseconds of the clock that nobody can set: it says how long ago something was, not when.
@@ -212,6 +228,9 @@ const moment = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_
 
 // How many files are read into the blob store at a time.
 const readsAtOnce = 4
+
+// The steps in which a file has been read and is being saved (BlobStore.ts, `put`).
+const saving: ReadonlySet<string> = new Set(["copy", "publication", "final"])
 
 // Makes one change to the files of the folder `folderId`.
 const change = (folderId: string, next: Reconcile.Change) =>
@@ -378,12 +397,7 @@ const stillAway = Effect.fnUntraced(function*(root: string, left: ReadonlyArray<
 const isEmptyInstead = Effect.fnUntraced(function*(root: string) {
   const folders = yield* WatchedFolders
   const store = yield* LakeStore
-  const seen = yield* attempt(async () => {
-    const path = await nodeFs.realpath(root)
-    const stats = await nodeFs.stat(path, { bigint: true })
-    // As the list of watched folders has it (WatchedFolders.ts).
-    return { path, directory: stats.birthtimeNs === 0n ? null : `${stats.ino}@${stats.birthtimeNs}` }
-  })
+  const seen = yield* see(root)
   const known = recognise(yield* folders.list, seen)
   return known !== undefined && known.directory !== seen.directory &&
     store.run(Queries.filesIn, known.folderId).some((file) => !file.gone)
@@ -445,11 +459,12 @@ export const passOver = Effect.fn("FolderWatch.pass")(function*(root: string, as
   initial.stage = "scan"
   yield* checked(initial, blobs.guard)
   // Before the server writes down which directory the folder is now.
-  if (listing.files.length === 0 && listing.notRead.length === 0 && (yield* onDisk(root, othersFirst)(isEmptyInstead(root)))) {
-    return yield* new Unreadable({ code: null, reason: "An empty folder is at its place." })
+  if (listing.files.length === 0 && listing.notRead.length === 0 && (yield* onDisk(root, () => othersFirst)(isEmptyInstead(root)))) {
+    return yield* new Unreadable({ code: emptyInstead, reason: "An empty folder is at its place." })
   }
   // It may ask the disks of the other folders too.
-  const folderId = yield* onDisk(root, othersFirst)(folders.folderAt(root)).pipe(Effect.provideService(Caller, caller))
+  const folderId = yield* onDisk(root, () => othersFirst)(folders.folderAt(root)).pipe(Effect.provideService(Caller, caller))
+  if (asked.entered !== undefined) yield* asked.entered
   const files = store.run(Queries.filesIn, folderId)
   const live = new Map(files.filter((file) => !file.gone).map((file) => [file.id, file]))
   const passOp = new Intake(folderId, caller.run)
@@ -463,7 +478,7 @@ export const passOver = Effect.fn("FolderWatch.pass")(function*(root: string, as
   // them were read, by the reason.
   const known: Array<Found> = []
   const readFor = { NotRemembered: 0, LooksDifferent: 0, ReadTooSoon: 0, NoBlob: 0 }
-  const notYet = (path: string, writtenAt: number) => ({ entries: [], notRead: [], notSettled: [{ path, writtenAt }] })
+  const notYet = (path: string, writtenAt: number) => ({ entries: [], notRead: [], notSettled: [{ path, writtenAt, isUnread: true }] })
   const read = yield* Effect.forEach(
     listing.files,
     Effect.fnUntraced(function*(found) {
@@ -482,13 +497,16 @@ export const passOver = Effect.fn("FolderWatch.pass")(function*(root: string, as
       attempts.set(found.path, op)
       const content = trusted !== undefined
         ? { contentId: trusted.contentId, size: found.size }
-        : yield* onDisk(root)(Effect.gen(function*() {
+        : yield* onDisk(root, () => saving.has(op.stage) ? slowSave : slowRead)(Effect.scoped(Effect.gen(function*() {
           const giveWay = yield* GiveWay
           const context = yield* Effect.context<never>()
-          op.between = () => Effect.runPromiseWith(context)(giveWay)
+          // The wait between two parts ends with the read it is a part of.
+          const ended = yield* Effect.acquireRelease(Effect.sync(() => new AbortController()), (read) => Effect.sync(() => read.abort()))
+          op.between = () => Effect.runPromiseWith(context)(giveWay, { signal: ended.signal })
           return yield* blobs.put(`${root}/${found.path}`, found.look, op)
-        }))
+        })))
       if (trusted === undefined) {
+        if (asked.copied !== undefined) yield* asked.copied(found.path)
         readFor[why ?? "NoBlob"] += 1
         verified.set(found.path, op)
       }
@@ -513,22 +531,39 @@ export const passOver = Effect.fn("FolderWatch.pass")(function*(root: string, as
         Effect.catchTag("Changed", (changed) =>
           Effect.succeed(notYet(found.path, Math.max(Look.writtenAt(changed.now), started)))),
         // An unreadable source hides one path. A failed destination must
-        // stop the entire pass and enter the delayed retry loop.
-        Effect.catchIf(() => attempts.get(found.path)?.stage === "source", (error) =>
-          Effect.succeed({
-            entries: [],
-            notRead: [{ path: found.path, reason: error.reason, directory: false }],
-            notSettled: []
-          })
-        )
+        // stop the entire pass and enter the delayed retry loop. The step
+        // `source` reads nothing but the file. The steps after it read it
+        // too, so when one of them fails the file is looked at once more.
+        Effect.catchTag("Unreadable", Effect.fnUntraced(function*(error) {
+          const stage = attempts.get(found.path)?.stage
+          const wrong = stage === "source"
+            ? error
+            : error.store === undefined
+            ? yield* onDisk(root)(sourceFault(`${root}/${found.path}`))
+            : undefined
+          if (wrong === undefined) {
+            return yield* new Unreadable({
+              ...ofStorage(error), ...(stage === "before_copy" ? {} : { path: found.path, size: found.size })
+            })
+          }
+          if (wrong.code === "ENOENT") {
+            // It went away meanwhile, which the next pass judges, unless the whole folder did.
+            yield* onDisk(root)(attempt(() => nodeFs.stat(root)))
+            return notYet(found.path, started)
+          }
+          return { entries: [], notRead: [{ path: found.path, reason: whyNot(wrong.code), kind: "file" as const }], notSettled: [] }
+        }))
       )),
     { concurrency: readsAtOnce }
   )
   const entries = read.flatMap((file) => file.entries)
-  const notRead = [...listing.notRead, ...read.flatMap((file) => file.notRead)]
+  const notRead: Array<NotRead> = [...listing.notRead, ...read.flatMap((file) => file.notRead)]
   const beingWritten = read.flatMap((file) => file.notSettled)
   // What isn't settled is hidden from the comparison, as what couldn't be read is.
-  const hidden = [...notRead, ...beingWritten.map(({ path }) => ({ path, directory: false }))]
+  const hidden = [
+    ...notRead.map(({ kind, path }) => ({ path, directory: kind === "folder" })),
+    ...beingWritten.map(({ path }) => ({ path, directory: false }))
+  ]
 
   const reads = reasons.flatMap(([why, words]) => readFor[why] > 0 ? [`${readFor[why]} ${words}`] : [])
   if (reads.length > 0) {
@@ -608,7 +643,13 @@ export const passOver = Effect.fn("FolderWatch.pass")(function*(root: string, as
           onFailure: (refusal) => Effect.sync(() => {
             if ("id" in next) refused.add(next.id)
             const path = "path" in next ? next.path : pathOf.get(next.id) ?? next.id
-            notRead.push({ path, reason: refusal.message, directory: false })
+            const isName = refusal._tag === "InvalidName" || refusal._tag === "InvalidValue"
+            notRead.push({
+              path,
+              kind: isName ? "refused" : "file",
+              reason: isName ? "The library doesn't take its name." : "The library didn't take the change.",
+              refusal: refusal._tag
+            })
           })
         })
       )
@@ -633,7 +674,7 @@ export const passOver = Effect.fn("FolderWatch.pass")(function*(root: string, as
     moved: done.NewPlacement,
     newVersions: done.NewVersion,
     gone: done.MarkGone,
-    notRead: notRead.map(({ path, reason }) => ({ path, reason })).sort(byPath),
+    notRead: notRead.sort(byPath),
     notSettled: [...beingWritten, ...early].sort(byPath),
     left: left.sort(byPath)
   }
@@ -692,9 +733,8 @@ export const untilRecheck = (recheck: Duration.Duration, took?: Duration.Duratio
     ? recheck
     : Duration.clamp(Duration.times(took, 100), { minimum: recheck, maximum: Duration.times(recheck, 10) })
 
-// The first few of the paths, for a line of the log.
-const some = (paths: ReadonlyArray<string>) =>
-  paths.slice(0, 3).map((path) => JSON.stringify(path)).join(", ") + (paths.length > 3 ? ` and ${paths.length - 3} more` : "")
+// How many files, for a line of the log.
+const files = (count: number) => `${count} ${count === 1 ? "file" : "files"}`
 
 export interface Options {
   // How long the folder has to be quiet before a pass. One change to the folder is often several
@@ -733,21 +773,37 @@ export const classOfCause = (cause: Cause.Cause<unknown>): string => {
   return Cause.hasInterrupts(cause) ? "interrupted" : "unknown"
 }
 
-class Pending extends Schema.TaggedError<Pending, { readonly brand: unique symbol }>()("WatchPending", { message: Schema.String }) {}
+class Pending extends Schema.TaggedError<Pending, { readonly brand: unique symbol }>()("WatchPending", {
+  message: Schema.String,
+  fault: Fault
+}) {}
+
+// A person asked for a look at the folder now (FolderWatches.ts). It ends the wait before the next pass, and cuts none that
+// runs. `isWanted` holds until a pass begins, so asking many times during one brings one more.
+export interface Press {
+  isWanted: boolean
+  readonly signal: Queue.Queue<void>
+}
 
 // What a watch tells whoever started it, so the web app can show how a folder is doing
 // (FolderWatches.ts).
 export interface Report {
   readonly folderId: string
   readonly pending: boolean
+  // A reading of the folder begins, or is put off by an update. It ends with `passed` or `failed`.
+  readonly looking?: ((isLooking: boolean) => Effect.Effect<void>) | undefined
+  // The reading has got past what `failed` told last, though it isn't over yet.
+  readonly over?: Effect.Effect<void> | undefined
   // A pass was made, at `at` in milliseconds since 1970.
   readonly passed: (result: PassResult, at: number) => Effect.Effect<void>
-  // No pass could be made over the folder, and why. The watch tries again in a minute.
-  readonly failed: (reason: string) => Effect.Effect<void>
+  // No pass could be made over the folder, and why, in words for the log and for the web app and MCP (FolderFaults.ts). The
+  // watch tries again in a minute.
+  readonly failed: (reason: string, fault: Fault) => Effect.Effect<void>
   // What holds the watch up now, though it goes on by itself. Null when nothing does any more.
   readonly held?: ((reason: string | null) => Effect.Effect<void>) | undefined
   // The first pass that succeeded after a pass that died with a defect: the folder's versions are offered to the pipeline again.
   readonly recovered?: Effect.Effect<void> | undefined
+  readonly press?: Press | undefined
 }
 
 // Watches the folder at `root`, its real path, until it is interrupted: a pass now, another after
@@ -799,14 +855,44 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
     let isReported = false
     // Why no pass can be made. The log says the same again only after a pass, because the watch finds out the same every minute.
     let lacked: string | undefined
-    const lacks = Effect.fnUntraced(function*(reason: string, next: string) {
+    // Whether the reading that runs has found the folder, the storage and the list in order, and whether what was wrong at the
+    // last try was one of them: that is over then. What came later is over once the file it came at is copied. So a fault that
+    // lasts is told all the time, and one that was put right only until the reading is past it.
+    let hasEntered = false
+    let wrong = report?.pending === true ? { isEarly: true, file: undefined as string | undefined } : undefined
+    const over = Effect.suspend(() => {
+      wrong = undefined
+      return report?.over ?? Effect.void
+    })
+    const entered = Effect.suspend(() => {
+      hasEntered = true
+      return wrong?.isEarly === true ? over : Effect.void
+    })
+    const copied = (path: string) => Effect.suspend(() => wrong?.file === path ? over : Effect.void)
+    const failed = (reason: string, fault: Fault) => Effect.suspend(() => {
+      wrong = { isEarly: !hasEntered, file: fault.file?.path }
+      return report === undefined ? Effect.void : report.failed(reason, fault)
+    })
+    const lacks = Effect.fnUntraced(function*(reason: string, fault: Fault, next: string) {
       if (reason !== lacked) {
         yield* Effect.logWarning(
           `Folder watch made no pass over the watched folder: ${redact ? "Folder unavailable." : reason} ${next}`
         )
       }
       lacked = reason
-      if (report !== undefined) yield* report.failed(reason)
+      yield* failed(reason, fault)
+    })
+    // The wait before another try, which a person can end.
+    const press = report?.press
+    const pause = press === undefined ? Effect.sleep(retry) : Effect.raceFirst(
+      Effect.sleep(retry),
+      Effect.gen(function*() { while (!press.isWanted) yield* Queue.take(press.signal) })
+    )
+    const looking = (isLooking: boolean) => report?.looking === undefined ? Effect.void : report.looking(isLooking)
+    const begins = Effect.suspend(() => {
+      if (press !== undefined) press.isWanted = false
+      hasEntered = false
+      return looking(true)
     })
     // What holds the watch up now, though it goes on by itself (FolderWatchAccess.ts), what did since the last pass, and what
     // the log has said of it. The log says a reason again only after a pass that it didn't hold up: a slow disk holds up every
@@ -846,15 +932,17 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
         said = check.said
         isReported = false
       }
-      if (check.problem !== null) return yield* new Pending({ message: check.problem })
+      if (check.problem !== null) return yield* new Pending({ message: check.problem, fault: check.fault ?? fault("app_error") })
       return check.run
     })
     const look = Effect.fnUntraced(function*(native: { readonly failed: boolean }) {
       // Debounce can flush its last event when the native stream fails.
       // Drop that event, including a failure during storage resolution.
       if (native.failed) return
+      yield* begins
       if (!updatePaused()) yield* opened
       if (updatePaused()) {
+        yield* looking(false)
         // SPEC-324, B5: while an update closes the app no pass is made and no file is read; the pass comes again soon after.
         yield* askAgain(Duration.seconds(5), Duration.seconds(5))
         return
@@ -868,7 +956,9 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
         left: yield* Ref.get(left),
         catchUpRenames: catchingUp,
         run,
-        folderId
+        folderId,
+        entered,
+        copied
       }))
       yield* Ref.set(left, result.left)
       if (catchingUp !== undefined) {
@@ -880,13 +970,17 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
       const before = yield* Ref.getAndSet(reported, notRead)
       if (changed(result) || before !== notRead) {
         yield* Effect.logInfo(summary(result))
-        for (const { path, reason } of result.notRead) {
-          yield* Effect.logWarning(redact ? "Folder watch could not read an entry." : `Folder watch couldn't read ${JSON.stringify(path)}: ${reason}`)
+        // The log names no file: how many there are, for each reason. The folder's page names the first of them (FolderWatches.ts, `states`).
+        const reasons = new Map<string, number>()
+        for (const { reason, refusal } of result.notRead) {
+          const why = refusal === undefined ? reason : `${reason} (${refusal})`
+          reasons.set(why, (reasons.get(why) ?? 0) + 1)
         }
+        for (const [reason, count] of reasons) yield* Effect.logWarning(`Folder watch: ${count} not read: ${reason}`)
       }
 
       // A file that isn't settled is no fault, and most are a save of a moment ago that the next
-      // pass records: the log doesn't name those. It names a file once, as information, when a
+      // pass records: the log doesn't count those. It counts a file once, as information, when a
       // second pass leaves it and it was written to in between: that one is being written slowly,
       // and someone may wonder why the Lake doesn't have it yet. A file written at a time ahead of
       // the server's clock is a fault of the clock, and waits until the clock has passed that
@@ -896,7 +990,17 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
       hasPassed = true
       for (const reason of told) if (!heldSince.has(reason)) told.delete(reason)
       heldSince.clear()
-      if (report !== undefined) yield* report.passed(result, now)
+      wrong = undefined
+      // A file that waits for the clock isn't taken in soon, and is told like one that couldn't be read.
+      const isAhead = ({ writtenAt }: NotSettled) => writtenAt > now + Duration.toMillis(settle)
+      if (report !== undefined) {
+        yield* report.passed({
+          ...result,
+          notRead: [...result.notRead, ...result.notSettled.filter(isAhead).map(({ path }) => ({ path, kind: "file" as const, reason: datedAhead }))]
+            .sort(byPath),
+          notSettled: result.notSettled.filter((file) => !isAhead(file))
+        }, now)
+      }
       if (yield* Ref.getAndSet(afterDefect, false)) {
         // Beside the watch, as its child (a stop interrupts it), and not waited for: a slow or retried lookup never holds the passes.
         if (report?.recovered !== undefined) yield* Effect.forkChild(report.recovered)
@@ -905,23 +1009,23 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
       const waits = new Map<string, { readonly writtenAt: number; readonly named: boolean }>()
       const written: Array<string> = []
       const ahead: Array<string> = []
-      for (const { path, writtenAt } of result.notSettled) {
+      for (const file of result.notSettled) {
+        const { path, writtenAt } = file
         const was = waited.get(path)
         const named = was?.named === true
-        const isAhead = writtenAt > now
         const isWritten = was !== undefined && was.writtenAt !== writtenAt
-        if (!named && isAhead) ahead.push(path)
+        if (!named && isAhead(file)) ahead.push(path)
         else if (!named && isWritten) written.push(path)
-        waits.set(path, { writtenAt, named: named || isAhead || isWritten })
+        waits.set(path, { writtenAt, named: named || isAhead(file) || isWritten })
       }
       yield* Ref.set(waiting, waits)
       const once = `once nothing has written to it for ${Duration.toSeconds(settle)} seconds`
       if (written.length > 0) {
-        yield* Effect.logInfo(`Folder watch: still being written: ${redact ? written.length : some(written)}. A file is recorded ${once}.`)
+        yield* Effect.logInfo(`Folder watch: ${files(written.length)} still being written. A file is recorded ${once}.`)
       }
       if (ahead.length > 0) {
         yield* Effect.logWarning(
-          `Folder watch: last written at a time that is ahead of the server's clock: ${redact ? ahead.length : some(ahead)}. ` +
+          `Folder watch: ${files(ahead.length)} last written at a time that is ahead of the server's clock. ` +
             `A file is recorded ${once}, by the server's clock.`
         )
       }
@@ -960,11 +1064,12 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
     )
     // Watching starts together with the first pass, so a change during that pass brings another.
     const watching = Effect.gen(function*() {
+      yield* begins
       yield* opened
       const run = yield* guard("watch")
       // Starting the native watch opens the folder on the thread that serves everything. So the server first opens it as it
       // reads files, on another thread, and a refusal says why.
-      yield* onDisk(root, noAnswer())(attempt(async () => (await nodeFs.opendir(root)).close()))
+      yield* onDisk(root, noAnswer)(attempt(async () => (await nodeFs.opendir(root)).close()))
       const native = { failed: false }
       yield* askAgain(Duration.zero, recheck)
       // Some backends throw on opening, others fail their stream. Keep both
@@ -979,14 +1084,16 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
             folder_id: folderId, operation_id: run, phase: "pass", step: "watch",
             outcome: "failed", state: "pending", error_class: errorClass
           })
-          return Stream.fail(new Pending({ message: `The server can't watch this folder (${errorClass}).` }))
+          return Stream.fail(new Pending({ message: `The server can't watch this folder (${errorClass}).`, fault: fault("app_error") }))
         }),
         Stream.filter((event) => !leftOut(event.path)),
         Stream.map(() => { isReported = true }),
         Stream.merge(retries),
         Stream.debounce(quiet),
         Stream.merge(overdue),
-        Stream.runForEach((after) => after === undefined || after === passes ? look(native) : Effect.void)
+        Stream.merge(press === undefined ? Stream.empty : Stream.map(Stream.fromQueue(press.signal), () => "pressed" as const)),
+        Stream.runForEach((after) =>
+          (after === "pressed" ? press?.isWanted === true : after === undefined || after === passes) ? look(native) : Effect.void)
       )
     })
     // A pass that failed, whatever the cause, is a failed pass: a typed failure says why itself, a defect (a store error
@@ -1004,23 +1111,29 @@ export const watch = (root: string, options: Options = {}, report?: Report, resu
     }
     // A cause that reaches this handler is a failed pass whatever it holds: a defect, and an inner interruption (class
     // `interrupted`) too. A real stop of the watch's own fiber skips every recovery handler and reaches none.
-    if (report?.pending) yield* Effect.sleep(retry)
+    if (report?.pending) yield* pause
     yield* watching.pipe(
       Effect.catchCause((cause) => {
         const failure = Cause.findErrorOption(cause)
         if (Option.isSome(failure) && failure.value instanceof Pending) {
-          return lacks(failure.value.message, "It tries again in a minute.")
+          return lacks(failure.value.message, failure.value.fault, "It tries again in a minute.")
         }
         const reason = redact ? "Folder unavailable." : why(cause)
-        const typed = Option.isSome(Cause.findErrorOption(cause))
+        const typed = Option.isSome(failure)
+        const error = Option.isSome(failure) && failure.value instanceof Unreadable ? failure.value : undefined
+        const told = error !== undefined ? faultOf(error) : fault(store.isStopped() ? "library_stopped" : "app_error")
+        // The words for a fault of the storage send whoever reads them here for the rest.
+        const code = error?.store === "files" ? ` (${error.code})` : ""
         return Effect.logWarning(
-          `Folder watch made no pass over the watched folder: ${reason} It tries again in a minute.`
+          `Folder watch made no pass over the watched folder: ${(redact ? undefined : error?.logged) ?? reason}${code} It tries again in a minute.`
         ).pipe(
           Effect.andThen(typed ? Effect.void : Ref.set(afterDefect, true)),
-          Effect.andThen(report === undefined ? Effect.void : report.failed(reason))
+          Effect.andThen(failed(reason, told))
         )
       }),
-      Effect.repeat(Schedule.spaced(retry)),
+      Effect.andThen(pause),
+      Effect.forever,
+      Effect.asVoid,
       Effect.provideService(HeldUp, heldUp)
     )
   })

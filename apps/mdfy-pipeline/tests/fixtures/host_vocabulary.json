@@ -1131,6 +1131,7 @@
  ],
  "trace_only_reasons": [
   "not_checked",
+  "picture_count_limit",
   "frame_limit",
   "frame_bytes_limit",
   "frame_time_limit",

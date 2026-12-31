@@ -46,6 +46,8 @@ Tools take IDs, never names. Names may repeat; an ID identifies exactly one obje
 | `read_file` | `id` of a file; optional `version` | The file as JSON, then the bytes of its current version, or of the earlier one that `version` names: as text, a picture or an embedded resource (below) |
 | `file_versions` | `fileId`; optional `version` | The file's versions in the order they were recorded, with the one selected: its original, conversion, description, index and graph (below) |
 | `workspace_health` | `{}` | Active workspace, observation time and read ID, services, queue summaries, model checks, free space and backup evidence |
+| `watched_folders` | `{}` | `folders`: each watched folder with its `state`, why, what couldn't be read there, whether it is being read now (`looking`), the last reading with the number of files the library has from it, and how many files wait for a later one (`waitingCount`). The folder's own path is not given; the paths of what couldn't be read are inside the folder |
+| `look_in_folder` | `folderId` | The folder as it is now, after the server was asked to look into it. Call `watched_folders` until `looking` is false. A folder nobody added in the app is refused |
 | `processing` | `fileIds` and/or `contentIds`: 1 to 200 IDs in all | `pipeline`, and per version its `state`, `final`, `note` and `stages`; `notHeld` (below) |
 | `read_note` | `fileId` or `contentId`; optional `offset`, `maxBytes`, `noteContentId` | The answer as JSON, then one page of the pipeline's note as text (below) |
 | `search` | `query`; optional `limit`, `unitsPerNote`, `versions`, `filters` | `search`, `index`, `engines`, and the best `notes`, each with its best passages (below) |

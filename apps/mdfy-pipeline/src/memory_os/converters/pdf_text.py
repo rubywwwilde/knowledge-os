@@ -16,6 +16,7 @@ from pypdfium2 import raw
 
 from ..language import language_hint
 from ..not_run import note_not_run
+from ..page_gate import OUTAGE
 from ..provenance import NativePage, assemble_body, native_fragments
 from ..visual_evidence import MAX_PAGE_ANSWER, complete_text, validate_visual_answer, validate_visual_shape
 from .pdf_geometry import InspectionLimit, area, contains, overlap, page_objects, union_area, visible_paint
@@ -241,6 +242,7 @@ def extract_text(source: bytes, event, *, page_reader: PageReader | None = None,
         native_pages = []
         visual_answers = {}
         visual_evidence = {}
+        unread = {}      # page -> why the page model did not read it
         eligible = ""
         characters = native_size = additions = calls = 0
         for index in range(page_count):
@@ -352,11 +354,17 @@ def extract_text(source: bytes, event, *, page_reader: PageReader | None = None,
                 if visual_reason != "none":
                     summary["visual_unread"] += 1
                     note_not_run(visual_reason)
+                    unread[number] = visual_reason
                 event(8, "PAGE_FINISHED", function="extract_text", page=number, route=layer.route,
                       outcome=("read" if visual_reason == "none" else "partial" if native else "unread"),
                       reason=visual_reason, duration_ms=int((monotonic() - started) * 1000))
         pages = tuple(native_pages)
         body, spans = ("", []) if layer_only else assemble_body(pages, visual_answers)
+        if not body and not OUTAGE.isdisjoint(unread.values()):
+            # No text at all, and an outage or the limit left a page that can be read later: the note says of each that it was not read.
+            for number, reason in unread.items():
+                start, body = len(body.encode("utf-8")), f"{body}**Page {number} \u00b7 not read: the page could not be read ({reason}).**\n\n"
+                spans.append({"start_byte": start, "end_byte": len(body.encode("utf-8")), "page": number, "eligible": False})
         if not body and not layer_only:
             raise PdfReadError("no_text" if summary["blank"] == page_count else "visual_unread", pages=summary)
         return Extracted(body, eligible, page_count, summary, pages, visual_answers, spans, visual_evidence)

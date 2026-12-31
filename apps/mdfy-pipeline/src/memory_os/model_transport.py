@@ -228,6 +228,8 @@ def exchange(request):
         if len(data) > MAX_RESPONSE:
             return {"error": "model_response_limit"}
         completion = json.loads(data.decode("utf-8"))
+        if receipt is not None and isinstance(completion, dict) and isinstance(completion.get("usage"), dict):
+            receipt["usage"] = completion["usage"]      # what the call cost, whatever became of its answer (`page_spend`)
         choice = completion["choices"][0]
         message = choice["message"]
         if choice.get("finish_reason") != "stop" or message.get("refusal"):

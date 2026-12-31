@@ -386,6 +386,8 @@ def test_the_label_of_a_picture_not_kept_is_no_content_for_a_citation_and_the_wo
                       f"*Full-page scan · page 31 ({picture_labels.not_kept_words(page)})*",
                       f"*No text could be read from the scan on page 3. ({picture_labels.not_kept_words(page)})*"):
             assert citation["is_structure"](label), label
+    for number in (17, None):
+        assert citation["is_structure"](f"*{picture_labels.past_limit_words(number, 16)}*")
     assert not citation["is_structure"]("*Picture 74 is a figure of a harbour*")
     assert citation["is_structure"]("![x](a/b.png)")
     lines = citation["content_lines"]("*Picture 74 (image not kept in this note; see page 7 of the original)*\n\nThe harbour opens at dawn.")

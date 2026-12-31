@@ -24,6 +24,7 @@ from .. import visual_input as visual
 from ..language import language_hint
 from ..not_run import note_not_run
 from ..notes import MAX_MARKDOWN_BYTES, render_note
+from ..page_gate import OUTAGE
 from ..reader import SourceError, _confirm_source, _identity, _regular_file, check_source_identity
 from .docx import shown_media_type
 from .docx_archive import DocxRefusal
@@ -856,7 +857,7 @@ def finish(document, outcomes, kind, digest, trace):
         else:
             raise LocalDocumentError("local_document_note_invalid", "provenance")
     note_unread(outcomes)
-    if not rendered.has_native_text and not readings:
+    if not rendered.has_native_text and not readings and not any(result["reason"] in OUTAGE for result in outcomes):
         raise LocalDocumentError("visual_unread" if rendered.order else "empty_source", "render")
 
     assembled = assemble(rendered.blocks, readings, unread=unread)

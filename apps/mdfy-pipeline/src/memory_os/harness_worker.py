@@ -61,6 +61,12 @@ PASSES_ARCHIVE_MAX_BYTES = 18 * 1024 * 1024     # that, the scripts (about 15 KB
 PILOT_LOCK = threading.Lock()
 PILOT_CHARGED = 0.
 PILOT_DAY = None             # under the `owner` profile: the UTC date PILOT_CHARGED belongs to (amendment 11, part 5)
+PILOT_DEAREST = 0.           # what the dearest picture of that day cost, or of the process (`page_spend`): the next one is booked at no less
+PILOT_HELD = {}              # item -> USD kept free for its description, which is due (`page_spend.hold`); spent by nobody, and of no day
+# Under `owner` the day's count outlives the process: it is on the disk beside the store before a request is sent. `PILOT_COUNT` is (file,
+# trace function), set by the service's `configure_count`; None (a test, a standalone call) keeps the count in memory.
+COUNT_FILE = "spending.json"
+PILOT_COUNT = None
 SANDBOX_LOCK = threading.Lock()
 SANDBOX_ENDPOINT = None      # the verified Docker endpoint `E` of this process (amendment 11, part 4)
 SANDBOX_TIMEOUT = 4
@@ -778,12 +784,80 @@ def _utc_day():
     return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 
 
-def ceiling_left():
+def configure_count(instance, say):
+    """Keep the day's count of this service in its instance folder. `say(importance, block, **facts)` writes a line of the log."""
+    global PILOT_COUNT, PILOT_DAY
+    PILOT_COUNT, PILOT_DAY = (Path(instance) / COUNT_FILE, say), None
+
+
+def _start_day(configured):
+    """Under `owner` and the lock: the UTC day, and at its first use in this process what the disk says was spent on it. A count that
+    cannot be read is taken as the whole limit of now, if it was written today: a higher limit still gives the difference, and the next
+    day starts clean. A missing one is nothing spent."""
+    global PILOT_CHARGED, PILOT_DAY, PILOT_DEAREST
+    day = _utc_day()
+    if day == PILOT_DAY:
+        return day
+    PILOT_DAY, PILOT_CHARGED, PILOT_DEAREST = day, 0., 0.
+    if PILOT_COUNT is None:
+        return day
+    path, say = PILOT_COUNT
+    outcome = "new_day"
+    try:
+        kept = json.loads(path.read_text())
+        written, charged, dearest = kept["day"], kept["charged_usd"], kept["dearest_usd"]
+        if not isinstance(written, str) or None in (_number(charged, float("inf")), _number(dearest, float("inf"))):
+            raise ValueError
+        if written == day:
+            outcome, PILOT_CHARGED, PILOT_DEAREST = "kept", charged, dearest
+    except FileNotFoundError:
+        outcome = "missing"
+    except (OSError, ValueError, KeyError, TypeError):
+        outcome = "damaged"
+        if _touched(path) in (day, None):
+            PILOT_CHARGED = configured
+            _write_count()
+    say(9, "SPENDING_COUNT_STARTED", outcome=outcome, cost_usd=f"{PILOT_CHARGED:.6f}")
+    return day
+
+
+def _touched(path):
+    """The UTC day the file was last written, or None when nobody can say."""
+    try:
+        return datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc).date().isoformat()
+    except (OSError, ValueError):
+        return None
+
+
+def _write_count():
+    """Under the lock: whether the count is on the disk, or needs not to be."""
+    if PILOT_COUNT is None:
+        return True
+    path, say = PILOT_COUNT
+    try:
+        temporary = path.with_name(path.name + ".tmp")
+        with temporary.open("w") as file:
+            json.dump({"day": PILOT_DAY, "charged_usd": PILOT_CHARGED, "dearest_usd": PILOT_DEAREST}, file)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+        folder = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+    except OSError as error:
+        say(10, "SPENDING_COUNT_NOT_WRITTEN", error_class=type(error).__name__)
+        return False
+    return True
+
+
+def ceiling_left(free=False):
     """What remains of the process or UTC-day ceiling `MEMORY_OS_DSH_PILOT_CAP_USD`, in dollars (SPEC-095, part 8): the cap, less
     what is charged, less a cent so that a limit of exactly the remainder never fails `_reserve`'s check by rounding; floored at 0.
     It parses the cap as `_reserve` does and applies the UTC-day reset under the `owner` profile. A missing or invalid cap
-    raises `harness_budget_config`."""
-    global PILOT_CHARGED, PILOT_DAY
+    raises `harness_budget_config`. A `free` recipient, a model on this computer, has the whole cap: it spends nothing, and what the page
+    model or an earlier paid description spent does not hold it up. What is held for the descriptions of other files is not left."""
     cap = os.environ.get(PILOT_CAP_ENV)
     if cap is None or len(cap) > 64 or not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)", cap):
         raise RuntimeError("harness_budget_config")
@@ -792,15 +866,13 @@ def ceiling_left():
         raise RuntimeError("harness_budget_config")
     with PILOT_LOCK:
         if os.environ.get(PROFILE_ENV) == "owner":
-            day = _utc_day()
-            if day != PILOT_DAY:
-                PILOT_DAY, PILOT_CHARGED = day, 0.
-        return max(0., round(float(configured) - PILOT_CHARGED - .01, 6))
+            _start_day(float(configured))
+        return max(0., round(float(configured) - (0. if free else PILOT_CHARGED + sum(PILOT_HELD.values())) - .01, 6))
 
 
 @contextmanager
-def _reserve(limit, margin=None, **bounds):
-    global PILOT_CHARGED, PILOT_DAY
+def _reserve(limit, margin=None, *, free=False, **bounds):
+    global PILOT_CHARGED
     cap = os.environ.get(PILOT_CAP_ENV)
     owner = os.environ.get(PROFILE_ENV) == "owner"
     if cap is None:
@@ -813,16 +885,20 @@ def _reserve(limit, margin=None, **bounds):
     configured = Decimal(cap)
     if not configured > 0:
         raise RuntimeError("harness_budget_config")
+    if free:
+        yield _PilotBudget(limit, margin, **bounds)      # as `ceiling_left`: nothing to hold and nothing to book
+        return
     day = None
     with PILOT_LOCK:
         if owner:
             # The total is the UTC day's: the first reservation of a new day starts from zero (amendment 11, part 5).
-            day = _utc_day()
-            if day != PILOT_DAY:
-                PILOT_DAY, PILOT_CHARGED = day, 0.
-        if PILOT_CHARGED + limit > float(configured):
+            day = _start_day(float(configured))
+        if PILOT_CHARGED + sum(PILOT_HELD.values()) + limit > float(configured):
             raise RuntimeError("harness_budget")
         PILOT_CHARGED += limit
+        if owner and not _write_count():
+            PILOT_CHARGED -= limit
+            raise RuntimeError("harness_budget")      # what is not written down could be spent again after a restart
     budget = _PilotBudget(limit, margin, **bounds)
     try:
         yield budget
@@ -831,6 +907,8 @@ def _reserve(limit, margin=None, **bounds):
             # A settlement of a day that has passed is dropped; it never touches the new day's total.
             if not owner or day == PILOT_DAY:
                 PILOT_CHARGED += budget.charge() - limit
+                if owner:
+                    _write_count()
 
 
 CHILD_PHASES = {"turn/start": "child_started", "turn/end": "child_ended", "step/start": "child_step_start",
@@ -1558,7 +1636,8 @@ def generate(*, view, prompt, boundaries, key, deadline, cancelled, event,
     volumes = []
     # The meter's bounds are the pass's own (B1); a call that gives none is reserved exactly as today.
     bounds = {**({} if max_requests is None else {"max_requests": max_requests}),
-              **({} if request_max_bytes is None else {"max_bytes": request_max_bytes})}
+              **({} if request_max_bytes is None else {"max_bytes": request_max_bytes}),
+              **({"free": True} if recipient.get("free") else {})}
     if bounds:
         reserving = _reserve(limit, uncertain_margin, **bounds)
     else:

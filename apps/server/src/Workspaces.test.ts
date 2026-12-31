@@ -1224,7 +1224,7 @@ describe("the history of a file in an ordinary workspace", () => {
     const other = await mcpAt(port, "/w/b/mcp")
     const tools = await agent.tools()
     assert.include(tools.map((tool) => tool.name), "file_versions")
-    assert.lengthOf(tools, 41)
+    assert.lengthOf(tools, 43)
     // The ordinary install offers the field; the schema of file_versions is the ordinary one.
     assert.property(tools.find((tool) => tool.name === "read_file")!.inputSchema.properties, "version")
     const shape = tools.find((tool) => tool.name === "file_versions")!

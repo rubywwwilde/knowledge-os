@@ -63,6 +63,7 @@ export const stopped = `It has stopped answering. ${whatToDo}`
 export const slowWalk =
   `Looking through it takes long. ${ifAsked("a folder in it")} If a network disk is in it, check that the disk answers.`
 export const slowRead = "Reading it takes long. If it, or a part of it, is on a network disk or in iCloud Drive, check that it answers."
+export const slowSave = "Saving to the app's own storage takes long. Check that its disk answers."
 export const othersFirst =
   "It waits for its turn: other watched folders are being read. If one of them is on a network disk or in iCloud Drive, check that it answers."
 
@@ -123,12 +124,13 @@ const disks = new Map<string, number | undefined>()
 // Gives the turn back and waits for the next, so that others needn't wait for the whole of a large file.
 export const GiveWay = Context.Reference<Effect.Effect<void>>("knowledge-os/server/GiveWay", { defaultValue: () => Effect.void })
 
-// Work on the disk of the folder at `root`, in its turn. `slow` is why it takes longer than the patience when the folder answers.
-export const onDisk = (root: string, slow = slowRead) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+// Work on the disk of the folder at `root`, in its turn. `slow` is why it takes longer than the patience when the folder answers,
+// asked for only then.
+export const onDisk = (root: string, slow: () => string = () => slowRead) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.suspend(() => {
     const disk = disks.get(root)
     const turns = kept(onOneDisk, disk, () => PartitionedSemaphore.makeUnsafe<string>({ permits: 2 }))
-    const why = Effect.map(opens(root, 1), (isOpen) => isOpen ? slow : stopped)
+    const why = Effect.map(opens(root, 1), (isOpen) => isOpen ? slow() : stopped)
     let isMine = false
     let isOver = false
     const end = Effect.suspend(() => {
