@@ -405,10 +405,11 @@ describe("the file of the keys", () => {
 
 describe("the key of a sync", () => {
   const query = (payload: unknown) => new URLSearchParams({ storeId: "x", transport: "ws", payload: encodeURIComponent(JSON.stringify(payload)) }).toString()
-  // The status of the answer to a handshake: 101 when it is taken. `cut` ends when the socket does.
+  // The status of the answer to a handshake: 101 when it is taken. `cut` ends when the socket does. Each has a connection of its own, as in a
+  // browser: the server ends that of a refused one, and Node's shared agent could still take it for the next.
   const handshake = (path: string, headers: Record<string, string> = {}) => new Promise<{ status: number; cut: Promise<void> }>((resolve, reject) => {
     const outgoing = httpRequest({
-      host: "127.0.0.1", port, path,
+      host: "127.0.0.1", port, path, agent: false,
       headers: { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==", ...headers }
     })
     outgoing.on("upgrade", (response, socket) => {
@@ -462,21 +463,27 @@ describe("the key of a sync", () => {
 // ---- A request on its way ------------------------------------------------------------------------------------------------
 
 describe("a request that was let in before the keys changed and has not come whole", () => {
-  // A call of MCP whose last byte waits for `finish`, which gives the status of its answer, or "cut".
+  // A call of MCP whose last byte waits for `finish`, which gives the status of its answer, "no body" when MCP got none, or "cut".
   const held = async (path: string, key?: string, more: Record<string, string> = {}) => {
     const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test-agent", version: "1" } } })
     const outgoing = httpRequest({
       host: "127.0.0.1", port, method: "POST", path,
       headers: { ...(key === undefined ? {} : { authorization: `Bearer ${key}` }), "content-type": "application/json", accept: "application/json, text/event-stream", "content-length": body.length, ...more }
     })
-    const answer = new Promise<number | "cut">((resolve) => {
-      outgoing.on("response", (response) => { response.resume(); resolve(response.statusCode!) })
+    let answered = false
+    const answer = new Promise<number | "no body" | "cut">((resolve) => {
+      outgoing.on("response", (response) => {
+        let text = ""
+        response.on("data", (chunk) => { text += chunk })
+        response.on("end", () => { answered = true; resolve(text.includes("Parse error") ? "no body" : response.statusCode!) })
+        response.on("error", () => resolve("cut"))
+      })
       outgoing.on("error", () => resolve("cut"))
     })
     const open = () => connections().writes() + connections().clients()
     const before = open()
     outgoing.write(body.slice(0, -1))
-    await vi.waitFor(() => expect(open()).toBe(before + 1))
+    await vi.waitFor(() => expect(answered || open() === before + 1).toBe(true))
     return { finish: () => { outgoing.end(body.slice(-1)); return answer } }
   }
 
@@ -490,9 +497,11 @@ describe("a request that was let in before the keys changed and has not come who
     const [former, agent] = [await held("/mcp", owner), await held("/w/team/mcp", key)]
     const next: string = (await post("/access/owner", {}, owner)).json.key
     expect([await former.finish(), await agent.finish()]).toEqual(["cut", 200])
-    const late = [await held("/w/team/mcp", key), await held("/w/team/mcp", key, { connection: "Upgrade", upgrade: "invented" })]
+    const [plain, upgraded] = [await held("/w/team/mcp", key), await held("/w/team/mcp", key, { connection: "Upgrade", upgrade: "invented" })]
     await post("/access/keys/remove", { id }, next)
-    expect(await Promise.all(late.map((each) => each.finish()))).toEqual(["cut", "cut"])
+    expect(await plain.finish()).toBe("cut")
+    // Node 24 gives a request that asks for an upgrade no body: it's answered at once and does nothing. In Node 26 it waits for its last byte.
+    expect(["cut", "no body"]).toContain(await upgraded.finish())
   })
 })
 
