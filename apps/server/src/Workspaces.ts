@@ -13,7 +13,8 @@
 //   GRAPH_DATA_DIR with no change of its own; its requests run in the context its stack was built with.
 //
 // The wall protects against an accident: no route, tool, page or child of one workspace reads another's stores. It is not a
-// wall against the server's own user, who owns every workspace.
+// wall against the server's own user, who owns every workspace. Once access keys are on (Access.ts), the dispatcher asks each
+// request for one before it looks anything up, so an agent's key opens its own workspace alone.
 //
 // A workspace's handler is its router's (`asHttpEffect`): it fails with whatever its routes fail with, a route not found
 // included, and the HTTP server turns that into the answer, as under `HttpRouter.serve`. So its error channel is `unknown`.
@@ -24,6 +25,7 @@ import { Cause, Clock, Config, ConfigProvider, Context, DateTime, Effect, Exit, 
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { randomInt, randomUUID } from "node:crypto"
 import * as fs from "node:fs/promises"
+import * as Access from "./Access.ts"
 import { AppUpdateRoutes } from "./AppUpdate.ts"
 import { BlobStore, blobDir } from "./BlobStore.ts"
 import { acceptsBrowserWrite, browserReplica, fromBrowser, protectedReplica } from "./BrowserReplica.ts"
@@ -390,7 +392,7 @@ export const workspaceOf = (
 // ---- The server's workspaces --------------------------------------------------------------------------------------------
 
 export interface Workspaces {
-  // Every request: the local-only check, then the registry's routes or the workspace the address names.
+  // Every request: the local-only check, the access key, then the registry's routes or the workspace the address names.
   readonly dispatcher: Effect.Effect<HttpServerResponse.HttpServerResponse, unknown, HttpServerRequest.HttpServerRequest | Scope.Scope>
   // The workspaces running now, the default first, then by creation.
   readonly list: Effect.Effect<ReadonlyArray<Workspace>>
@@ -570,6 +572,25 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>, checkInput?: WatchPo
       })
     const one = Semaphore.makeUnsafe(1)
     const extraHost = yield* LocalOnly.allowedHost
+    const access = Access.make(state)
+    const pages = Option.isNone(webRoot) ? undefined : yield* WebApp.pages(webRoot.value)
+
+    // A request that may not have its address: the built page where the build has one for it, so that a person can sign in, else
+    // the refusal. Another local server's page may not show ours in a frame and lay its own buttons over it.
+    const closed = (request: HttpServerRequest.HttpServerRequest, asker: Access.Asker) => {
+      const { inner } = Access.inWorkspace(request.url)
+      const isRegistry = request.url === "/workspaces" || request.url.startsWith("/workspaces?")
+      const refusal = Effect.sync(() => {
+        const answer = Access.refusal(asker)
+        return isRegistry && answer.status === 401 ? access.withCookie(request, answer) : answer
+      })
+      if (pages === undefined || !Access.mayBePage(request.method, request.url)) return refusal
+      return pages.pipe(
+        Effect.provideService(HttpServerRequest.HttpServerRequest, request.modify({ url: inner.startsWith("/") ? inner : `/${inner}` })),
+        Effect.map(HttpServerResponse.setHeader("x-frame-options", "SAMEORIGIN")),
+        Effect.catch(() => refusal)
+      )
+    }
 
     const refused = (refusal: Refusal) => {
       pipelineTrace("Workspaces", "WORKSPACE_REFUSED", { workspace: "-", reason: refusal.reason }, 8)
@@ -661,6 +682,11 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>, checkInput?: WatchPo
           Effect.ignore,
           Effect.andThen(removeParent)
         )
+        // Nobody comes into a new workspace with the key of an earlier one of its ID.
+        if (!access.forgetWorkspace(id)) {
+          yield* removeDirectory
+          return creationFailed("keys_not_written", "The former access keys of this ID can't be taken away; nothing was kept.")
+        }
         // Any end but success, a defect included, leaves nothing. A failed build has closed its own scope, which ends
         // whatever children it had started.
         const built = yield* Effect.exit(build(workspace, operationId))
@@ -686,9 +712,9 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>, checkInput?: WatchPo
           const headers = checkInput?.setupId ? {
             "cache-control": "no-store", "x-kwiz-upload": "1", "x-kwiz-setup": checkInput.setupId
           } : { "cache-control": "no-store" }
-          return HttpServerResponse.jsonUnsafe({ workspaces: (yield* list).map(listed) }, {
+          return access.withCookie(request, HttpServerResponse.jsonUnsafe({ workspaces: (yield* list).map(listed) }, {
             headers: { ...headers, "x-kwiz-replica": replica ?? "unmanaged" }
-          })
+          }))
         }
         if (request.method !== "POST") {
           return HttpServerResponse.jsonUnsafe({ message: "Only GET and POST are taken here." }, { status: 405, headers: { allow: "GET, POST" } })
@@ -712,6 +738,9 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>, checkInput?: WatchPo
       // a page sends the current replica ID. Native requests with an explicit
       // replica still have to match, just like other HTTP writes.
       if (/^\/(?:w\/[a-z0-9-]+\/)?mcp(?:\?|$)/.test(url) && fromBrowser(request.headers)) return LocalOnly.forbidden
+      // Before any lookup too: whoever has no right key never reaches a workspace's routes.
+      const asker = access.ask(request)
+      if (!Access.mayAsk(asker, request.method, url)) return yield* closed(request, asker)
       if (request.method === "POST" && !acceptsBrowserWrite(replica, request.headers)) {
         const operationId = randomUUID()
         pipelineTrace("Workspaces", "BROWSER_WRITE_REFUSED", {
@@ -722,20 +751,22 @@ export const start = <A, E, R>(stack: Layer.Layer<A, E, R>, checkInput?: WatchPo
         }, { status: 409 })
       }
       if (url === "/workspaces" || url.startsWith("/workspaces?")) return yield* registryRoutes(request)
+      if (/^\/access(?:[/?]|$)/.test(url)) return yield* access.routes(request, (id) => running.has(id))
       // The registry's own place and `/w` alone are no page of the default's.
       if (url.startsWith("/workspaces/")) return HttpServerResponse.jsonUnsafe({ message: "Nothing is here." }, { status: 404 })
       if (url === "/w" || url.startsWith("/w?")) return yield* unknownWorkspace(request, 0)
-      if (!url.startsWith("/w/")) return yield* defaultBuilt.handler
+      const handled = (built: Built) => Effect.provideService(built.handler, Access.CurrentAsker, asker)
+      if (!url.startsWith("/w/")) return yield* handled(defaultBuilt)
       // The segment as sent, never decoded: `%61`, `..` or `Default` is no workspace's ID.
       const rest = url.slice(3)
       const end = rest.search(/[/?]/)
       const segment = end === -1 ? rest : rest.slice(0, end)
       const built = running.get(segment)
-      if (built === undefined) return yield* unknownWorkspace(request, segment.length)
+      if (built === undefined) return Access.isOpen(asker) ? yield* unknownWorkspace(request, segment.length) : notFound(segment.length)
       const after = end === -1 ? "" : rest.slice(end)
       // The path after the prefix, the query kept; `/w/<id>` alone is the workspace's `/`.
       const inner = after.startsWith("/") ? after : `/${after}`
-      return yield* built.handler.pipe(Effect.provideService(HttpServerRequest.HttpServerRequest, request.modify({ url: inner })))
+      return yield* handled(built).pipe(Effect.provideService(HttpServerRequest.HttpServerRequest, request.modify({ url: inner })))
     }).pipe(Effect.updateContext((request: Context.Context<HttpServerRequest.HttpServerRequest | Scope.Scope>) =>
       Context.merge(serverServices, request)
     ))

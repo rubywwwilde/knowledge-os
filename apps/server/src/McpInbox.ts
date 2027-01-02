@@ -5,8 +5,9 @@
 //   server, GraphInbox.ts) and returns the answer. A refusal is the tool's failure with `{reason, entry?, field?}`: the module's reason as it
 //   gives it, `graph_busy` while a graph run is in hand, `update_in_progress` while an update can still be undone, or the reason the
 //   module could not be asked.
-// - `by`, who decides, is the server's and is never the agent's: `owner's agent (MCP: <client>)`, the client's name as it gave it in
-//   `initialize`. `basis`, the reason in the agent's words, is required on every writing tool. `price_in`, `price_out` and `route` of the
+// - `by`, who decides, is the server's and is never the agent's: `owner's agent (MCP: <client>)`, the name of the agent's access key, or
+//   without one the client's name as it gave it in `initialize`. `basis`, the reason in the agent's words, is required on every writing
+//   tool. `price_in`, `price_out` and `route` of the
 //   module's `types_preview` are not offered: the server's route is the one `GraphRun` reports (`auto` when it reports none: the module then
 //   takes the route of the store's latest done full run), and the price comes from the store's own runs.
 // - `inbox_add` (a type of the owner's own) is not relayed; rejecting an entry of origin `code` needs the command line and is answered `lake_needed`.
@@ -23,6 +24,7 @@
 import { Cause, Context, Effect, Exit, Option, Schema } from "effect"
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import { randomUUID } from "node:crypto"
+import { callerName } from "./Access.ts"
 import { agentBy, type AskPerson, GraphInbox, GraphInboxFailed, GraphInboxRefused, type PersonAnswer, type PriceView, refusalOf } from "./GraphInbox.ts"
 import { GraphRun } from "./GraphRun.ts"
 
@@ -257,7 +259,7 @@ export const InboxToolHandlers = InboxTools.toLayer(Effect.gen(function*() {
   const reading = (tool: string) => (args: Record<string, unknown>) => relay(tool, args)
   const writing = (tool: string) => (args: Record<string, unknown>) => Effect.gen(function*() {
     const request = yield* McpSchema.McpRequestContext
-    return yield* relay(tool, { ...args, by: agentBy(request.clientInfo?.name) })
+    return yield* relay(tool, { ...args, by: agentBy(yield* callerName(request.clientInfo?.name)) })
   })
 
   return InboxTools.of({
@@ -279,7 +281,8 @@ export const InboxToolHandlers = InboxTools.toLayer(Effect.gen(function*() {
       if (input.way === "no_backfill" && input.maxCalls !== undefined) return yield* refused("invalid_arguments", { field: "maxCalls" })
       if (input.way === "backfill" && input.maxCalls === undefined) return yield* refused("invalid_arguments", { field: "maxCalls" })
       const operationId = randomUUID()
-      yield* inbox.apply(operationId, input, agentBy(request.clientInfo?.name), "mcp", askPerson(request, input)).pipe(
+      const by = agentBy(yield* callerName(request.clientInfo?.name))
+      yield* inbox.apply(operationId, input, by, "mcp", askPerson(request, input)).pipe(
         Effect.catchIf((error): error is GraphInboxRefused => error instanceof GraphInboxRefused, (error) =>
           Effect.fail(refused(error.reason, error.operationId === undefined ? {} : { operationId: error.operationId }))),
         Effect.catchIf((error): error is GraphInboxFailed => error instanceof GraphInboxFailed, (error) => Effect.fail(refused(error.reason)))

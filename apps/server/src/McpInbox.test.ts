@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { CurrentAsker } from "./Access.ts"
 import { GraphInbox, make, type InboxLaunch } from "./GraphInbox.ts"
 import { GraphRun } from "./GraphRun.ts"
 import * as LocalOnly from "./LocalOnly.ts"
@@ -39,6 +40,8 @@ interface Options {
   /** The route the run status reports; absent when the pipeline is not ready. */
   readonly route?: "direct" | "harness"
   readonly spendCap?: number
+  /** The name of the access key the client comes with. */
+  readonly keyName?: string
 }
 
 const setup = async (scenario: Record<string, unknown> = {}, running = false, options: Options = {}) => {
@@ -67,7 +70,10 @@ const setup = async (scenario: Record<string, unknown> = {}, running = false, op
       McpServer.toolkit(InboxTools),
       McpServer.layerHttp({
         name: "test", version: "0", path: "/mcp", protocols: [McpProtocol.v2025_06_18], allowedOrigins: [], allowSessionTermination: true
-      })
+      }),
+      options.keyName === undefined ? Layer.empty : HttpRouter.middleware(
+        Effect.provideService(CurrentAsker, { who: "agent", workspace: "default", name: options.keyName }), { global: true }
+      )
     ).pipe(Layer.provide([
       InboxToolHandlers.pipe(Layer.provide([Layer.succeed(GraphInbox, api), Layer.mock(GraphRun)({ status, readStatus: () => status })])),
       LocalOnly.layer, HttpServer.layerServices, NodeServices.layer
@@ -205,6 +211,12 @@ describe("the inbox's MCP tools", () => {
     const noBasis = await world.call("inbox_reject", { entry: "P-0001" })
     expect(noBasis.error.code).toBe(-32602)
     expect(world.sent()).toHaveLength(1)
+  })
+
+  it("record a decision under the name of the agent's access key, when it came with one (SPEC-362)", async () => {
+    const world = await setup({}, false, { keyName: "Claude Code" })
+    await world.call("inbox_reject", { entry: "P-0001", basis: "Not a type of ours" })
+    expect(world.sent()[0].arguments.by).toBe("owner's agent (MCP: Claude Code)")
   })
 
   it("fail with the module's reason, and with graph_busy while a run is in hand", async () => {

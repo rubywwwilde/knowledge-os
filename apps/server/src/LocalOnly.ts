@@ -1,4 +1,5 @@
-// Only the owner's devices may use the server; there is no authentication yet. By default
+// Only the owner's devices may use the server. Until the owner turns access keys on
+// (Access.ts), this is all that keeps others out, and with them it stays the first check. By default
 // that means this machine alone: listening on 127.0.0.1 keeps other machines out, but a web
 // page open in a browser on this machine can still send requests here, in two ways:
 //
@@ -14,8 +15,8 @@
 //
 // ALLOWED_HOST adds one more name, the address under which the owner's other devices reach
 // this machine, such as its Tailscale Serve name (docs/development.md, "Other devices").
-// Whoever can reach that name can read and change everything, so it must be one that only
-// the owner's devices can reach.
+// Without access keys, whoever can reach that name can read and change everything, so it must
+// be one that only the owner's devices can reach.
 import { Config, Effect } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 
@@ -50,7 +51,8 @@ export const layer = HttpRouter.middleware(Effect.gen(function*() {
     )
 })).layer
 
-/** Narrower than `layer`: the owner's other devices (ALLOWED_HOST) are refused too. An update or a restore asks for somebody at this Mac. */
+/** Narrower than `layer`: the owner's other devices (ALLOWED_HOST) are refused too. An update or a restore asks for somebody at this Mac, and so do
+ * the access keys (Access.ts). */
 export const ThisMacOnly = HttpRouter.middleware(Effect.succeed((handler) =>
   Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => isAllowedRequest(request.headers) ? handler : Effect.succeed(forbidden))
 )).layer

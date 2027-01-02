@@ -230,7 +230,7 @@ export function RestoreCopy(props: { readonly read: string; readonly changed: ()
   }
   const readState = async (): Promise<Reading> => {
     try {
-      const response = await fetch(api("/operations/restore"), { cache: "no-store" })
+      const response = await browserFetch(api("/operations/restore"), { cache: "no-store" })
       // A server from before these routes has no such page either: the list of the workspaces tells the two apart.
       if (response.status === 404 && !workspace.isDefault && verdictOn(await fetchWorkspaces(), workspace.id) === "missing") return "gone"
       const decoded = response.status === 200 ? decodeState(await response.json()) : undefined

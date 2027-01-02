@@ -4,6 +4,7 @@
 // The page changes nothing and holds no secret: the server's answer carries no key and no URL. A path or a name is in it only as the
 // place where the pipeline waits for a key that is not there.
 import { Option, Schema } from "effect"
+import { browserFetch } from "./replica.ts"
 import { api, workspace } from "./workspace.ts"
 
 // ---- The answer ---------------------------------------------------------------------------------
@@ -89,7 +90,7 @@ export const modelsPath = "/configuration/models"
 
 export const fetchModels = async (
   cancel: AbortSignal,
-  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => fetch(api(input), init),
+  fetcher: (input: string, init: RequestInit) => Promise<Response> = (input, init) => browserFetch(api(input), init),
   limit = 15_000
 ): Promise<Outcome> => {
   try {

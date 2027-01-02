@@ -151,6 +151,15 @@ test("a search finds a note, and its passage opens in the Note panel, marked", a
   expect(errors).toEqual([])
 })
 
+test("the field on the first page searches", async ({ open, page }) => {
+  await open("/")
+  await page.getByRole("searchbox", { name: "Search the notes" }).fill("linen price")
+  await page.keyboard.press("Enter")
+  await expect(page).toHaveURL(/\/search\?q=linen%20price$/)
+  await expect(page.getByRole("searchbox", { name: "Search the notes" })).toHaveValue("linen price")
+  await expect(page.locator(".kos-search-state")).not.toHaveText("")
+})
+
 test("a result names the other files with the same content, also when its own file is lost", async ({ lake, open, page }) => {
   await open("/")
   const fileId = await upload(page)

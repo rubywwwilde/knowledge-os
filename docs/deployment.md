@@ -4,7 +4,7 @@ How to run an installed copy of Knowledge OS for daily use on a Mac that is alwa
 
 ## Before you start: who can reach it
 
-Knowledge OS has no sign-in yet. Whoever reaches its address can read and change everything in the Lake, and call the MCP tools. So the address must be reachable only by the owner's devices, and the Mac used by nobody else ([install.md](install.md#what-you-need)). Don't expose it to the internet.
+Until its owner turns on access keys ([operations.md](operations.md#access-keys)), Knowledge OS has no sign-in: whoever reaches its address can read and change everything in the Lake, and call the MCP tools. With keys on, every address asks for a key but two, which give nothing of the library: the files of the built page, where a person signs in, and a short `GET /operations/status`. A key is not a reason to open the address to more devices. So the address must be reachable only by the owner's devices, and the Mac used by nobody else ([install.md](install.md#what-you-need)). Don't expose it to the internet.
 
 A name that resolves only inside a private network is not enough on its own: anyone who knows the Mac's public IP can still connect to an open port. What keeps others out is where the proxy listens. Either it listens on `127.0.0.1` and a private network such as Tailscale passes connections on to it (Tailscale Serve does this), or it listens only on the Mac's address in that private network. See "HTTPS and the reverse proxy" below.
 
@@ -25,6 +25,7 @@ One server process answers everything on one port:
 - `/notes/search` and `/notes/answer`, the search page's search and short answer
 - `/graph/run`, the "Update graph" button, and `/graph/inbox`, `/graph/inbox/summary`, `/graph/inbox/entries/<entry>`, `/graph/inbox/decision`, `/graph/types/preview` and `/graph/types/apply`, the inbox of proposed types
 - `/configuration/models`, the read-only page of which model does each job
+- `/access`, where the Models page turns access keys on and makes them, for this Mac alone ([operations.md](operations.md#access-keys))
 - the folder watch: every file in a watched folder becomes a file in the Lake, and its bytes are copied to the blob store ([model.md](model.md), "Folder watch")
 
 The server runs its TypeScript directly with Node, without a build step. Only the web app is built.
@@ -414,6 +415,7 @@ The other devices need an `https` address: Safari keeps the Lake on the device o
 - end HTTPS with a certificate the devices trust
 - keep the request's `Host` header, so the server sees the name in `ALLOWED_HOST`
 - pass WebSocket connections on, for `/sync`
+- not write the query of `/sync` into a log: with access keys on, the browser's key is in it, because a WebSocket can't carry a header. Knowledge OS's own log drops every query
 
 It must also accept connections only from the private network ("Before you start" above). Two setups do all of this.
 

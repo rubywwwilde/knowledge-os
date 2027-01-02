@@ -17,6 +17,9 @@
 // - Its one JSON output line on stdout, read to its end and kept to 256 KiB, gives the counts; the server reconciles them with the exit and note events.
 //   When the line is lost, the counts come from the relayed `RUN_FINISHED`.
 //
+// - Each run gets a key of its own for this workspace's `/mcp` (Access.ts, SPEC-362), in `KOS_GRAPH_MCP_KEY`, also while access keys are
+//   off, so that it goes on when they are turned on. It is in the memory of the two processes alone and ends with the run.
+//
 // - SPEC-101: the run is one of two jobs. `process` is the button's; `apply` is the module's `types apply` for the owner's inbox: the
 //   same slot, availability, environment, relay, limits and stop, another command line and another output line. The apply's
 //   `by` and `basis` are on its command line (as `--by=` and `--basis=`, so a text that starts with `-` is not an option) and
@@ -26,11 +29,12 @@
 // answer or in the log: only codes, counts, times and identifiers.
 import { Clock, Config, Context, Effect, Layer, MutableRef, Option, Ref, Schema, type Scope } from "effect"
 import { spawn, type ChildProcess } from "node:child_process"
-import { randomBytes, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { realpath, stat } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { openRun } from "./Access.ts"
 import { updatePaused } from "./UpdatePause.ts"
 import { classOf, retrySettingsFrom } from "./FailureClasses.ts"
 import { graphInterval, scheduleGraph, type GraphTimer } from "./GraphSchedule.ts"
@@ -45,7 +49,7 @@ import {
   type FieldClassifier, pipelineStderr, rejected, traceFor, type TraceFields
 } from "./PipelineProcess.ts"
 import { PipelineView, type Availability } from "./PipelineView.ts"
-import { CurrentWorkspace } from "./Workspace.ts"
+import { CurrentWorkspace, unprovidedWorkspaceId } from "./Workspace.ts"
 
 // ---- What the routes and the page read ---------------------------------------------------------------------------------
 
@@ -577,6 +581,8 @@ interface Run {
   group: number | undefined
   /** Why this server is stopping the run, once it has begun to. */
   ending: "host_shutdown" | "time_limit" | undefined
+  /** Ends the run's access key. */
+  forgetKey: () => void
   /** Settled when the run has ended and its outcome is recorded. */
   readonly settled: Promise<void>
   settle: () => void
@@ -757,6 +763,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     readonly stdout: string
     readonly overflowed: boolean
   }) => {
+    run.forgetKey()
     const finishedAt = Date.now()
     const closing = MutableRef.get(state.ref).tag === "closing"
     const applying = run.job.kind === "apply"
@@ -895,6 +902,9 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
     const { env, names } = graphEnvironment(real, {
       pythonPath: launch.pythonPath, configPath: join(deps.dataDir, "models.toml"), harness: run.route === "harness"
     })
+    const access = openRun(deps.workspace ?? unprovidedWorkspaceId)
+    run.forgetKey = access.forget
+    env["KOS_GRAPH_MCP_KEY"] = access.key
     const job = run.job
     const where = { data: graphDir, mcp: `http://127.0.0.1:${deps.port}${deps.base ?? ""}/mcp`, operationId: run.operationId }
     const [command, ...args] = job.kind === "apply"
@@ -914,15 +924,16 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
       return
     }
     run.group = child.pid
-    const startedNames = run.route === "harness" ? [...names, "KOS_GRAPH_HOST_PIPE"] : names   // the log names the variables given, never a value
+    // the log names the variables given, never a value
+    const startedNames = [...names, "KOS_GRAPH_MCP_KEY", ...(run.route === "harness" ? ["KOS_GRAPH_HOST_PIPE"] : [])]
     child.stdin?.on("error", () => {})   // the module may end before anything is written: nothing is ever written
     trace("GRAPH_RUN_STARTED", {
       operation_id: run.operationId, job: run.job.kind, trigger: run.trigger,
       ...(run.job.kind === "apply" ? { way: run.job.way, max_calls: run.job.maxCalls } : {}), launcher_pid: child.pid, names: `[${startedNames.join(",")}]`, data: deps.graphDataDir === "" ? "default" : "set",
       route: run.route, ...(run.spendCap === undefined ? {} : { spend_cap: Number(run.spendCap) })
     })
-    // A fresh token the child never sees: a line that holds it is dropped, as the pipeline's relay does.
-    const relay = pipelineStderr(randomBytes(32).toString("hex"), (fn, block, fields, importance) => {
+    // A line that holds the run's key is dropped, as the pipeline's relay does with its token.
+    const relay = pipelineStderr(access.key, (fn, block, fields, importance) => {
       const safe = run.job.kind === "process" ? noteEvent(block, fields) : fields
       log(fn, block, safe, importance)
       observe(run, block, safe)
@@ -1050,7 +1061,7 @@ export const make = Effect.fnUntraced(function*(deps: GraphRunDeps): Effect.fn.R
       spendCap: route === "harness" && judged.spendCap !== undefined ? spendCapText(judged.spendCap) : undefined,
       harness: { notes: 0, published: 0, passes: 0, drafts: 0, described: 0, unchanged: 0, noOutput: 0, costLog: 0, refused: new Map() },
       startedAt: yield* Clock.currentTimeMillis, phase: "starting", done: 0, unchanged: 0, skipped: 0, notDone: 0, enriched: 0, enrichmentReports: 0,
-      notDoneReasons: new Map(), evidence: new ProcessEvidence(), group: undefined, ending: undefined, settled, settle
+      notDoneReasons: new Map(), evidence: new ProcessEvidence(), group: undefined, ending: undefined, forgetKey: () => undefined, settled, settle
     }
     // The check and the take are one step, and the spawn follows in the same one.
     const refused = yield* Effect.uninterruptible(Effect.gen(function*() {

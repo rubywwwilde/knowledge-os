@@ -80,6 +80,74 @@ test("links, the breadcrumb and Back move between pages, and unknown addresses s
   await expect(page).toHaveURL(/\/library\/types$/)
 })
 
+// Playwright starts Chrome without the keeping of pages, so the browser's two events are made here. In WebKit and in an ordinary Chrome another
+// address in the same tab, and Back, were tried by hand, alone and beside a second tab.
+test("a page that the browser keeps for Back stops leading, and is loaded again when it is shown", async ({ context, open, page }) => {
+  await open("/")
+  await createType(page, "books")
+  await reload(page)
+  await expect(sidebar(page)).toContainText("books")
+  await expect.poll(() => page.workers().length).toBe(1)
+  const other = await context.newPage()
+  await open("/", other)
+  await expect(sidebar(other)).toContainText("books")
+  expect(other.workers().length).toBe(0)
+  const event = (name: string) =>
+    page.evaluate((name) => void window.dispatchEvent(new PageTransitionEvent(name, { persisted: true })), name)
+  await event("pagehide")
+  await expect.poll(() => page.workers().length).toBe(0)
+  // The other tab leads while the kept page is still there, and what is made in it is saved.
+  await expect.poll(() => other.workers().length).toBe(1)
+  await createType(other, "films")
+  await reload(other)
+  await expect(sidebar(other)).toContainText("films")
+  await Promise.all([page.waitForEvent("load"), event("pageshow")])
+  await expect(sidebar(page)).toContainText("films")
+  await createType(page, "songs")
+  await expect(sidebar(other)).toContainText("songs")
+  await reload(page)
+  await expect(sidebar(page)).toContainText("books")
+  await expect(sidebar(page)).toContainText("songs")
+})
+
+test("a tab that waits to lead gives up its place when the browser keeps it for Back", async ({ context, open, page }) => {
+  await open("/")
+  const other = await context.newPage()
+  await open("/", other)
+  const waiting = () => page.evaluate(async () =>
+    ((await navigator.locks.query()).pending ?? []).filter(({ name }) => name?.startsWith("livestore-tab-lock-")).length)
+  await expect.poll(waiting).toBe(1)
+  await other.evaluate(() => void window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })))
+  await expect.poll(waiting).toBe(0)
+  await createType(page, "books")
+  await reload(page)
+  await expect(sidebar(page)).toContainText("books")
+})
+
+test("a page that stays at opening says to close the other windows", async ({ context, open, page }) => {
+  test.setTimeout(60_000)
+  await open("/")
+  const lock = await page.evaluate(async () =>
+    (await navigator.locks.query()).held?.flatMap(({ name }) => name?.startsWith("livestore-tab-lock-") ? [name] : [])[0])
+  // A page that leads and answers nobody, as a tab of an earlier version after an update.
+  await page.goto("/llms.txt")
+  await page.evaluate((name) => void navigator.locks.request(name!, () => new Promise(() => {})), lock)
+  const other = await context.newPage()
+  await other.goto("/")
+  await expect(other.getByText("Opening the Knowledge Lake…")).toBeVisible()
+  const hint = other.getByText("close every window and tab of Knowledge OS in this browser")
+  await expect(hint).toHaveCount(0)
+  await expect(hint).toBeVisible({ timeout: 30_000 })
+  await page.close()
+  await expect(hint).toHaveCount(0)
+})
+
+test("a browser without locks, as at a plain http address, says that the library can't open", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "locks", { value: undefined }))
+  await page.goto("/")
+  await expect(page.getByText(/^Can't open the Knowledge Lake/)).toBeVisible({ timeout: 15_000 })
+})
+
 test("two tabs share the Lake but not what is being edited", async ({ context, open, page }) => {
   await open("/")
   await createType(page, "books")

@@ -73,6 +73,8 @@ A disk that leaves while the server runs: `STORAGE_TROUBLE` (`role`, `reason`, `
 
 Folders: `FOLDER_REBOUND` (`folder_id`, `known`, `found`: a person said that a folder at a new place is the same one) and `FIRST_FOLDER_SETUP_UNKNOWN` (`reason`: the first folder was taken in though the graph's store couldn't be read). Lines of a folder's watch carry `folder_id`, a reason and a count, never a name. The request log has the method, the address with every word that isn't one of the server's routes written as `*`, and the status.
 
+Access keys: `ACCESS_CHANGED` (`state` `off`, `on` or `unreadable`, `keys`: how many agents have one), each time the server finds the keys' file other than it was, by whatever hand (9). A refusal is in the request log, with its 401 or 403.
+
 The page model's spending (pipeline): `SPENDING_COUNT_STARTED` (once per UTC day and process under `owner`, at the first use of the limit; `outcome` `kept`, `new_day`, `missing` or `damaged`, `cost_usd`) and `SPENDING_COUNT_NOT_WRITTEN` (the count could not be written down, so a request that was to be booked was not sent; `error_class`). `PICTURE_CALLS_COUNTED`: once per converted file that called the page model; `count`, `cost_usd`, `uncertain`.
 
 Files of an older method: `OLDER_LISTED` (`count`, `missing`: originals that cannot be read), `RENEWAL_STARTED` (`units`, `head`, `kept`), `RENEWAL_RESUMED` (`head`), `RENEWAL_STOP_ASKED`, `RENEWAL_ENDED` (`cause` `finished`, `failures` or `stopped`; `reason`, `not_renewed`); `again` `REFUSED` and `DROPPED` (`reason`) for a file that was not started, in a renewal too.

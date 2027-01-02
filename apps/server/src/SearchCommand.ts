@@ -10,12 +10,16 @@
 // only), and ends the session with `DELETE /mcp` whatever the outcome after `initialize`. It holds no search logic and
 // checks nothing the tool checks. It imports nothing of the server, so it starts at once under Node.
 //
+// Once access keys are on (SPEC-362), it needs one: the owner's, or an agent's of that workspace. It takes the file that holds it, never the key
+// itself, which the shell's history would keep. The key is in no output and in no event.
+//
 // Its output is stdout; a failure is one line on stderr and an exit code (2 usage, 3 refused, 4 no server, 1 the module
 // is not ready). With `--log` its events go to stderr as JSON lines in the server's trace form, function
 // `SearchCommand`: counts, states and reason codes, never the query, a passage, a name or the URL's path.
 //
 // The words of the state line are the web window's too (apps/web/src/search.ts): each keeps its own copy, and a unit test
 // of each checks that every code of the module's engines and states has its words (SPEC-066, "Words for the states").
+import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { resolve } from "node:path"
 import { env } from "node:process"
@@ -226,12 +230,14 @@ export const render = (answer: Answer, names: ReadonlyMap<string, string>): stri
 // ---- The arguments --------------------------------------------------------------------------------------------------
 
 export const usage = "Usage: pnpm --silent run search [--url URL] [--limit N] [--units N] [--all] [--kind K] [--doc-type T] " +
-  "[--person P] [--org O] [--place P] [--tag T] [--file ID] [--content ID] [--json] [--log] [--] question"
+  "[--person P] [--org O] [--place P] [--tag T] [--file ID] [--content ID] [--key-file PATH] [--json] [--log] [--] question"
 
 export interface Options {
   readonly url: string
   readonly json: boolean
   readonly log: boolean
+  /** The file that holds the access key. */
+  readonly keyFile?: string
   readonly request: Json
 }
 
@@ -248,6 +254,7 @@ export const parseArguments = (
   let url = `http://127.0.0.1:${port === undefined || port === "" ? "8100" : port}`
   let json = false
   let log = false
+  let keyFile: string | undefined
   let limit: number | undefined
   let units: number | undefined
   let all = false
@@ -268,11 +275,12 @@ export const parseArguments = (
     if (arg === "--json") json = true
     else if (arg === "--log") log = true
     else if (arg === "--all") all = true
-    else if (arg === "--url" || arg === "--limit" || arg === "--units" || arg in listOptions) {
+    else if (arg === "--url" || arg === "--key-file" || arg === "--limit" || arg === "--units" || arg in listOptions) {
       const value = argv[++i]
       // A value that looks like an option is an option left without its value.
       if (value === undefined || value.startsWith("--")) return fail(`${arg} needs a value.`)
       if (arg === "--url") url = value
+      else if (arg === "--key-file") keyFile = value
       else if (arg === "--limit" || arg === "--units") {
         const number = integer(arg, value)
         if (typeof number !== "number") return number
@@ -288,7 +296,7 @@ export const parseArguments = (
   if (units !== undefined) request.unitsPerNote = units
   if (all) request.versions = "all"
   if (Object.keys(filters).length > 0) request.filters = filters
-  return { ok: true, options: { url, json, log, request } }
+  return { ok: true, options: { url, json, log, ...(keyFile === undefined ? {} : { keyFile }), request } }
 }
 
 // ---- Asking ---------------------------------------------------------------------------------------------------------
@@ -299,6 +307,8 @@ export interface Io {
   readonly out: (text: string) => void
   readonly err: (text: string) => void
   readonly signal?: AbortSignal | undefined
+  /** The access key, from the file of `--key-file`. */
+  readonly key?: string | undefined
   /** How long each request waits for its answer; 45 s unless a test says less. */
   readonly timeoutMs?: number | undefined
 }
@@ -367,6 +377,7 @@ export const run = async (options: Options, io: Io): Promise<number> => {
   let session: string | undefined
   let protocol = protocolVersion
   let nextId = 1
+  const authorization = io.key === undefined ? {} : { authorization: `Bearer ${io.key}` }
 
   // A failure of the network, at any point of a request: an interrupt is the person's, the rest is the server's.
   const networkFailure = (stage: Failure["stage"], error: unknown) => {
@@ -387,6 +398,7 @@ export const run = async (options: Options, io: Io): Promise<number> => {
           "content-type": "application/json",
           "accept": "application/json, text/event-stream",
           "mcp-protocol-version": protocol,
+          ...authorization,
           ...(session === undefined ? {} : { "mcp-session-id": session })
         },
         body: JSON.stringify({ jsonrpc: "2.0", ...message }),
@@ -395,9 +407,17 @@ export const run = async (options: Options, io: Io): Promise<number> => {
     } catch (error) {
       throw networkFailure(stage, error)
     }
-    if (response.status === 403) {
-      await response.text().catch(() => "")
+    if (response.status === 401 || response.status === 403) {
+      const refusal = await messageOf(response).catch(() => undefined)
       if (io.signal?.aborted === true) throw new Failure(130, stage, "interrupted", "Interrupted.")
+      if (response.status === 401) {
+        throw new Failure(3, stage, "key_refused", io.key === undefined
+          ? `Knowledge OS at ${options.url} asks for an access key. Give the file that holds yours with --key-file.`
+          : `Knowledge OS at ${options.url} does not take the key in the file of --key-file.`)
+      }
+      if (refusal?.reason === "other_key") {
+        throw new Failure(3, stage, "other_key", `The key in the file of --key-file does not open ${options.url}: it is another workspace's.`)
+      }
       throw new Failure(4, stage, "forbidden", noServer(options.url, "it refused this address"))
     }
     let body: Json | undefined
@@ -431,7 +451,7 @@ export const run = async (options: Options, io: Io): Promise<number> => {
     try {
       await io.fetch(endpoint, {
         method: "DELETE",
-        headers: { "mcp-session-id": session, "mcp-protocol-version": protocol },
+        headers: { "mcp-session-id": session, "mcp-protocol-version": protocol, ...authorization },
         signal: AbortSignal.timeout(closeTimeoutMs)
       }).then((response) => response.text())
     } catch {
@@ -523,10 +543,26 @@ export const run = async (options: Options, io: Io): Promise<number> => {
 
 // ---- The command ----------------------------------------------------------------------------------------------------
 
+// The key in `path`, or undefined when the file has none: a key is one word, without spaces or line ends inside.
+const readKey = (path: string): string | undefined => {
+  try {
+    const key = readFileSync(path, "utf8").trim()
+    return /^[!-~]+$/u.test(key) ? key : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export const main = async (argv: ReadonlyArray<string>): Promise<number> => {
   const parsed = parseArguments(argv, env["PORT"])
   if (!parsed.ok) {
     process.stderr.write(`${parsed.message}\n`)
+    return 2
+  }
+  const { keyFile } = parsed.options
+  const key = keyFile === undefined ? undefined : readKey(keyFile)
+  if (keyFile !== undefined && key === undefined) {
+    process.stderr.write("The file of --key-file can't be read or holds no access key.\n")
     return 2
   }
   const controller = new AbortController()
@@ -535,7 +571,8 @@ export const main = async (argv: ReadonlyArray<string>): Promise<number> => {
     fetch,
     out: (text) => void process.stdout.write(text),
     err: (text) => void process.stderr.write(text),
-    signal: controller.signal
+    signal: controller.signal,
+    key
   })
 }
 

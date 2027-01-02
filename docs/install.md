@@ -9,7 +9,7 @@ This is the order in which a person, or an agent working for one, installs Knowl
 ## What you need
 
 - **A Mac with Apple Silicon.** Node is installed as its `darwin-arm64` build, the Harness container image is `linux/arm64`, and Docling runs under macOS's `/usr/bin/sandbox-exec`.
-- **A Mac that only you use.** Knowledge OS has no sign-in. Every program, under every account of this Mac, can open the page and MCP and read and change the whole library. Don't install it on a Mac that others use, don't add an account for someone else later, and let only your own devices reach it.
+- **A Mac that only you use.** Until you turn on access keys ([operations.md](operations.md#access-keys)), Knowledge OS has no sign-in: every program, under every account of this Mac, can open the page and MCP and read and change the whole library. Keys close the address to programs that have no key; they do not stop a program that runs under your own account and reads the files on the disk. Don't install it on a Mac that others use, don't add an account for someone else later, and let only your own devices reach it.
 - **About 20 GB free disk** for the tools and models below: the search module's environment with torch (about 1 GB), the BGE-M3 model (about 2.3 GB), the Docling runtime and its weights (about 2 GB), the Whisper file (1.6 GB), the Harness image (about 2.3 GB), plus the Lake, the blobs and the notes, which grow with the watched folders.
 - **The network during the install.** After it, conversion, search by words and Whisper run on the Mac; the models declared `cloud` in the models file need the network.
 - **An administrator** for Homebrew, Docker and Full Disk Access.
@@ -29,7 +29,7 @@ Each item is the human's to decide or to give. Ask before you start, and write t
 | **An OpenRouter key** | One key serves every cloud job: reading pictures, both Harness passes of a description, search's vectors, reranking and short answers, and the graph's extraction | A key file of mode 600 or a Keychain item (see "Keys") |
 | **A ceiling for descriptions and for reading pictures, in USD** | The Harness refuses to describe without it: a day's ceiling under `owner`, the total of one start of the pipeline under `synthetic`. Pictures read by a cloud model count toward it too. Under `owner`, a restart on the same UTC day does not give the day's ceiling back | `MEMORY_OS_DSH_PILOT_CAP_USD` |
 | **The owner's full name and every other form of it**, the short name as it stands in the notes included | The graph records the owner as the first person; mentions of these names become that person. Give each form its own `--alias` before the first "Update graph": a form given later does not join the persons already made | `kos_graph owner --name "Alex Q. Example" --alias "Alex Example" --alias "Alex"` (invented names) |
-| **The name the other devices will use**, and the private network that reaches it | There is no sign-in yet: whoever reaches the address reads and changes everything ([deployment.md](deployment.md), "Before you start") | `ALLOWED_HOST`, the reverse proxy |
+| **The name the other devices will use**, and the private network that reaches it | Unless access keys are on, there is no sign-in: whoever reaches the address reads and changes everything ([deployment.md](deployment.md), "Before you start") | `ALLOWED_HOST`, the reverse proxy |
 | **Where the data and the file copies live** | They can't move easily once folders are watched | `DATA_DIR`, `BLOB_DIR` |
 | **Network access to Docker Hub, the npm registry and `snapshot.debian.org`** while the Harness image is built | The image is built from its recipe (see "The Harness image") | `harness-image/build.sh` |
 
@@ -39,8 +39,10 @@ Each item is the human's to decide or to give. Ask before you start, and write t
 2. **Homebrew** ([brew.sh](https://brew.sh)), then the command-line tools the stages call:
 
    ```sh
-   brew install uv ffmpeg pandoc python@3.12
+   HOMEBREW_NO_ASK=1 brew install uv ffmpeg pandoc python@3.12 </dev/null
    ```
+
+   `HOMEBREW_NO_ASK=1` and `</dev/null` matter: Homebrew 7 asks for a confirmation, and in a terminal where several lines were pasted at once it takes the next pasted line for its answer.
 
    `uv` runs the pipeline and the search module, `ffmpeg` (with `ffprobe`) reads audio and video, Pandoc reads HTML and EPUB, and Python 3.12 is the base of the Docling runtime below.
 3. **Docker** for the Harness: Docker Desktop for Mac, or another Docker for Apple Silicon. Its current context must be a local socket: `docker context inspect --format '{{.Endpoints.docker.Host}}'` prints an address that starts with `unix://`. Turn on "Start Docker Desktop when you sign in", so that it is there when the server starts.
@@ -623,6 +625,8 @@ Variables that the [pipeline's instructions](../apps/mdfy-pipeline/AGENTS.md) ca
    run registry show --data "$G" --json > "$G/mention-types.json"
    ```
 
+   If access keys are on, first make a key for the workspace whose graph you set up, the default one too, on the Models page (**New key…**) and give it to the lines with `--url` or `--mcp`: `export KOS_GRAPH_MCP_KEY="<the key>"`. Without a right one they stop with `key_needed`, `key_unknown` or `other_key` and say what to do. Unset the variable at the end.
+
    Then, with the server stopped, add `"settings": {"MEMORY_OS_MENTION_TYPES_FILE": "<data directory>/workspaces/<id>/graph/mention-types.json"}` to that workspace's entry in `<data directory>/workspaces.json` (the path is absolute and inside its directory), and start the server again; without it the workspace's format-2 descriptions leave mentions untyped. Write the file again after each release of new types, as above.
 
    A new workspace has no `models.toml` and no Harness settings, and nothing of it leaves the Mac until they are written ([deployment.md](deployment.md), "Workspaces"). Its folders are added in the web app at `/w/<id>/`.
@@ -792,7 +796,7 @@ These checks require the updated **Update** command, its helpers and the updated
 - **The update succeeded.** A tab that stayed open from before does not send its changes and says that the history was replaced. Do not press its button. Copy what you need, then reload the page.
 - **The update was undone.** If the new version had already started, every browser used before usually says that the history was replaced, also after a reload and also when nothing was typed. What you typed during the update is then only in that browser page. Copy what you need first, then press **Load restored history** once in each browser. The page of the earlier release deletes that browser's copy at once, without asking. If no page says so, the library in use did not change, and there is nothing to do.
 
-If a page stays on "Opening the Knowledge Lake" after the update, tabs from before it are still open. First copy out what you typed since the update in any tab still open, then close all tabs of the app, then open one.
+If a page stays on "Opening the Knowledge Lake" after the update, tabs from before it are still open; after 20 seconds the page says so too. First copy out what you typed since the update in any tab still open, then close all tabs of the app, then open one.
 
 From the next update on, what you type meanwhile waits in the browser and is usually sent to the library that comes back. If the page says that the history was replaced, it was not sent: copy it before you press **Load restored history** ([operations.md, "Updating"](operations.md#updating)).
 

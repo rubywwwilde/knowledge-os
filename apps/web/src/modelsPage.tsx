@@ -1,9 +1,11 @@
 // The Models page, `/models` (SPEC-092): a read-only view of what each stage of processing is set to now, from the pipeline's own
-// check at its last start. It has no control and writes nothing; "Refresh" asks the server again.
+// check at its last start. It has no control and writes nothing; "Refresh" asks the server again. Under it, whatever could be read of that, are the
+// access keys (accessKeys.tsx), which are the whole installation's.
 import { Menu, X } from "lucide-solid"
 import { Portal } from "solid-js/web"
 import { HealthPanel, OperationsPanel } from "./workspaceHealth.tsx"
 import { createSignal, For, type JSX, Match, onCleanup, onMount, Show, Switch } from "solid-js"
+import { AccessKeys } from "./accessKeys.tsx"
 import { askEvery } from "./copyAge.ts"
 import {
   fetchModels,
@@ -134,6 +136,7 @@ export function ModelsPage(): JSX.Element {
           </>}
         </Match>
       </Switch>
+      <AccessKeys />
     </>
   )
 }

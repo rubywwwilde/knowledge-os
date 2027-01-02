@@ -13,7 +13,8 @@ import solid from "vite-plugin-solid"
 // note (apps/server/src/ProcessingRoutes.ts), and the search, `POST /notes/search`, which the search
 // page asks (apps/server/src/SearchRoutes.ts), and `/graph`, where the Library's button runs the
 // graph module once (apps/server/src/GraphRunRoutes.ts), and `/configuration`, where the Models page reads what each stage is set to
-// (apps/server/src/ModelsRoutes.ts). `/workspaces` is the server's list of its workspaces; each
+// (apps/server/src/ModelsRoutes.ts). `/access` holds the access keys, which the Models page turns on and makes
+// (apps/server/src/Access.ts). `/workspaces` is the server's list of its workspaces; each
 // workspace other than the default has the same routes under `/w/<id>/`, which the regular
 // expression below passes on, while the pages under `/w/<id>/` stay with Vite (SPEC-102). None of this widens who can
 // reach the server: the proxy keeps the request's `Host` and `Origin`, the server checks both on
@@ -37,6 +38,7 @@ const proxy = {
   "/notes": { target: `http://127.0.0.1:${serverPort}` },
   "/graph": { target: `http://127.0.0.1:${serverPort}` },
   "/configuration": { target: `http://127.0.0.1:${serverPort}` },
+  "/access": { target: `http://127.0.0.1:${serverPort}` },
   "/workspaces": { target: `http://127.0.0.1:${serverPort}` },
   // A workspace's routes: the sync WebSocket (`ws`) and the rest. The pages (`/w/<id>/`, `/w/<id>/library`) are not here.
   "^/w/[a-z0-9-]+/(sync|mcp|content|folders|files|processing|notes|graph|configuration)(/|\\?|$)": {

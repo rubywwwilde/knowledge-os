@@ -60,6 +60,32 @@ class Installer(unittest.TestCase):
         spawned.assert_called_once()
         self.assertNotIn("Alex", self.out.getvalue() + self.err.getvalue())
 
+    def test_run_key_is_in_the_childs_environment_and_only_its_hash_on_disk_and_leaves_every_way(self):
+        import hashlib
+        seen = {}
+
+        def child(command, **options):
+            key = options["env"]["KOS_GRAPH_MCP_KEY"]
+            path = self.ctx["state"] / setup.KEY_FILE
+            seen.update(mode=path.stat().st_mode & 0o777, held=path.read_text().strip(), key=key)
+            self.assertEqual(seen["held"], hashlib.sha256(key.encode()).hexdigest())
+            self.assertNotIn(key, str(command) + options["input"].decode())
+            if self.fails:
+                raise setup.subprocess.TimeoutExpired(command, 180)
+            return setup.subprocess.CompletedProcess(command, 0, b'{"state":"done"}')
+
+        for self.fails in (False, True):
+            (self.ctx["state"] / setup.KEY_FILE).write_text("left by a cut run")
+            with patch.object(setup.subprocess, "run", side_effect=child):
+                if self.fails:
+                    with self.assertRaises(RuntimeError):
+                        setup.setup(self.ctx, "Alex Example", [])
+                else:
+                    setup.setup(self.ctx, "Alex Example", [])
+            self.assertEqual(seen["mode"], 0o600)
+            self.assertFalse((self.ctx["state"] / setup.KEY_FILE).exists())
+            self.assertNotIn(seen["key"], self.out.getvalue() + self.err.getvalue())
+
     def test_invalid_identity_never_reaches_the_writer(self):
         with patch.object(setup, "_run") as run:
             for name, aliases in (("  ", []), ("123", []), ("A", ["\x00x"]), ("A", ["a\nb"]), ("A", "one")):
@@ -300,7 +326,7 @@ class FirstGraph(unittest.TestCase):
             response.headers = {}
             return response
 
-        with patch("urllib.request.urlopen", side_effect=reply), self.assertRaisesRegex(RuntimeError, "setup_incomplete"):
+        with patch("kos_graph.lake._OPENER.open", side_effect=reply), self.assertRaisesRegex(RuntimeError, "setup_incomplete"):
             setup._graph(dict(self.request, forms=["Alex"]))
         with self.assertRaisesRegex(Exception, "setup_incomplete"):
             self.graph()

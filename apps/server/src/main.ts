@@ -23,11 +23,11 @@ const ServerLive = Layer.unwrap(Effect.map(setup(process.env), (checkInput) => W
     attachShutdown(server, { graceMs: retrySettingsFrom(process.env).shutdownGraceMs, beforeForcedExit: killEveryChild })
     return server
   }, {
-    // Only this machine can connect: there is no authentication yet.
+    // Only this machine can connect. Once the owner has turned access keys on, each request shows one too (Access.ts).
     host: Config.succeed("127.0.0.1"),
     // Vite's proxy for `/sync`, `/mcp`, `/content`, `/folders`, `/files`, `/processing` (where the
     // pipeline stands with a file), `/notes` (the note it made, and `POST /notes/search`, the search of SPEC-066), `/graph`
-    // (the button that runs the graph, SPEC-069), `/workspaces` and the same under `/w/<id>/` reads the same PORT
+    // (the button that runs the graph, SPEC-069), `/access`, `/workspaces` and the same under `/w/<id>/` reads the same PORT
     // (apps/web/vite.config.ts).
     port: Config.Port("PORT").pipe(Config.withDefault(8100))
   }),

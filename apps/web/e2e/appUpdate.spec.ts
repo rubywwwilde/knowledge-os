@@ -172,7 +172,10 @@ test("a page with typed text is not loaded again by itself, whether a field hold
   const name = page.getByLabel("Name", { exact: true })
   await name.fill("Dune Messiah")
   ended(world, "done", null, newer)
-  await page.waitForResponse("**/operations/update", slow)
+  // The page has to hear of the end while the name is typed. An answer that was on its way already says nothing of it, so wait for a question
+  // that is asked from now on.
+  const asked = await page.waitForRequest("**/operations/update", slow)
+  await (await asked.response())?.finished()
   await expect(name).toHaveValue("Dune Messiah")
   await expect(name).toBeFocused()
   await name.press("Escape")

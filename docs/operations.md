@@ -92,6 +92,33 @@ It stops only the jobs of its provider. Notes, new files and search by words go 
 - The graph does not go on by itself: start it again. Files already described keep their unread pictures until **Retry now**.
 - Only a setup without a models file still does not start the pipeline without its key.
 
+## Access keys
+
+Update 1.0.5 adds access keys. They are **off** until the owner turns them on, and while off every answer is as in 1.0.4. They are one switch on the **Models** page, in the section **Access keys**, shown only on the Mac's own address.
+
+**What keys stop.** While the program runs, its address gives nothing of the library to anyone without a key: no agent, program, web page, container, virtual machine, other account or other device. The owner's key opens everything. An agent's key opens the MCP address of one workspace and the bytes (`/content/<id>`) of that workspace, and nothing else. Two things need no key: the page's built files (else there is no place to sign in) and a short `GET /operations/status` with only the release, services and page counts (the updater asks it after an update).
+
+**What keys do not stop.**
+- A program that runs under your own Mac account, an agent with a shell among them, when it goes around the address: it can read the library's files, its copies and this browser's data on the disk, another agent's key in that agent's settings, and the key of a graph run while the run goes on. It can delete the keys' file, as you can, or add a key of its own (the page's list shows it). While keys are off it can turn them on itself; the way back is the one for a lost key.
+- A program that takes the address while Knowledge OS is closed for an update, a copy or a restore, or that listens on `[::1]` when a page is opened as `localhost`. Open pages and agents send it their keys. In doubt: **New owner's key…** and new keys for the agents.
+- Anything read before: copies made, files downloaded, pictures in the browser's cache.
+
+Keys close the address, not the disk. Copies hold no key, but the whole library: keep them on a disk only you can open.
+
+**Turning on.** Close every other page of Knowledge OS in this browser first; the page asks for it and waits. Press **Turn on access keys…**, then **Turn on**. The page shows **your owner's key once**: save it in a password manager, then press **I have saved it**. Agents that are connected stop until you give each a key, and other browsers and devices must reload and sign in with your key. While an update can still be taken back, the page refuses (`update_in_progress`): wait until it is decided.
+
+**Connecting an agent.** **New key…**, a name and a workspace. The page shows once the address (`http://127.0.0.1:<port>/w/<id>/mcp`, for the default workspace `http://127.0.0.1:<port>/mcp`), the header `Authorization: Bearer kos_agent_…` and a line for Claude Code. **Take away** stops that agent at its next request, without a restart; what it read, it keeps. Keys are never in a link, a log, a diagnostic or the history.
+
+**A lost owner's key.** Nothing of the library is lost. On the Mac where Knowledge OS runs, open «Состояние»: while the file of keys is there it names this address and the file to delete (`<state folder>/access.json`; in Finder: Go, **Go to Folder…**). Delete it: keys are off at once. Open the page again, turn the keys on anew, and give each agent a new key. The former owner's key stays dead. While a browser on this Mac is still signed in, nothing has to be deleted: press **New owner's key…** there. Press it too when a program may have seen your key.
+
+**Going back to 1.0.4 opens everything.** Version 1.0.4 knows no keys, so after a way back ("Going back to the previous version after a successful update") every program on this Mac can read and change the library again, whatever the page said before. The file of keys stays, and the next update to 1.0.5 closes the addresses with the same keys. The page of 1.0.4 that made that update then goes on saying that Knowledge OS is closed for it: reload the page. An update from 1.0.4 to 1.0.5 leaves keys off.
+
+**Copies and restore.** A copy holds the three folders and no key; the file of keys is outside the library and stays. After a restore, a key taken away stays away and a key made after the copy still works. Another installation or another Mac has a state folder of its own: keys are off there until turned on there. A state folder brought back from Time Machine by hand brings back the keys of that day; the page's list shows them.
+
+**Reverse proxy.** A reverse proxy in front of the server must not log the address of `/sync`: a browser's key is in its query ([deployment.md](deployment.md#https-and-the-reverse-proxy)).
+
+**The transfer kit.** Its script needs the owner's key when keys are on. Turn keys on **after the last `transfer` and `compare`**. If they are on already, give the script the key in a file (`--key-file`), and delete that file at the end and press **New owner's key…**.
+
 ## Updating
 
 **On the page.** Knowledge OS looks for a newer version once a day and gets it ready. Every page on this Mac then says so. Press **Update now** and keep the page
@@ -171,6 +198,8 @@ everything entered, uploaded or changed since that copy is not in the app any mo
 command names. Files deleted and consents withdrawn since then come back, and files that are in a watched folder now come in again as new ones.
 The copy brings back its own `models.toml` and its own search index as they were before the update, so the index is not built again. If you carry later changes of
 `models.toml` over by hand after going back from 1.0.4, leave out the table `[jobs.read_pages.listed_prices]`: the earlier release refuses the whole file.
+
+**Access keys do not come along:** 1.0.4 knows none, so while it runs everything is open ([Access keys](#access-keys)).
 
 In Terminal, with the `PATH` of [deployment.md](deployment.md) ("The app"). Use your own paths and the label of your LaunchAgent. Close every browser tab of the app first.
 

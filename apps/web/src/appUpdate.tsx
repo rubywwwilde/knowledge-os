@@ -84,7 +84,7 @@ const settle = () => { if (!typing()) setShown(noticed(step(), later(), Date.now
 
 const read = async (): Promise<Reading> => {
   try {
-    const response = await fetch(api("/operations/update"), { cache: "no-store", signal: AbortSignal.timeout(10_000) })
+    const response = await browserFetch(api("/operations/update"), { cache: "no-store", signal: AbortSignal.timeout(10_000) })
     if (response.status === 503) return "waits"
     const answer = response.status === 200 ? decodeAnswer(await response.json()) : undefined
     return answer?._tag === "Some" ? answer.value : "closed"

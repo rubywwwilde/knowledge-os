@@ -66,6 +66,7 @@ describe("the arguments", () => {
     // A value that looks like an option is an option without its value.
     usageError(["--url", "--json", "q"])
     usageError(["--kind", "--all", "q"])
+    usageError(["q", "--key-file"])
   })
 })
 
@@ -192,10 +193,12 @@ const reply = (body: unknown, headers: Record<string, string> = {}, status = 200
 
 const server = (script: Script = {}) => {
   const seen: Array<{ method: string; rpc?: string; tool?: string; session: string | null }> = []
+  const keys: Array<string | null> = []
   const fetchFn = (async (_input: string | URL | Request, init?: RequestInit) => {
     if (script.fail !== undefined) throw script.fail
     const headers = new Headers(init?.headers)
     const method = init?.method ?? "GET"
+    keys.push(headers.get("authorization"))
     if (method === "DELETE") {
       seen.push({ method, session: headers.get("mcp-session-id") })
       if (script.deleteBehavior === "throw") throw new TypeError("fetch failed")
@@ -234,7 +237,7 @@ const server = (script: Script = {}) => {
         : { isError: false, structuredContent: { object: { name } }, content: [] }
     })
   }) as typeof fetch
-  return { seen, fetch: fetchFn }
+  return { seen, keys, fetch: fetchFn }
 }
 
 const hang = (signal: AbortSignal | undefined) =>
@@ -251,7 +254,7 @@ const execute = async (script: Script, argv: Array<string>, extra: Partial<Io> =
   const exit = await run((parsed as { options: Options }).options, {
     fetch: mcp.fetch, out: (text) => void (out += text), err: (text) => void (err += text), ...extra
   })
-  return { exit, out, err, seen: mcp.seen, deletes: mcp.seen.filter((call) => call.method === "DELETE") }
+  return { exit, out, err, seen: mcp.seen, keys: mcp.keys, deletes: mcp.seen.filter((call) => call.method === "DELETE") }
 }
 
 describe("the console against a scripted server", () => {
@@ -372,6 +375,23 @@ describe("the console against a scripted server", () => {
     const stranger = await execute({ initialize: () => reply({ hello: "world" }) }, ["x"])
     assert.strictEqual(stranger.exit, 4)
     assert.include(stranger.err, "it is not Knowledge OS")
+  })
+
+  // SPEC-362.
+  it("sends the key of --key-file with every request, and says what to do when it is asked for one or has another workspace's", async () => {
+    const key = "kos_agent_invented"
+    const done = await execute({}, ["x"], { key })
+    assert.strictEqual(done.exit, 0)
+    assert.deepStrictEqual([...new Set(done.keys)], [`Bearer ${key}`])
+    assert.deepStrictEqual([...new Set((await execute({}, ["x"])).keys)], [null])
+    const closed = (status: number, reason: string) => ({ initialize: () => reply({ reason, message: "-" }, {}, status) })
+    const needed = await execute(closed(401, "key_needed"), ["x"])
+    assert.deepStrictEqual([needed.exit, needed.err], [3, "Knowledge OS at http://127.0.0.1:8100 asks for an access key. Give the file that holds yours with --key-file.\n"])
+    for (const refused of [await execute(closed(401, "key_unknown"), ["--log", "x"], { key }), await execute(closed(403, "other_key"), ["--log", "x"], { key })]) {
+      assert.strictEqual(refused.exit, 3)
+      assert.include(refused.err, "--key-file")
+      assert.notInclude(refused.err, key)
+    }
   })
 
   it("writes its events with --log, as counts and codes, never the query or the path", async () => {

@@ -71,6 +71,7 @@ LIST_LIMIT_S = 600          # the records of all copies are read for the list, a
 LISTED = 200                # the newest copies that the page is given
 
 CARE, OWN, REQUEST, LOCK, REQUEST_LOCK = "care.json", "care-own.json", "care-request.json", "care.lock", "care-request.lock"
+ACCESS_KEYS = "access.json"         # the server's file of access keys (SPEC-362); the updater only names it, never reads or writes it
 LOOK_LOCK = "care-look.lock"
 UPDATE, UPDATE_ANSWER = "update-request.json", "update-answer.json"
 RESTORE, RESTORE_STATE, RESTORE_COPIES = "restore-request.json", "restore-state.json", "restore-copies.json"
@@ -1285,6 +1286,11 @@ def words(config, now: float | None = None) -> list:
         lines.append(f"В последней копии нет целых оригиналов {plural(lost, 'файла', 'файлов', 'файлов')}{listed}. Их текст и история есть.")
     elif copied and last.get("complete") is False:
         lines.append("Последняя копия неполная: одна из баз не прочиталась.")
+    if (state / ACCESS_KEYS).exists():         # SPEC-362. Not "keys are on": after a way back to 1.0.4 that would be false
+        port = store_copy.agent_port(config.plist, read(state, store_copy.SETUP).get("port"))[0]
+        lines.append(f"Для адреса http://127.0.0.1:{port} есть файл ключей доступа. Если страница просит ключ, а он потерян, удалите файл {state / ACCESS_KEYS} "
+                     "(в Finder: «Переход» → «Переход к папке…», вставьте этот путь). Ключи выключатся сразу; включите их снова на странице «Models» и дайте "
+                     "агентам новые ключи. Библиотека не затрагивается.")
     return lines
 
 

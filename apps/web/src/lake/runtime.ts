@@ -39,6 +39,42 @@ const pace = makePace({
   refresh: () => opened?.refresh()
 })
 
+// A page that is left can be kept whole by the browser, for Back. Its worker then sleeps with the one access handle of the Lake's file, and
+// the page opened in its place waits for that file for good: in Safari, whenever another address of the app is opened in the same tab. So the
+// worker ends with the page, as when the tab is closed, and a page that is shown again is loaded again (index.html). Until then it starts
+// no other one: LiveStore takes the sleep for the end of the shared worker, and the page would lead once more in place of a tab that leads.
+const left = new AbortController()
+window.addEventListener("pagehide", (event) => { if (event.persisted) left.abort() })
+const leaderWorker = (options: { readonly name: string }) => {
+  left.signal.throwIfAborted()
+  const worker = new LakeWorker(options)
+  left.signal.addEventListener("abort", () => worker.terminate())
+  return worker
+}
+
+// Chrome also keeps such a page's locks, up to ten minutes. So it gives back its place as the leading tab, or as one that waits to lead: no
+// open tab would lead, and none would save or receive anything for that long. This stands here and not in the adapter's patch, because another
+// patch means another lock file, and then an update asks the registry about every package while the app is closed.
+type Hold = (lock: Lock | null) => unknown
+const giveUpLead = (locks: LockManager) => {
+  const ask = locks.request.bind(locks) as (name: string, ...rest: ReadonlyArray<LockOptions | Hold>) => Promise<unknown>
+  const kept = new Promise<void>((resolve) => left.signal.addEventListener("abort", () => resolve()))
+  locks.request = ((name: string, options: LockOptions | Hold, hold?: Hold) => {
+    if (typeof options === "function" || hold === undefined) return ask(name, options)
+    if (!name.startsWith("livestore-tab-lock-")) return ask(name, options, hold)
+    const waiting = new AbortController()
+    for (const signal of [options.signal, left.signal]) {
+      if (signal?.aborted) waiting.abort(signal.reason)
+      signal?.addEventListener("abort", () => waiting.abort(signal.reason))
+    }
+    // A request for a lock that is free at once takes no signal.
+    return ask(name, options.ifAvailable === true ? options : { ...options, signal: waiting.signal }, (lock) => Promise.race([hold(lock), kept]))
+      .catch((error: unknown) => left.signal.aborted ? new Promise<never>(() => {}) : Promise.reject(error))
+  }) as LockManager["request"]
+}
+// A page at a plain http address of another device has no locks; the library then says that it can't open (stopped.ts, `whyFailed`).
+if ((navigator.locks as LockManager | undefined) !== undefined) giveUpLead(navigator.locks)
+
 // The Lake on this tab's own session (session.ts), of this page's workspace: the default's keeps
 // the store ID and the sync address a browser has always had, another's has its own, so two
 // workspaces open in one browser never share a copy (src/workspace.ts).
@@ -48,7 +84,7 @@ const LakeLive = Layer.unwrap(Effect.promise(claimSession).pipe(Effect.map((sess
     // A speculative local snapshot would advertise a usable Lake even if the
     // new leader then failed to open it. Wait for the leader's snapshot.
     makePersistedAdapter({
-      storage: { type: "opfs" }, worker: LakeWorker, sharedWorker: LiveStoreSharedWorker, sessionId,
+      storage: { type: "opfs" }, worker: leaderWorker, sharedWorker: LiveStoreSharedWorker, sessionId,
       experimental: { disableFastPath: true }
     }),
     {

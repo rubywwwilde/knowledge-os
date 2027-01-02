@@ -4,7 +4,7 @@
 // workspace's store are touched; site data is never cleared as a whole. That copy can be the only place a change is in: one
 // the server never took, or one it took after the backup that was restored. So nothing is deleted before the person confirms it.
 import { Predicate } from "effect"
-import { browserStore, sameInstallation } from "../replica.ts"
+import { browserFetch, browserStore, sameInstallation } from "../replica.ts"
 import type { Workspace } from "../workspace.ts"
 import { assess, close, type Deps, isClosed, type Memory, type Notice, type OldCopy, openWithWaSqlite, type Root, storageRefused } from "./oldCopy.ts"
 import { isUnreadableChange } from "./stopped.ts"
@@ -123,7 +123,7 @@ export const unsentHere = async (workspace: Workspace, deps: Partial<Deps> = {})
 /** Whether the server behind this page still belongs to the page's installation. Unknown when it can't be asked. */
 export const servedInstallation = async (): Promise<"same" | "another" | "unknown"> => {
   try {
-    const registry = await fetch("/workspaces", { cache: "no-store", redirect: "error" })
+    const registry = await browserFetch("/workspaces", { cache: "no-store", redirect: "error" })
     if (!registry.ok) return "unknown"
     return sameInstallation(registry) ? "same" : "another"
   } catch {

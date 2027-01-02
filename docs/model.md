@@ -387,7 +387,7 @@ The app uses the one word for the property in the schema and for the property as
 - Every operation that changes data commits one or more events. Reads and searches commit nothing.
 - When two devices change the same thing, the change made later wins, judged by the hybrid logical clock described in events.md, not by the order the changes arrive in.
 
-**Channel.** A channel is the route a change came through: `ui`, the web app, `mcp`, an agent, or `folder`, the server's folder watch. Every event records its channel and, for `mcp`, the MCP client's name as the client reports it. The system objects created at startup record the channel `system`.
+**Channel.** A channel is the route a change came through: `ui`, the web app, `mcp`, an agent, or `folder`, the server's folder watch. Every event records its channel and, for `mcp`, the name of the agent's access key or, without one, the MCP client's name as the client reports it. The system objects created at startup record the channel `system`.
 
 **Trash.** Being in the trash is a mark on an object, not a place and not a type. An object is in the trash from the moment it is moved there until it is restored. The trash page lists every object with the mark.
 

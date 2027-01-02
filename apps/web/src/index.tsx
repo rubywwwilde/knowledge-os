@@ -6,8 +6,9 @@ import "./styles/app.css"
 import { watchAltKey } from "./altKey.ts"
 import { App } from "./App.tsx"
 import { openLake } from "./lake/runtime.ts"
+import { SignIn } from "./signIn.tsx"
 import { base, workspace } from "./workspace.ts"
-import { verdictOn, workspaceList } from "./workspaces.ts"
+import { askedWorkspaces, verdictOn } from "./workspaces.ts"
 
 const root = document.getElementById("root")
 if (root === null) {
@@ -36,7 +37,7 @@ const showPlain = (into: HTMLElement, text: string, href: string, linkText: stri
 const nameEndpoint = () => {
   const hint = document.getElementById("agent-hint")
   if (hint !== null) {
-    hint.textContent = `AI agents: this workspace's MCP tools are at ${location.origin}${base}/mcp. /llms.txt explains how to connect.`
+    hint.textContent = `AI agents: this workspace's MCP tools are at ${location.origin}${base}/mcp. /llms.txt explains how to connect. If the owner turned access keys on, send yours.`
   }
 }
 
@@ -47,10 +48,15 @@ const start = (into: HTMLElement) => {
   render(() => <App />, into)
 }
 
-// The registry pins the installation before any workspace opens a local copy.
+// The registry pins the installation before any workspace opens a local copy. With access keys on it also says whether this
+// browser may come in: without a right key the sign-in stands in place of any workspace.
 if (workspace.malformed) showPlain(root, "There is no such workspace.", "/", "Go to the Knowledge OS")
 else {
-  void workspaceList().then((list) => {
+  void askedWorkspaces().then((list) => {
+    if (typeof list === "string") {
+      render(() => <SignIn refusal={list} />, root)
+      return
+    }
     const verdict = verdictOn(list, workspace.id)
     if (verdict === "open") start(root)
     else if (verdict === "missing") showPlain(root, "There is no such workspace.", "/", "Go to the Knowledge OS")

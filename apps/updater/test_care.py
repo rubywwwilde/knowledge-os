@@ -155,6 +155,16 @@ class Case(unittest.TestCase):
 
 
 class Look(Case):
+    def test_a_file_of_access_keys_is_named_with_the_way_to_delete_it(self):
+        self.clock, self.passed = NOW, 0
+        self.assertNotIn("ключей доступа", self.says())
+        (self.state / "access.json").write_text("{}")
+        said = self.says()
+        self.assertIn("http://127.0.0.1:8177", said)
+        self.assertIn(str(self.state / "access.json"), said)
+        self.assertIn("«Models»", said)            # the page's own name: the program speaks English
+        self.assertNotIn("включены", said)         # after a way back to 1.0.4 that would be false
+
     def test_when_a_copy_is_made(self):
         """AC-2: 19, 21, 35, 37 and 49 hours, with an open page, with a graph and with neither."""
         for work, made in (({"clients": 0, "graph": False}, [False, True, True, True, True]),

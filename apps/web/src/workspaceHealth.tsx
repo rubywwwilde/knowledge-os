@@ -161,7 +161,7 @@ export function OperationsPanel(props: { readonly changed?: () => Promise<unknow
     let status: number | undefined
     let body: unknown
     try {
-      const response = await fetch(api("/operations/status"))
+      const response = await browserFetch(api("/operations/status"))
       status = response.status
       body = status === 200 ? await response.json() : undefined
     } catch {
@@ -184,6 +184,21 @@ export function OperationsPanel(props: { readonly changed?: () => Promise<unknow
     }
     await load()
     try { await props.changed?.() } catch { /* the card keeps what it shows; Refresh reads it again */ }
+  }
+  // Fetched by the page and not by a link, which could not carry this browser's access key.
+  const save = async () => {
+    setNote("")
+    try {
+      const response = await browserFetch(api("/operations/diagnostics"), { cache: "no-store" })
+      if (!response.ok) throw new Error()
+      const link = document.createElement("a")
+      link.href = URL.createObjectURL(await response.blob())
+      link.download = "diagnostics.json"
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
+    } catch {
+      setNote("The diagnostics could not be saved.")
+    }
   }
   onMount(() => { void load() })
   return <><Show when={problem()}><p class="kos-hint" role="status">{problem()}</p></Show>
@@ -219,7 +234,7 @@ export function OperationsPanel(props: { readonly changed?: () => Promise<unknow
           void (group.renewal!.running ? post("/operations/renewal/stop", {}) : post("/operations/retry", { stage: group.stage, reason: group.reason }))}>{button()}</Button></>}</Show>
         <Show when={words.rest}><span class="kos-hint"> · {words.rest}</span></Show></p>
     }</For>
-    <p><a href={api("/operations/diagnostics")} download="diagnostics.json">Save diagnostics</a></p>
+    <p><Button type="button" variant="outline" size="sm" onClick={() => void save()}>Save diagnostics</Button></p>
   </section>}</Show>
     <Show when={note()}><p class="kos-hint" role="status">{note()}</p></Show></>
 }

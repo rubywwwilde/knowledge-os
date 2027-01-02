@@ -5,10 +5,12 @@
 // kept in fixtures/graph-runs.jsonl.
 import { NodeServices } from "@effect/platform-node"
 import { ConfigProvider, Effect, Exit, Layer, Scope } from "effect"
+import { HttpServerRequest } from "effect/http"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import * as Access from "./Access.ts"
 import {
   defaultApplyCommand, defaultGraphLaunch, graphFields, harnessTiming, spendCapText, GraphRun, type ApplyJob, type GraphLaunch, type GraphRunDeps, type GraphStatus, make, readOutputLine,
   settings
@@ -195,15 +197,46 @@ describe("the command and its environment", () => {
       "HOME", "KOS_MODELS_CONFIG", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "PYTHONDONTWRITEBYTECODE", "PYTHONPATH", "TMPDIR",
       "USER"
     ]
-    expect(names).toEqual(expected)
+    expect(names).toEqual([...expected, "KOS_GRAPH_MCP_KEY"].sort())
     expect(seen["KOS_MODELS_CONFIG"]).toBe(join(real, "models.toml"))
     expect(seen["PYTHONPATH"]).toBe(join(directory, "graph-src"))
     expect(seen["PYTHONDONTWRITEBYTECODE"]).toBe("1")
     // The log says the names the launcher was given, never a value.
     const started = blocks("GRAPH_RUN_STARTED")[0]!
-    expect(started["names"]).toBe(`[${expected.join(",")}]`)
+    expect(started["names"]).toBe(`[${[...expected, "KOS_GRAPH_MCP_KEY"].join(",")}]`)
     const written = JSON.stringify(records)
-    for (const value of ["k1", "k2", "k3", "http://p", "/elsewhere", real]) expect(written).not.toContain(value)
+    for (const value of ["k1", "k2", "k3", "http://p", "/elsewhere", real, seen["KOS_GRAPH_MCP_KEY"]!]) expect(written).not.toContain(value)
+  })
+
+  // SPEC-362: what the key opens is Access.ts's (Access.test.ts). Here, that the run has one and that its end takes it away.
+  it("gives each run an access key of its own for its workspace's MCP, until the run ends", async () => {
+    const hash = "a".repeat(64)
+    writeFileSync(join(directory, "access.json"), JSON.stringify({ version: 1, id: "0".repeat(8), made: "", owner: { hash, files: hash, made: "" }, agents: [] }))
+    const access = Access.make(directory)
+    const asker = (key: string) =>
+      access.ask(HttpServerRequest.fromWeb(new Request("http://127.0.0.1/w/team/mcp", { headers: { authorization: `Bearer ${key}` } })))
+    const dump = join(directory, "dump.json")
+    const gate = release("go")
+    const keyOf = async (world: Awaited<ReturnType<typeof open>>, n: number) => {
+      rmSync(dump, { force: true })
+      await world.start(id(n))
+      await until(() => existsSync(dump), "the run's environment")
+      return JSON.parse(readFileSync(dump, "utf8")).env["KOS_GRAPH_MCP_KEY"] as string
+    }
+    const world = await open({ scenario: { dump, gate: gate.gate, stderr: [] }, workspace: "team" })
+    const first = await keyOf(world, 41)
+    expect(asker(first)).toEqual({ who: "graph", workspace: "team" })
+    gate.open()
+    await ended(world)
+    expect(asker(first)).toEqual({ who: "nobody", reason: "key_unknown" })
+    // A run that is stopped loses it too.
+    const stopped = await open({ scenario: { dump, hang: true }, workspace: "team" })
+    const second = await keyOf(stopped, 42)
+    expect(second).not.toBe(first)
+    expect(asker(second)).toMatchObject({ who: "graph" })
+    await stopped.close()
+    expect(asker(second)).toEqual({ who: "nobody", reason: "key_unknown" })
+    expect(JSON.stringify(records)).not.toContain(second)
   })
 })
 
@@ -860,7 +893,7 @@ describe("the Harness route (SPEC-089, Amendment 1)", () => {
   const availability = () => blocks("GRAPH_RUN_AVAILABILITY").map((record) => record)
 
   describe("SPEC-096 amendment (m), m2.6 (AC-50): the Harness route's command holds a pipe from the server", () => {
-    const probe = `const fs=require("node:fs");const t=fs.fstatSync(0);fs.writeFileSync("probe.json",JSON.stringify({fifo:t.isFIFO()||t.isSocket(),flag:process.env.KOS_GRAPH_HOST_PIPE??null}));process.stdin.resume();process.stdin.on("end",()=>process.exit(0))`
+    const probe = `const fs=require("node:fs");const t=fs.fstatSync(0);fs.writeFileSync("probe.part",JSON.stringify({fifo:t.isFIFO()||t.isSocket(),flag:process.env.KOS_GRAPH_HOST_PIPE??null}));fs.renameSync("probe.part","probe.json");process.stdin.resume();process.stdin.on("end",()=>process.exit(0))`
     it("gives a Harness-route run an open stdin pipe and the variable, and a direct run neither", async () => {
       const file = join(directory, "probe.json")
       const env = { PATH: hostPath, HOME: "/home/x" }
@@ -975,7 +1008,7 @@ describe("the Harness route (SPEC-089, Amendment 1)", () => {
       const seen = JSON.parse(readFileSync(dump, "utf8")).env as Record<string, string>
       const names = Object.keys(seen).filter((name) => !name.startsWith("__CF")).sort()
       expect(names).toEqual([
-        "DOCKER_CONTEXT", "DOCKER_HOST", "HOME", "KOS_GRAPH_HOST_PIPE", "KOS_MODELS_CONFIG", "PATH", "PYTHONDONTWRITEBYTECODE", "PYTHONPATH"
+        "DOCKER_CONTEXT", "DOCKER_HOST", "HOME", "KOS_GRAPH_HOST_PIPE", "KOS_GRAPH_MCP_KEY", "KOS_MODELS_CONFIG", "PATH", "PYTHONDONTWRITEBYTECODE", "PYTHONPATH"
       ])
       expect(seen["KOS_GRAPH_HOST_PIPE"]).toBe("1")
       expect(seen["DOCKER_HOST"]).toBe("unix:///nowhere/docker.sock")
@@ -991,7 +1024,7 @@ describe("the Harness route (SPEC-089, Amendment 1)", () => {
       await direct.start(id(2))
       await ended(direct)
       const seenDirect = Object.keys(JSON.parse(readFileSync(dump, "utf8")).env as Record<string, string>).filter((name) => !name.startsWith("__CF")).sort()
-      expect(seenDirect).toEqual(["HOME", "KOS_MODELS_CONFIG", "PATH", "PYTHONDONTWRITEBYTECODE", "PYTHONPATH"])
+      expect(seenDirect).toEqual(["HOME", "KOS_GRAPH_MCP_KEY", "KOS_MODELS_CONFIG", "PATH", "PYTHONDONTWRITEBYTECODE", "PYTHONPATH"])
       expect(direct.asked[0]).toEqual({ data: join(real, "graph"), mcp: "http://127.0.0.1:8123/mcp", operationId: id(2) })
       expect(blocks("GRAPH_RUN_STARTED")[0]).toMatchObject({ route: "direct" })
       expect(blocks("GRAPH_RUN_STARTED")[0]).not.toHaveProperty("spend_cap")

@@ -3,9 +3,13 @@
 // with `{service}` ("Resume service") and `POST /operations/renewal/stop` with `{}` ("Stop after this file").
 // Under `LocalOnly.layer` like every other route. A POST needs `application/json` and a body of at most 1 KiB with exactly its
 // fields; the person pressing the button is the confirmation. The answers hold codes, counts, times and identifiers only.
+//
+// While access keys are on, the status answers without one too, since the updater asks it after an update, and then gives only what our own
+// programs read of it (Access.ts).
 import { Effect, Layer, Schema, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { randomUUID } from "node:crypto"
+import { CurrentAsker, isOpen } from "./Access.ts"
 import * as LocalOnly from "./LocalOnly.ts"
 import { makeOperations, OperationsRefused } from "./Operations.ts"
 
@@ -44,7 +48,12 @@ export const OperationsRoutes = HttpRouter.use(Effect.fnUntraced(function*(route
 
   yield* router.add("GET", "/operations/status", Effect.suspend(() => {
     const operationId = randomUUID()
-    return operations.status(operationId, "http").pipe(Effect.map((status) => reply(operationId, status)))
+    return Effect.gen(function*() {
+      const status = yield* operations.status(operationId, "http")
+      if (isOpen(yield* CurrentAsker)) return reply(operationId, status)
+      const { clients, release, services, workspace } = status
+      return reply(operationId, { operationId, workspace, release, services, clients })
+    })
   }))
   yield* router.add("GET", "/operations/diagnostics", Effect.suspend(() => {
     const operationId = randomUUID()

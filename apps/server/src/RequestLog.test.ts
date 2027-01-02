@@ -26,6 +26,9 @@ describe("the address in the request log", () => {
       [...readFileSync(new URL(name, here), "utf8").matchAll(/(?:router\.add\(\s*"[A-Z]+",\s*|\bpath: )"(\/[^"]+)"/g)]
         .flatMap(([, route]) => route === undefined ? [] : [route]))
     assert.isAtLeast(routes.length, 20)
+    // The dispatcher's own, which no router has (Workspaces.ts, Access.ts).
+    routes.push("/workspaces", ...[...readFileSync(new URL("./Access.ts", here), "utf8").matchAll(/case "(\/[^"]+)"/g)].map(([, route]) => route!))
+    assert.include(routes, "/access/keys/remove")
     for (const route of routes) assert.strictEqual(kindOf(route), route.replaceAll(/:\w+/g, "*"), route)
   })
 })

@@ -61,7 +61,7 @@ const stop = () => {
 }
 const check = async (expected?: Binding) => {
   try {
-    const response = await fetch("/workspaces", { cache: "no-store", redirect: "error" })
+    const response = await browserFetch("/workspaces", { cache: "no-store", redirect: "error" })
     if (!response.ok) throw new Error()
     const listed = Schema.decodeUnknownSync(workspaces)(await response.json())
     const flag = response.headers.get("x-kwiz-upload")

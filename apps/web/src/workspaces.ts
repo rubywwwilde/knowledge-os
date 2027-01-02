@@ -33,17 +33,30 @@ export const readWorkspaces = (body: unknown): ReadonlyArray<WorkspaceEntry> | u
   return entries.every((entry) => entry !== undefined) ? entries : undefined
 }
 
-export const fetchWorkspaces = async (
-  fetcher: (input: string) => Promise<Response> = (input) => fetch(input)
-): Promise<ReadonlyArray<WorkspaceEntry> | undefined> => {
+// Why the server lets this browser in nowhere once access keys are on (SPEC-362). `other_key` is an agent's key.
+const refusals = ["key_needed", "key_unknown", "keys_unreadable", "other_key"] as const
+export type Refusal = typeof refusals[number]
+
+// The list, the reason why this browser may not have it, or undefined when the answer can't be read.
+export const askWorkspaces = async (
+  fetcher: (input: string) => Promise<Response>
+): Promise<ReadonlyArray<WorkspaceEntry> | Refusal | undefined> => {
   try {
     const response = await fetcher("/workspaces")
-    if (!response.ok) return undefined
-    return readWorkspaces(await response.json())
+    const answer: unknown = await response.json().catch(() => undefined)
+    if (response.ok) return readWorkspaces(answer)
+    const reason = isRecord(answer) ? answer["reason"] : undefined
+    return refusals.find((known) => known === reason) ?? (response.status === 401 ? "key_needed" : undefined)
   } catch {
     return undefined
   }
 }
+
+const listIn = (answer: ReadonlyArray<WorkspaceEntry> | Refusal | undefined) => typeof answer === "string" ? undefined : answer
+
+export const fetchWorkspaces = async (
+  fetcher: (input: string) => Promise<Response> = (input) => browserFetch(input)
+): Promise<ReadonlyArray<WorkspaceEntry> | undefined> => listIn(await askWorkspaces(fetcher))
 
 // What a page of a workspace other than the default does with the server's list: it opens the
 // Lake only when the list names the workspace. A list that can't be read opens nothing either, so
@@ -52,11 +65,12 @@ export const verdictOn = (list: ReadonlyArray<WorkspaceEntry> | undefined, id: s
   list === undefined ? "unreadable" : list.some((entry) => entry.id === id) ? "open" : "missing"
 
 // One answer for the page's life: the switcher and the check of the page's own workspace share it.
-let listed: Promise<ReadonlyArray<WorkspaceEntry> | undefined> | undefined
-export const workspaceList = (): Promise<ReadonlyArray<WorkspaceEntry> | undefined> => {
-  listed ??= fetchWorkspaces(pinRegistry)
-  return listed
+let asked: ReturnType<typeof askWorkspaces> | undefined
+export const askedWorkspaces = (): ReturnType<typeof askWorkspaces> => {
+  asked ??= askWorkspaces(pinRegistry)
+  return asked
 }
+export const workspaceList = async (): Promise<ReadonlyArray<WorkspaceEntry> | undefined> => listIn(await askedWorkspaces())
 
 export interface Made {
   readonly id: string

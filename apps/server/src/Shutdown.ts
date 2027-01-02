@@ -14,9 +14,13 @@ export interface ConnectionTracker {
   readonly sockets: () => number
   /** Requests that may store something and have no whole answer yet. */
   readonly writes: () => number
+  /** Ends every open sync socket once: who may still come connects again (Access.ts). */
+  readonly cutSync: () => void
+  /** Ends every request that has not come whole, and every upgraded socket, but those that `stays` keeps: it was let in by its head, and would be answered later (Access.ts). */
+  readonly cutHeld: (stays: (request: IncomingMessage) => boolean) => void
 }
 
-let tracker: ConnectionTracker = { clients: () => 0, sockets: () => 0, writes: () => 0 }
+let tracker: ConnectionTracker = { clients: () => 0, sockets: () => 0, writes: () => 0, cutSync: () => {}, cutHeld: () => {} }
 /** The connection count of the running server; zero before one is attached. */
 export const connections = (): ConnectionTracker => tracker
 
@@ -89,14 +93,14 @@ export function limitExit() {
  */
 export function attachShutdown(server: Server, options: ShutdownOptions) {
   const sockets = new Set<Duplex>()
-  const streams = new Set<Duplex>()
+  const streams = new Map<Duplex, IncomingMessage>()
   const responses = new Set<ServerResponse>()
   const agentStreams = new WeakSet<ServerResponse>()
   server.on("connection", (socket) => {
     sockets.add(socket)
     socket.once("close", () => { sockets.delete(socket); streams.delete(socket) })
   })
-  server.on("upgrade", (_request: IncomingMessage, socket: Duplex) => { streams.add(socket) })
+  server.on("upgrade", (request: IncomingMessage, socket: Duplex) => { streams.set(socket, request) })
   server.on("request", (request: IncomingMessage, response: ServerResponse) => {
     responses.add(response)
     // An MCP stream is an agent, not a Web tab: it is not counted as a client (SPEC-324, quiescing).
@@ -107,11 +111,18 @@ export function attachShutdown(server: Server, options: ShutdownOptions) {
   const eventStreams = () => [...responses].filter((response) => !response.writableEnded && (
     String(response.getHeader("content-type") ?? "").startsWith("text/event-stream") ||
     /content-type: text\/event-stream/i.test(String((response as unknown as { _header?: string })._header ?? ""))))
+  const cutSync = () => { for (const socket of streams.keys()) socket.destroy() }
   tracker = {
     clients: () => streams.size + eventStreams().filter((response) => !agentStreams.has(response)).length,
     sockets: () => sockets.size,
     writes: () => [...responses].filter((response) => !response.writableEnded &&
-      !["GET", "HEAD", "OPTIONS"].includes(response.req.method ?? "")).length
+      !["GET", "HEAD", "OPTIONS"].includes(response.req.method ?? "")).length,
+    cutSync,
+    cutHeld: (stays) => {
+      for (const { req } of responses) if (!req.complete && !stays(req)) req.destroy()
+      // Any request may ask for an upgrade: it is then here and not among the responses, and is answered all the same.
+      for (const [socket, request] of streams) if (!stays(request)) socket.destroy()
+    }
   }
   const exit = options.exit ?? ((code: number) => process.exit(code))
   const host = options.processLike ?? process
@@ -125,7 +136,7 @@ export function attachShutdown(server: Server, options: ShutdownOptions) {
     const clients = tracker.clients()
     pipelineTrace("Shutdown", "SHUTDOWN_STARTED", { operation_id: operationId, signal, clients, sockets: sockets.size, grace_ms: options.graceMs }, 8)
     server.close()
-    for (const socket of streams) socket.destroy()
+    cutSync()
     for (const response of eventStreams()) response.destroy()
     server.closeIdleConnections()
     const closeAll = setTimeout(() => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { fetchWorkspaces, makeWorkspaceOnServer, logoLetter, readWorkspaces, verdictOn } from "./workspaces.ts"
+import { askWorkspaces, fetchWorkspaces, makeWorkspaceOnServer, logoLetter, readWorkspaces, verdictOn } from "./workspaces.ts"
 
 const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status }))
 
@@ -23,6 +23,14 @@ describe("the server's workspaces", () => {
     expect(readWorkspaces(null)).toBeUndefined()
     expect(await fetchWorkspaces(() => json({}, 500))).toBeUndefined()
     expect(await fetchWorkspaces(() => Promise.reject(new Error("down")))).toBeUndefined()
+  })
+
+  it("tells a missing, a wrong and an agent's key and a damaged file from a list that can't be read", async () => {
+    for (const reason of ["key_needed", "key_unknown", "keys_unreadable"]) expect(await askWorkspaces(() => json({ reason }, 401))).toBe(reason)
+    expect(await askWorkspaces(() => json({ reason: "other_key" }, 403))).toBe("other_key")
+    expect(await askWorkspaces(() => json({}, 401))).toBe("key_needed")
+    expect(await askWorkspaces(() => Promise.resolve(new Response("Forbidden", { status: 403 })))).toBeUndefined()
+    expect(await fetchWorkspaces(() => json({ reason: "key_needed" }, 401))).toBeUndefined()
   })
 
   it("posts a new workspace as JSON and returns the 201 answer", async () => {

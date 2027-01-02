@@ -4,7 +4,7 @@ import * as Queries from "@knowledge-os/lake/queries"
 import type { LakeObject, Value } from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import type { Type } from "./schema.ts"
-import { A, type RouteSectionProps, useParams } from "@solidjs/router"
+import { A, type RouteSectionProps, useNavigate, useParams } from "@solidjs/router"
 import { List, Plus, Search, Settings, Type as TextIcon } from "lucide-solid"
 import { createMemo, For, type JSX, Show } from "solid-js"
 import { AddFolder } from "./addFolder.tsx"
@@ -16,7 +16,7 @@ import { live } from "./lake/live.ts"
 import { kindIcon } from "./typeMarks.tsx"
 import { editsInLine, nameEdit, nameOf, objectById, shownTypeOf, type ValueKind, valueKindOf } from "./objects.ts"
 import { createInlineText, InlineText, InlineTextError } from "./inlineText.tsx"
-import { LIBRARY_TYPES_PATH, objectPath, typePath, typeSettingsPath } from "./paths.ts"
+import { LIBRARY_TYPES_PATH, objectPath, searchPath, typePath, typeSettingsPath } from "./paths.ts"
 import { subtypesOf, typeById, types } from "./schema.ts"
 import { Tab, Tabs } from "./tabs.tsx"
 import { dispatch } from "./screen/CommandBus.ts"
@@ -28,16 +28,23 @@ import { ObjectTile, OpenTile, TypeChip, TypeTile } from "./typeMarks.tsx"
 import { UploadFile } from "./uploadFile.tsx"
 
 export function LakePage() {
+  const navigate = useNavigate()
+  let field: HTMLInputElement | undefined
+  const search = (event: SubmitEvent) => {
+    event.preventDefault()
+    const question = field?.value.trim() ?? ""
+    if (question !== "") navigate(searchPath(question))
+  }
   return (
     <>
       <h1 class="kos-title">Knowledge Lake</h1>
-      {/* Search comes with keyword search; until then the field is shown but off. */}
-      <label class="kos-search">
-        <span class="sr-only">Search</span>
-        <Search size={16} aria-hidden="true" />
-        <input type="search" placeholder="Search objects" disabled title="Search isn't available yet" />
-      </label>
-      <p class="kos-hint">Search starts working once the Lake holds objects.</p>
+      <form role="search" onSubmit={search}>
+        <label class="kos-search">
+          <span class="sr-only">Search the notes</span>
+          <Search size={16} aria-hidden="true" />
+          <input ref={field} type="search" placeholder="Search the notes" />
+        </label>
+      </form>
 
       <Show when={types().length === 0}>
         <p class="kos-empty kos-section">

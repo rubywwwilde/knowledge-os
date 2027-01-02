@@ -363,14 +363,28 @@ function RestoredHistory(props: { readonly why: string }) {
 // which in words). In a private window it opens in memory, and a reload loses everything, so the
 // page says so above every page. Above them too, the tab's alert: a refusal that no field could
 // show, such as a value that couldn't be removed, or a bug (src/screen/CommandBus.ts).
+// A page that stays at opening waits for another one of this browser: a tab of the version before an update, or in Safari a shared worker that
+// the browser was just ending. Neither a reload nor a new window helps then, so the page says what does.
+const LONG_MS = 20_000
 function LakeGate(props: { readonly children: JSX.Element }) {
   const [prior] = createResource(() => oldCopyNotice(currentWorkspace))
   const [closed, setClosed] = createSignal(false)
+  const [long, setLong] = createSignal(false)
+  const timer = setTimeout(() => setLong(true), LONG_MS)
+  onCleanup(() => clearTimeout(timer))
   return (
     <Switch>
       <Match when={!lakeReady() && lakeFailure() === undefined}>
         <p class="kos-empty">Opening the Knowledge Lake…</p>
-        <Show when={lakeReceiving()}>
+        <Show when={lakeReceiving()} fallback={
+          <Show when={long()}>
+            <p class="kos-hint" role="status">
+              This takes longer than usual. Another window of Knowledge OS may be in the way. Copy what you typed there, close every window and tab
+              of Knowledge OS in this browser, then open it again. If it still takes long with no other window open, leave this page open: a large
+              library can need some minutes after an update.
+            </p>
+          </Show>
+        }>
           <p class="kos-hint">
             This browser is getting the Lake from the server for the first time, so the server has to be running.
           </p>

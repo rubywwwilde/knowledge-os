@@ -39,7 +39,7 @@ export const readText = async (contentId: string, size: number): Promise<{ text:
   const whole = size <= textShown
   // An empty file has no first byte to ask for.
   if (size === 0) return { text: "", whole }
-  const response = await fetch(contentAddress(contentId), { headers: { range: `bytes=0-${textShown - 1}` } })
+  const response = await browserFetch(contentAddress(contentId), { headers: { range: `bytes=0-${textShown - 1}` } })
   if (!response.ok) throw new Error(`The server answered ${response.status}.`)
   const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, textShown)
   return { text: new TextDecoder().decode(bytes, { stream: !whole }), whole }

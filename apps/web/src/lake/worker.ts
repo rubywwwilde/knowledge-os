@@ -6,10 +6,15 @@
 // at `/w/<id>/sync` for a workspace other than the default, which the store's sync payload names
 // (src/workspace.ts; Vite passes both on to the server, see vite.config.ts). Changes are committed here first and
 // sent when the server can be reached, so the app works the same offline.
+//
+// A WebSocket carries no header, so this browser's access key, when it has one, goes in the address's query, where
+// LiveStore puts the payload (SPEC-362). It is added here and not to the store's own payload, which has to stay the same
+// in all tabs.
 import { schema } from "./schema.ts"
 import { makeWorker } from "@livestore/adapter-web/worker"
 import { makeWsSync } from "@livestore/sync-cf/client"
-import { Effect, Predicate } from "effect"
+import { Effect, Predicate, type Schema } from "effect"
+import { readKey } from "../accessKey.ts"
 import { resumingBackend } from "./resume.ts"
 
 // The sync address for the payload the store was opened with: `{"workspace": "<id>"}` names a
@@ -20,6 +25,9 @@ const syncUrl = (payload: unknown): string => {
   return typeof id === "string" && /^[a-z0-9-]{1,32}$/.test(id) ? `${origin}/w/${id}/sync` : `${origin}/sync`
 }
 
+const withKey = (payload: Schema.Json | undefined, key: string | undefined): Schema.Json | undefined =>
+  key === undefined ? payload : { ...(typeof payload === "object" ? payload : {}), key }
+
 makeWorker({
   schema,
   sync: {
@@ -27,7 +35,10 @@ makeWorker({
     backend: (args) => {
       const storeId = Predicate.hasProperty(args.payload, "store") && Predicate.isString(args.payload.store)
         ? args.payload.store : args.storeId
-      return makeWsSync({ url: syncUrl(args.payload) })({ ...args, storeId }).pipe(Effect.map(resumingBackend))
+      return Effect.promise(readKey).pipe(
+        Effect.flatMap((key) => makeWsSync({ url: syncUrl(args.payload) })({ ...args, storeId, payload: withKey(args.payload, key) })),
+        Effect.map(resumingBackend)
+      )
     },
     // When the server's history is replaced, LiveStore would otherwise delete this browser's
     // copy, with the changes it hasn't sent yet. Stopping keeps them.

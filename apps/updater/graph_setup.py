@@ -5,9 +5,11 @@ also excludes restore and update. Only the installed Python opens a graph writer
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,7 @@ import updater
 from legacy_upgrade import require
 
 MENTIONS = "mention-types.json"
+KEY_FILE = "access-setup"       # SPEC-362: the SHA-256 of this run's key, for the server to read while the run lasts
 REASONS = {"graph_busy", "graph_target_changed", "incomplete_backup", "owner_invalid",
            "graph_existing", "assertion_conflict", "other_graph", "setup_incomplete",
            "graph_export_failed", "graph_unavailable", "mention_conflict", "graph_scheduled"}
@@ -109,6 +112,15 @@ def _backup(ctx, worker, *, verify):
         raise RuntimeError("incomplete_backup") from None
 
 
+def _leave_hash(state, digest):
+    """Only the hash, mode 600, made fresh: a file left by a cut run is removed first, and it opens nothing, for nobody has its key."""
+    path = state / KEY_FILE
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as file:
+        file.write(digest + "\n")
+
+
 def _run(ctx, forms=None):
     state = ctx["state"]
     require(state.is_dir() and state.resolve() == state, "graph_target_changed")
@@ -132,16 +144,21 @@ def _run(ctx, forms=None):
                        mentions=env.get("MEMORY_OS_MENTION_TYPES_FILE"), interval=env.get("MEMORY_OS_GRAPH_INTERVAL_MINUTES"),
                        operation=ctx["operation_id"], run=str(uuid.uuid4()), forms=forms)
         python = bridge.legacy_store._python(ctx["clone"] / "apps", "graph")
+        key = "kos_agent_" + secrets.token_urlsafe(32)         # for this run's /mcp alone; never printed, logged or written
         # No identity in arguments or files. No shell or inherited provider configuration.
         command = ("import sys; sys.path[:0]=['apps/updater','apps/graph/src']; "
                    "from graph_setup import _worker; _worker()")
         if forms:
             bridge.emit(ctx, "GRAPH_SETUP_STARTED", run_id=request["run"], mode="separate_user_types")
-        result = subprocess.run([python, "-IB", "-c", command], cwd=ctx["clone"], input=json.dumps(request).encode(),
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180,
-                                pass_fds=(*ctx["graph_locks"], lock.handle.fileno()),
-                                env={"PATH": os.defpath, "LANG": "en_US.UTF-8", "HOME": str(ctx["run"]),
-                                     "TMPDIR": str(ctx["run"]), "no_proxy": "*"})
+        try:
+            _leave_hash(state, hashlib.sha256(key.encode()).hexdigest())
+            result = subprocess.run([python, "-IB", "-c", command], cwd=ctx["clone"], input=json.dumps(request).encode(),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180,
+                                    pass_fds=(*ctx["graph_locks"], lock.handle.fileno()),
+                                    env={"PATH": os.defpath, "LANG": "en_US.UTF-8", "HOME": str(ctx["run"]),
+                                         "TMPDIR": str(ctx["run"]), "no_proxy": "*", "KOS_GRAPH_MCP_KEY": key})
+        finally:
+            (state / KEY_FILE).unlink(missing_ok=True)         # whichever way the run ends
         require(result.returncode == 0, "setup_incomplete" if forms else "graph_unavailable")
         answer = json.loads(result.stdout)
         if "reason" in answer:

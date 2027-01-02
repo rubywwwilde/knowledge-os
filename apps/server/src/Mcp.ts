@@ -32,6 +32,7 @@ import * as Queries from "@knowledge-os/lake/queries"
 import { SystemTypeId } from "@knowledge-os/lake/SystemObjects"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
+import { callerName } from "./Access.ts"
 import { EnrichAgainTool } from "./McpEnrichAgain.ts"
 import { FolderToolHandlers, FolderTools } from "./McpFolders.ts"
 import { InboxToolHandlers, InboxTools } from "./McpInbox.ts"
@@ -414,13 +415,12 @@ export const LakeTools = Toolkit.make(
 )
 
 // Runs an operation as the MCP client that sent the request, on behalf of the
-// owner (Caller.ts).
+// owner (Caller.ts): under the name of its access key, or its own where it has none.
 const asMcpClient = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function*() {
     const request = yield* McpSchema.McpRequestContext
-    return yield* effect.pipe(
-      Effect.provideService(Caller, { channel: "mcp", client: request.clientInfo?.name ?? null, person: owner, run: null })
-    )
+    const client = (yield* callerName(request.clientInfo?.name)) ?? null
+    return yield* effect.pipe(Effect.provideService(Caller, { channel: "mcp", client, person: owner, run: null }))
   })
 
 export const LakeToolHandlers = LakeTools.toLayer(Effect.gen(function*() {

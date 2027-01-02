@@ -8,6 +8,7 @@ import { folderName, watchFolder } from "./folders.ts"
 import { type FolderReport, folderWords, isTroubled, readFolders } from "./folderStateWords.ts"
 import { nameOf, objectById } from "./objects.ts"
 import { objectPath } from "./paths.ts"
+import { browserFetch } from "./replica.ts"
 import { Button } from "./ui/button.tsx"
 import { api } from "./workspace.ts"
 
@@ -28,7 +29,7 @@ const createFolders = (): { readonly folders: Accessor<ReadonlyArray<FolderRepor
   const ask = async () => {
     clearTimeout(timer)
     try {
-      const response = await fetch(api("/folders"), { cache: "no-store", signal: AbortSignal.timeout(closely.forMs) })
+      const response = await browserFetch(api("/folders"), { cache: "no-store", signal: AbortSignal.timeout(closely.forMs) })
       const answer = readFolders(await response.json())
       if (!isOver && answer !== undefined) setFolders(answer)
     } catch { /* the server can't be reached: what the page says stays */ }

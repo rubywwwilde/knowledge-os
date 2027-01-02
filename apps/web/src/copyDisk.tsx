@@ -209,7 +209,7 @@ export function CopyDisk(props: { readonly backup: Backup; readonly changed: () 
   }
   const readCopies = async (): Promise<Copies | undefined> => {
     try {
-      const response = await fetch(api("/operations/copies"), { cache: "no-store" })
+      const response = await browserFetch(api("/operations/copies"), { cache: "no-store" })
       const decoded = response.status === 200 ? decodeCopies(await response.json()) : undefined
       return decoded?._tag === "Some" ? decoded.value : undefined
     } catch { return undefined }
@@ -234,7 +234,7 @@ export function CopyDisk(props: { readonly backup: Backup; readonly changed: () 
   const look = async () => {
     setDisks("loading")
     try {
-      const response = await fetch(api("/operations/copies/disks"), { cache: "no-store" })
+      const response = await browserFetch(api("/operations/copies/disks"), { cache: "no-store" })
       const decoded = response.status === 200 ? decodeDisks(await response.json()) : undefined
       setDisks(decoded?._tag === "Some" ? decoded.value.disks : "unavailable")
     } catch { setDisks("unavailable") }

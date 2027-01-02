@@ -8,9 +8,9 @@ import { classOf } from "./FolderWatch.ts"
 
 // Every word of the server's routes (RequestLog.test.ts holds them against the routes themselves), and the web app's folder.
 const words = new Set([
-  "again", "answer", "apply", "assets", "back", "browse", "citation", "configuration", "content", "copies", "decision", "diagnostics",
-  "disk", "disks", "enrich-again", "entries", "files", "folders", "graph", "inbox", "install", "look", "mcp", "models", "notes", "now",
-  "operations", "preview", "processing", "renewal", "restore", "resume", "retry", "run", "search", "start", "status", "stop", "storage",
+  "access", "again", "answer", "apply", "assets", "back", "browse", "citation", "configuration", "content", "copies", "decision", "diagnostics",
+  "disk", "disks", "enrich-again", "entries", "files", "folders", "graph", "inbox", "install", "keys", "look", "mcp", "models", "notes", "now",
+  "off", "on", "operations", "owner", "preview", "processing", "remove", "renewal", "restore", "resume", "retry", "run", "search", "start", "status", "stop", "storage",
   "summary", "sync", "types", "update", "versions", "w", "workspaces"
 ])
 const mostParts = 8

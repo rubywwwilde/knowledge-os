@@ -6,5 +6,6 @@
 
 - The endpoint is `/mcp` on the address you read this file from, or `/w/<id>/mcp` when you came from an address under `/w/<id>/` (a workspace other than the default), over Streamable HTTP. For Claude Code: `claude mcp add --transport http knowledge-os <origin>/mcp`, or `<origin>/w/<id>/mcp` for a workspace.
 - A server can hold several workspaces, each a Knowledge Lake of its own. The default one is at `/mcp`; a workspace's MCP is at `/w/<id>/mcp` on the same address (the web app's workspace menu lists each one's address). An agent connected to one workspace sees only that workspace.
-- There is no sign-in yet. Only the owner's devices can reach this address, and the endpoint refuses every request that carries an `Origin` header, so command-line and desktop clients can connect and web pages can't.
+- If the owner turned access keys on, send yours with every request: `Authorization: Bearer <key>`. A key is made by the owner on the web app's Models page and opens one workspace. For Claude Code: `claude mcp add --transport http knowledge-os <origin>/mcp --header "Authorization: Bearer <key>"`. Without a right key the answer is 401, with another workspace's key 403; then ask the owner for one. Until the owner turns keys on, no key is asked for.
+- Only the owner's devices can reach this address, and the endpoint refuses every request that carries an `Origin` header, so command-line and desktop clients can connect and web pages can't.
 - Once connected, the server's `instructions` and the tool descriptions explain the Knowledge Lake and how to change it.

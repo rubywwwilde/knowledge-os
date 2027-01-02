@@ -3,6 +3,7 @@ import { Option, Schema } from "effect"
 import { readPreview, type Preview } from "./citationPreview.ts"
 import { unitsOf } from "./notePassage.ts"
 import { passagePath } from "./paths.ts"
+import { browserFetch } from "./replica.ts"
 import type { Answer, Destination, WrittenPassageType } from "./search.ts"
 import { api, workspace } from "./workspace.ts"
 
@@ -152,7 +153,7 @@ export async function verify(citation: Citation, leaving: AbortSignal, choice = 
     const preview = opened?.preview
     readId = opened?.readId
     const path = `/notes/${encodeURIComponent(p.contentId)}?fileId=${encodeURIComponent(citation.fileId)}`
-    const response = await fetch(api(path), { signal, cache: "no-store", redirect: "error" })
+    const response = await browserFetch(api(path), { signal, cache: "no-store", redirect: "error" })
     readId = readId ?? response.headers.get("x-operation-id") ?? undefined
     if (!response.ok) return { reason: "note_unavailable", readId }
     const result = readNote(await response.json())

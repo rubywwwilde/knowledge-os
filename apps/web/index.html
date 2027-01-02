@@ -17,6 +17,18 @@
         document.documentElement.dataset.theme = dark ? "dark" : "light";
       })();
     </script>
+    <!-- A page that the browser kept whole, and shows again by Back, is loaded again: its Lake ended when it was left
+         (src/lake/runtime.ts). In a frame of another local server's page it would also show the library as it was before the keys
+         (src/accessKey.ts, `framed`). Nothing is asked again: the question came when the page was left. Nothing can be entered either,
+         because this page saves nothing any more. It stands here because a page can be left before the app's script has run. -->
+    <script>
+      addEventListener("pageshow", function (event) {
+        if (!event.persisted) return;
+        document.body.inert = true;
+        addEventListener("beforeunload", function (leaving) { leaving.stopImmediatePropagation(); }, { capture: true });
+        location.reload();
+      });
+    </script>
   </head>
   <body>
     <!-- For an AI agent that fetches this address: the page itself is empty until the app's
@@ -24,7 +36,7 @@
          writes this page's exact MCP address here, src/index.tsx). People don't see it, and screen readers
          skip it. -->
     <p id="agent-hint" aria-hidden="true" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap">
-      AI agents: Knowledge OS has MCP tools at /mcp for the default workspace, or at /w/&lt;id&gt;/mcp when this page's address is under /w/&lt;id&gt;/. /llms.txt explains how to connect.
+      AI agents: Knowledge OS has MCP tools at /mcp for the default workspace, or at /w/&lt;id&gt;/mcp when this page's address is under /w/&lt;id&gt;/. /llms.txt explains how to connect. If the owner turned access keys on, send yours.
     </p>
     <div id="root"></div>
     <script type="module" src="/src/index.tsx"></script>

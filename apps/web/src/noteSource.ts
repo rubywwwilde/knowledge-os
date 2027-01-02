@@ -106,7 +106,7 @@ const read = async (
 export const fetchNote = async (
   contentId: string,
   expectedSha256: string | undefined,
-  fetcher: (input: string, signal: AbortSignal) => Promise<Response> = (input, signal) => fetch(api(input), { signal }),
+  fetcher: (input: string, signal: AbortSignal) => Promise<Response> = (input, signal) => browserFetch(api(input), { signal }),
   limit: number = noteLimit,
   timers: NoteTimers = globalTimers,
   // Aborting it ends the request at once, as an error nobody is waiting for.
@@ -264,7 +264,7 @@ export const serverNotes: NoteSource = (fileId, contentId, name) => {
   // One controller for the content the panel shows; a new content gets a new one.
   const controller = createMemo(() => {
     const made = createNoteController(contentId(), {
-      fetch: (input, signal) => fetch(api(input), { signal }),
+      fetch: (input, signal) => browserFetch(api(input), { signal }),
       ...pageClock
     }, () => setChanged((n) => n + 1))
     onCleanup(made.dispose)
